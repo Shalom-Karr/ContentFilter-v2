@@ -185,6 +185,10 @@ Allowed queries are forwarded to Cloudflare Family DNS:
 
 `agent/src/dns/safesearch.rs` answers lookups for Google (all country sites), Bing, DuckDuckGo and YouTube with the address of their own safe version, for example `forcesafesearch.google.com`. YouTube uses the moderate setting. Other search engines are not covered.
 
+### Upstream DNS
+
+Lookups go to Cloudflare's family service (`1.1.1.3`), which adds its own adult blocking and forces safe search on Google, Bing and DuckDuckGo. It cannot be told otherwise, so `1.1.1.1` is used instead during a pause, for whitelisted sites, when the Adult category is off, and for search sites when safe search is off.
+
 ### No-internet hours
 
 The dashboard stores days, a start and an end, plus the manager's time zone. The server turns the time zone into `utc_offset_minutes` on every sync, because any Windows user can change the PC's own time zone. During these hours every site is blocked except whitelisted ones. The agent checks every 10 seconds, and open connections are ended.

@@ -1,4 +1,4 @@
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,6 +10,11 @@ use crate::dns::blocklist::{BlockedDomainCache, BlocklistManager};
 use crate::pause::PauseManager;
 
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
+/// Answers without any filtering of its own, unlike the family service.
+const PLAIN_UPSTREAM: [SocketAddr; 2] = [
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53),
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 0, 0, 1)), 53),
+];
 const MAX_DNS_PACKET: usize = 4096;
 
 const DNS_HEADER_LEN: usize = 12;
@@ -239,7 +244,10 @@ async fn handle_query(
         return Ok(build_empty_response(packet, id, question_end));
     }
 
-    if !pause.is_paused().await {
+    let paused = pause.is_paused().await;
+    let [primary, secondary] =
+        if !paused && blocklist.wants_family_dns(&domain) { [primary, secondary] } else { PLAIN_UPSTREAM };
+    if !paused {
         if let Some(category) = blocklist.is_blocked(&domain) {
             info!(domain = %domain, category = ?category, "Blocked");
             if blocked_cache.record(&domain, category) {

@@ -44,6 +44,7 @@ pub struct BlocklistManager {
     whitelist_only: RwLock<bool>,
     off_hours: RwLock<bool>,
     safe_search: RwLock<bool>,
+    adult: RwLock<bool>,
 }
 
 /// Encrypted DNS lets a browser skip the filter, so these are blocked whatever the categories are.
@@ -82,12 +83,14 @@ impl BlocklistManager {
             whitelist_only: RwLock::new(false),
             off_hours: RwLock::new(false),
             safe_search: RwLock::new(false),
+            adult: RwLock::new(false),
         }
     }
 
     /// Load all blocklist files from a directory.
     /// Files are matched to categories by filename (e.g. "adult.txt" -> Adult).
     pub fn load_directory(&self, dir: &Path, enabled: &[FilterCategory]) {
+        *self.adult.write().unwrap() = enabled.contains(&FilterCategory::Adult);
         for category in enabled {
             let filename = category_filename(*category);
             let path = dir.join(filename);
@@ -141,6 +144,7 @@ impl BlocklistManager {
         *whitelist_only = next.whitelist_only.into_inner().unwrap();
         *self.off_hours.write().unwrap() = next.off_hours.into_inner().unwrap();
         *self.safe_search.write().unwrap() = next.safe_search.into_inner().unwrap();
+        *self.adult.write().unwrap() = next.adult.into_inner().unwrap();
     }
 
     pub fn set_whitelist_only(&self, enabled: bool) {
@@ -158,6 +162,15 @@ impl BlocklistManager {
 
     pub fn safe_host(&self, domain: &str) -> Option<&'static str> {
         if *self.safe_search.read().unwrap() { safesearch::safe_host(domain) } else { None }
+    }
+
+    /// The family DNS service blocks adult sites and forces safe search by itself, so it may only
+    /// answer when the settings ask for both.
+    pub fn wants_family_dns(&self, domain: &str) -> bool {
+        let whitelist = self.whitelist.read().unwrap();
+        *self.adult.read().unwrap()
+            && !matcher::matches_any(domain, |d| whitelist.contains(d))
+            && (*self.safe_search.read().unwrap() || safesearch::safe_host(domain).is_none())
     }
 
     pub fn add_whitelist(&self, domain: &str) {
@@ -435,6 +448,19 @@ mod tests {
         lists.block_encrypted_dns();
         assert!(lists.is_blocked("mozilla.cloudflare-dns.com").is_some());
         assert!(lists.is_blocked("www.cloudflare.com").is_none());
+    }
+
+    #[test]
+    fn family_dns_follows_the_settings() {
+        let lists = BlocklistManager::new();
+        assert!(!lists.wants_family_dns("example.com"));
+        lists.load_directory(Path::new("missing"), &[FilterCategory::Adult]);
+        assert!(lists.wants_family_dns("example.com"));
+        assert!(!lists.wants_family_dns("www.google.com"));
+        lists.set_safe_search(true);
+        assert!(lists.wants_family_dns("www.google.com"));
+        lists.add_whitelist("allowed.example");
+        assert!(!lists.wants_family_dns("www.allowed.example"));
     }
 
     #[test]
