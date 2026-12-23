@@ -17,6 +17,7 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
 | `content-filter-agent.exe` | Rust (async, tokio) | Main filtering engine — DNS, WFP, process monitor, block page, logging |
 | `content-filter-watchdog.exe` | Rust (std threads) | Guardian — monitors agent, protects registry, verifies binary integrity |
 | Cloudflare Worker | TypeScript | Remote API + dashboard at `filter.shalomkarr.com` — device management, config sync, blocklists, admin/account pages |
+| `ShalomKarrFilterSetup.exe` | Rust (Win32 GUI) | Installer — activation key entry, downloads binaries, installs services, enrolls device |
 | D1 Database | SQLite (Cloudflare) | Persistent storage for accounts, devices, blocklists, activity logs, OTPs, rate limits |
 
 **Security layers:**
