@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ShalomKarr Filter</title>
+<style>
+  :root {
+    --bg: #f8f9fa;
+    --card: #ffffff;
+    --text: #1a1a2e;
+    --muted: #6c757d;
+    --accent: #2563eb;
+    --accent-light: #dbeafe;
+    --red: #dc2626;
+    --red-light: #fef2f2;
+    --border: #e5e7eb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-light: #1e3a5f;
+      --red: #ef4444;
+      --red-light: #1c1517;
+      --border: #334155;
+    }
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+  .container {
+    max-width: 480px;
+    width: 100%;
+    background: var(--card);
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    box-shadow: 0 4px 24px rgba(0,0,0,.08);
+    overflow: hidden;
+  }
+  .header {
+    background: var(--red-light);
+    border-bottom: 1px solid var(--border);
+    padding: 24px;
+    text-align: center;
+  }
+  .shield {
+    width: 56px;
+    height: 56px;
+    margin: 0 auto 12px;
+    background: var(--red);
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .shield svg { width: 28px; height: 28px; fill: #fff; }
+  .header h1 { font-size: 20px; font-weight: 700; }
+  .header p { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .body { padding: 24px; }
+  .info-row {
+    display: flex;
+    justify-content: space-between;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 14px;
+  }
+  .info-row:last-child { border-bottom: none; }
+  .info-label { color: var(--muted); }
+  .info-value { font-weight: 600; word-break: break-all; text-align: right; max-width: 60%; }
+  .category-badge {
+    display: inline-block;
+    background: var(--red-light);
+    color: var(--red);
+    padding: 2px 10px;
+    border-radius: 12px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .footer {
+    padding: 16px 24px;
+    border-top: 1px solid var(--border);
+    text-align: center;
+  }
+  .footer a {
+    color: var(--accent);
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .footer a:hover { text-decoration: underline; }
+  .brand {
+    margin-top: 16px;
+    text-align: center;
+    padding: 0 24px 20px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .brand a { color: var(--accent); text-decoration: none; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <div class="shield">
+      <svg viewBox="0 0 24 24"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-1 6h2v2h-2V7zm0 4h2v6h-2v-6z"/></svg>
+    </div>
+    <h1>Access Blocked</h1>
+    <p>This site has been restricted by your content filter</p>
+  </div>
+  <div class="body">
+    <div class="info-row">
+      <span class="info-label">Blocked site</span>
+      <span class="info-value" id="blocked-domain">—</span>
+    </div>
+    <div class="info-row">
+      <span class="info-label">Category</span>
+      <span class="info-value"><span class="category-badge" id="blocked-category">Blocked</span></span>
+    </div>
+    <div class="info-row">
+      <span class="info-label">Time</span>
+      <span class="info-value" id="blocked-time">—</span>
+    </div>
+  </div>
+  <div class="footer">
+    <a href="https://filter.shalomkarr.com/admin/login.html">Admin Dashboard</a>
+  </div>
+  <div class="brand">
+    Protected by <a href="https://filter.shalomkarr.com">ShalomKarr Filter</a>
+  </div>
+</div>
+<script>
+(function() {
+  var params = new URLSearchParams(location.search);
+  var domain = params.get('domain') || location.hostname;
+  var category = params.get('category') || 'Restricted';
+  document.getElementById('blocked-domain').textContent = domain;
+  document.getElementById('blocked-category').textContent = category;
+  document.getElementById('blocked-time').textContent = new Date().toLocaleString();
+})();
+</script>
+</body>
+</html>

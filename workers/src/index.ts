@@ -90,12 +90,7 @@ export default {
       }
     }
 
-    // No API route matched — redirect root to /admin/
-    if (path === '/' || path === '') {
-      return Response.redirect(new URL('/admin/login.html', request.url).toString(), 302);
-    }
-
-    // Serve dashboard under /admin/* via assets binding
+    // Serve dashboard under /admin/*
     if (path.startsWith('/admin')) {
       const assetPath = path.replace(/^\/admin\/?/, '/') || '/';
       const assetUrl = new URL(assetPath, request.url);
@@ -107,11 +102,12 @@ export default {
       return Response.redirect(new URL('/admin/login.html', request.url).toString(), 302);
     }
 
-    const response = jsonResponse({ error: 'Not found' }, 404);
-    const headers = corsHeaders();
-    for (const [key, value] of Object.entries(headers)) {
-      response.headers.set(key, value);
+    // Everything else (including root /) shows the block page
+    if (env.ASSETS) {
+      const blockUrl = new URL('/index-block.html', request.url);
+      const blockResponse = await env.ASSETS.fetch(new Request(blockUrl.toString(), request));
+      if (blockResponse.status !== 404) return blockResponse;
     }
-    return response;
+    return jsonResponse({ error: 'Not found' }, 404);
   },
 };

@@ -9,7 +9,8 @@ routes = [
 [assets]
 directory = "../dashboard"
 binding = "ASSETS"
-not_found_handling = "single-page-application"
+html_handling = "none"
+not_found_handling = "none"
 
 [[d1_databases]]
 binding = "DB"
