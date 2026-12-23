@@ -1,6 +1,7 @@
 export interface Env {
   DB: D1Database;
   JWT_SECRET: string;
+  ASSETS?: { fetch: (request: Request) => Promise<Response> };
 }
 
 export interface Account {

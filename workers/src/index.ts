@@ -90,6 +90,23 @@ export default {
       }
     }
 
+    // No API route matched — redirect root to /admin/
+    if (path === '/' || path === '') {
+      return Response.redirect(new URL('/admin/login.html', request.url).toString(), 302);
+    }
+
+    // Serve dashboard under /admin/* via assets binding
+    if (path.startsWith('/admin')) {
+      const assetPath = path.replace(/^\/admin\/?/, '/') || '/';
+      const assetUrl = new URL(assetPath, request.url);
+      const assetRequest = new Request(assetUrl.toString(), request);
+      if (env.ASSETS) {
+        const assetResponse = await env.ASSETS.fetch(assetRequest);
+        if (assetResponse.status !== 404) return assetResponse;
+      }
+      return Response.redirect(new URL('/admin/login.html', request.url).toString(), 302);
+    }
+
     const response = jsonResponse({ error: 'Not found' }, 404);
     const headers = corsHeaders();
     for (const [key, value] of Object.entries(headers)) {
