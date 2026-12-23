@@ -57,7 +57,7 @@ const HEADER_H: i32 = 80;
 // Install steps
 const TOTAL_STEPS: usize = 7;
 const STEP_NAMES: [&str; TOTAL_STEPS] = [
-    "Validating activation key",
+    "Activating device",
     "Creating directories",
     "Downloading content-filter-agent.exe",
     "Downloading content-filter-watchdog.exe",
@@ -95,7 +95,6 @@ struct AppState {
     blue_brush: HBRUSH,
     // Runtime state
     screen: u32,
-    device_id: String,
 }
 
 impl Default for AppState {
@@ -119,7 +118,6 @@ impl Default for AppState {
             white_brush: HBRUSH::default(),
             blue_brush: HBRUSH::default(),
             screen: 1,
-            device_id: String::new(),
         }
     }
 }
@@ -135,20 +133,50 @@ fn wide(s: &str) -> Vec<u16> {
         .collect()
 }
 
-fn is_valid_uuid(s: &str) -> bool {
+fn is_valid_hex_key(s: &str) -> bool {
     let s = s.trim();
-    if s.len() != 36 {
-        return false;
+    s.len() == 32 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+#[derive(serde::Deserialize)]
+struct ActivateResponse {
+    device_id: String,
+    account_id: String,
+}
+
+fn activate_key(key: &str) -> Result<ActivateResponse, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("HTTP client error: {}", e))?;
+
+    let hostname = hostname::get()
+        .map(|h| h.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "unknown".into());
+
+    let body = serde_json::json!({
+        "activation_key": key.trim(),
+        "hostname": hostname
+    });
+
+    let resp = client
+        .post("https://filter.shalomkarr.com/api/devices/activate")
+        .json(&body)
+        .send()
+        .map_err(|e| format!("Failed to reach server:\n{}", e))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().unwrap_or_default();
+        return Err(format!(
+            "Activation failed (HTTP {}):\n{}",
+            status,
+            text
+        ));
     }
-    let parts: Vec<&str> = s.split('-').collect();
-    if parts.len() != 5 {
-        return false;
-    }
-    let expected = [8, 4, 4, 4, 12];
-    parts
-        .iter()
-        .zip(expected.iter())
-        .all(|(p, &len)| p.len() == len && p.chars().all(|c| c.is_ascii_hexdigit()))
+
+    resp.json::<ActivateResponse>()
+        .map_err(|e| format!("Invalid server response: {}", e))
 }
 
 fn make_font(height: i32, weight: i32) -> HFONT {
@@ -478,16 +506,17 @@ fn post_step(hwnd_raw: isize, msg: u32, step: usize) {
 }
 
 fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
-    // Step 0 -- Validate activation key
+    // Step 0 -- Validate and activate key with server
     post_step(hwnd_raw, WM_STEP_BEGIN, 0);
-    if !is_valid_uuid(key) {
+    if !is_valid_hex_key(key) {
         return Err(
             "Invalid activation key format.\n\n\
-             Expected a UUID such as:\n\
-             12345678-1234-1234-1234-123456789abc"
+             The key should be a 32-character code from your\n\
+             account dashboard (My Devices → Add Device)."
                 .into(),
         );
     }
+    let activation = activate_key(key)?;
     post_step(hwnd_raw, WM_STEP_DONE, 0);
 
     // Step 1 -- Create directories
@@ -518,7 +547,7 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
 
     // Step 4 -- Write config.json
     post_step(hwnd_raw, WM_STEP_BEGIN, 4);
-    write_config(key)?;
+    write_config(&activation.device_id, &activation.account_id)?;
     post_step(hwnd_raw, WM_STEP_DONE, 4);
 
     // Step 5 -- Install Windows services
@@ -558,10 +587,10 @@ fn download_file(url: &str, dest: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn write_config(device_id: &str) -> Result<(), String> {
+fn write_config(device_id: &str, account_id: &str) -> Result<(), String> {
     let config = serde_json::json!({
         "device_id": device_id,
-        "account_id": "",
+        "account_id": account_id,
         "api_endpoint": "https://filter.shalomkarr.com",
         "dns_upstream": "1.1.1.3",
         "categories": ["Adult", "Gambling", "Malware", "Drugs", "Proxy"],
@@ -784,7 +813,6 @@ unsafe extern "system" fn wnd_proc(
                     }
 
                     // Move to screen 2
-                    state.device_id = key.clone();
                     state.screen = 2;
                     show_screen(state, 2);
 
@@ -854,13 +882,11 @@ unsafe extern "system" fn wnd_proc(
         // ---- Install thread: all done ----
         WM_ALL_DONE => {
             state.screen = 3;
-            let info = format!(
-                "Device ID: {}\n\n\
-                 The content filter agent and watchdog\n\
+            let info = "The content filter agent and watchdog\n\
                  services have been installed and started.\n\n\
-                 This device is now protected.",
-                state.device_id
-            );
+                 This device is now protected.\n\n\
+                 Manage at: filter.shalomkarr.com/account"
+                .to_string();
             let t = wide(&info);
             let _ = SetWindowTextW(state.lbl_device, PCWSTR(t.as_ptr()));
             show_screen(state, 3);

@@ -10,8 +10,8 @@ export interface Account {
   email: string;
   password_hash: string;
   name: string;
-  role: 'super_admin' | 'it_partner';
-  status: 'pending' | 'approved' | 'denied' | 'suspended';
+  role: 'super_admin' | 'it_partner' | 'user';
+  status: 'pending' | 'pending_verification' | 'approved' | 'denied' | 'suspended';
   parent_id: string | null;
   organization: string | null;
   application_reason: string | null;
