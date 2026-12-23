@@ -1,11 +1,12 @@
 name = "shalomkarr-filter-api"
 main = "src/index.ts"
 compatibility_date = "2024-09-23"
+account_id = "536d945663a8a3a20a671cf695c2e027"
 
 [[d1_databases]]
 binding = "DB"
 database_name = "shalomkarr-filter"
-database_id = "placeholder"
+database_id = "f349da14-b46d-4e45-9763-0e273680f1a9"
 
 [vars]
 JWT_SECRET = "change-me-in-production"
