@@ -1,0 +1,302 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
+use pbkdf2::pbkdf2_hmac;
+use rand::rngs::OsRng;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use tracing::info;
+use windows::core::{BSTR, VARIANT};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoInitializeSecurity, CoSetProxyBlanket,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, EOAC_NONE, RPC_C_AUTHN_LEVEL_DEFAULT,
+    RPC_C_IMP_LEVEL_IMPERSONATE,
+};
+use windows::Win32::System::Wmi::{
+    IWbemLocator, IWbemServices, WbemLocator, WBEM_FLAG_FORWARD_ONLY,
+    WBEM_FLAG_RETURN_IMMEDIATELY,
+};
+
+const CONFIG_DIR: &str = r"C:\ProgramData\ContentFilter";
+const CONFIG_FILE: &str = "config.enc";
+const PBKDF2_ROUNDS: u32 = 600_000;
+const NONCE_LEN: usize = 12;
+const SALT_LEN: usize = 32;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilterConfig {
+    pub device_id: String,
+    pub account_id: String,
+    pub api_endpoint: String,
+    pub dns_upstream: String,
+    pub categories: Vec<FilterCategory>,
+    pub whitelisted_domains: Vec<String>,
+    pub blacklisted_domains: Vec<String>,
+    pub blocked_apps: Vec<String>,
+    pub schedules: Vec<Schedule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Schedule {
+    pub label: String,
+    pub days: Vec<u8>,       // 0=Sun .. 6=Sat
+    pub start_hour: u8,
+    pub start_minute: u8,
+    pub end_hour: u8,
+    pub end_minute: u8,
+    pub categories: Vec<FilterCategory>,
+}
+
+impl Schedule {
+    pub fn is_active_now(&self) -> bool {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let secs = now.as_secs();
+
+        // Days since epoch (Thu=4). Weekday: 0=Sun..6=Sat
+        let day_of_week = ((secs / 86400 + 4) % 7) as u8;
+        if !self.days.contains(&day_of_week) {
+            return false;
+        }
+
+        let time_of_day = secs % 86400;
+        let start = self.start_hour as u64 * 3600 + self.start_minute as u64 * 60;
+        let end = self.end_hour as u64 * 3600 + self.end_minute as u64 * 60;
+
+        if start <= end {
+            time_of_day >= start && time_of_day < end
+        } else {
+            // Wraps past midnight
+            time_of_day >= start || time_of_day < end
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FilterCategory {
+    Adult,
+    Gambling,
+    Malware,
+    SocialMedia,
+    Streaming,
+    Gaming,
+    Drugs,
+    Violence,
+    Proxy,
+}
+
+impl FilterConfig {
+    pub fn safe_defaults() -> Self {
+        Self {
+            device_id: String::new(),
+            account_id: String::new(),
+            api_endpoint: "https://api.contentfilter.example.com".into(),
+            dns_upstream: "1.1.1.3".into(),
+            categories: vec![
+                FilterCategory::Adult,
+                FilterCategory::Gambling,
+                FilterCategory::Malware,
+                FilterCategory::Drugs,
+                FilterCategory::Proxy,
+            ],
+            whitelisted_domains: Vec::new(),
+            blacklisted_domains: Vec::new(),
+            blocked_apps: Vec::new(),
+            schedules: Vec::new(),
+        }
+    }
+
+    pub fn config_path() -> PathBuf {
+        Path::new(CONFIG_DIR).join(CONFIG_FILE)
+    }
+
+    pub fn load() -> Result<Self, ConfigError> {
+        let path = Self::config_path();
+        let data = fs::read(&path).map_err(|e| ConfigError::Io(e.to_string()))?;
+        let key = derive_key()?;
+        let json = decrypt(&data, &key)?;
+        let config: Self = serde_json::from_slice(&json)
+            .map_err(|e| ConfigError::Parse(e.to_string()))?;
+        Ok(config)
+    }
+
+    pub fn save(&self) -> Result<(), ConfigError> {
+        fs::create_dir_all(CONFIG_DIR).map_err(|e| ConfigError::Io(e.to_string()))?;
+        let json = serde_json::to_vec(self).map_err(|e| ConfigError::Parse(e.to_string()))?;
+        let key = derive_key()?;
+        let encrypted = encrypt(&json, &key)?;
+        fs::write(Self::config_path(), encrypted).map_err(|e| ConfigError::Io(e.to_string()))?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("IO: {0}")]
+    Io(String),
+    #[error("Parse: {0}")]
+    Parse(String),
+    #[error("Crypto: {0}")]
+    Crypto(String),
+    #[error("WMI: {0}")]
+    Wmi(String),
+}
+
+// --- Encryption / Decryption ---
+
+fn encrypt(plaintext: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, ConfigError> {
+    let cipher = Aes256Gcm::new_from_slice(key)
+        .map_err(|e| ConfigError::Crypto(e.to_string()))?;
+
+    let mut nonce_bytes = [0u8; NONCE_LEN];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let nonce = Nonce::from_slice(&nonce_bytes);
+
+    let ciphertext = cipher
+        .encrypt(nonce, plaintext)
+        .map_err(|e| ConfigError::Crypto(e.to_string()))?;
+
+    // Format: nonce || ciphertext
+    let mut out = Vec::with_capacity(NONCE_LEN + ciphertext.len());
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&ciphertext);
+    Ok(out)
+}
+
+fn decrypt(data: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, ConfigError> {
+    if data.len() < NONCE_LEN {
+        return Err(ConfigError::Crypto("Data too short".into()));
+    }
+
+    let (nonce_bytes, ciphertext) = data.split_at(NONCE_LEN);
+    let cipher = Aes256Gcm::new_from_slice(key)
+        .map_err(|e| ConfigError::Crypto(e.to_string()))?;
+    let nonce = Nonce::from_slice(nonce_bytes);
+
+    cipher
+        .decrypt(nonce, ciphertext)
+        .map_err(|e| ConfigError::Crypto(e.to_string()))
+}
+
+// --- Key Derivation ---
+
+fn derive_key() -> Result<[u8; 32], ConfigError> {
+    let fingerprint = hardware_fingerprint()?;
+    info!("Derived hardware fingerprint ({} bytes)", fingerprint.len());
+
+    // Use a fixed application-specific salt combined with fingerprint for PBKDF2
+    let salt = compute_salt(&fingerprint);
+    let mut key = [0u8; 32];
+    pbkdf2_hmac::<Sha256>(fingerprint.as_bytes(), &salt, PBKDF2_ROUNDS, &mut key);
+    Ok(key)
+}
+
+fn compute_salt(fingerprint: &str) -> [u8; SALT_LEN] {
+    use sha2::Digest;
+    let mut hasher = Sha256::new();
+    hasher.update(b"ContentFilter-v2-salt-");
+    hasher.update(fingerprint.as_bytes());
+    let result = hasher.finalize();
+    let mut salt = [0u8; SALT_LEN];
+    salt.copy_from_slice(&result);
+    salt
+}
+
+// --- Hardware Fingerprint via WMI COM ---
+
+fn hardware_fingerprint() -> Result<String, ConfigError> {
+    unsafe { hardware_fingerprint_inner() }
+}
+
+unsafe fn hardware_fingerprint_inner() -> Result<String, ConfigError> {
+    CoInitializeEx(None, COINIT_MULTITHREADED)
+        .ok()
+        .map_err(|e| ConfigError::Wmi(format!("CoInitializeEx: {e}")))?;
+
+    CoInitializeSecurity(
+        None,
+        -1,
+        None,
+        None,
+        RPC_C_AUTHN_LEVEL_DEFAULT,
+        RPC_C_IMP_LEVEL_IMPERSONATE,
+        None,
+        EOAC_NONE,
+        None,
+    )
+    .map_err(|e| ConfigError::Wmi(format!("CoInitializeSecurity: {e}")))?;
+
+    let locator: IWbemLocator =
+        CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)
+            .map_err(|e| ConfigError::Wmi(format!("WbemLocator: {e}")))?;
+
+    let server = locator
+        .ConnectServer(
+            &BSTR::from("ROOT\\CIMV2"),
+            &BSTR::new(),
+            &BSTR::new(),
+            &BSTR::new(),
+            0,
+            &BSTR::new(),
+            None,
+        )
+        .map_err(|e| ConfigError::Wmi(format!("ConnectServer: {e}")))?;
+
+    CoSetProxyBlanket(
+        &server,
+        0xFFFFFFFF, // RPC_C_AUTHN_DEFAULT
+        0,          // RPC_C_AUTHZ_NONE
+        None,
+        RPC_C_AUTHN_LEVEL_DEFAULT,
+        RPC_C_IMP_LEVEL_IMPERSONATE,
+        None,
+        EOAC_NONE,
+    )
+    .map_err(|e| ConfigError::Wmi(format!("SetProxyBlanket: {e}")))?;
+
+    let cpu = wmi_query_first(&server, "SELECT ProcessorId FROM Win32_Processor", "ProcessorId")?;
+    let disk = wmi_query_first(&server, "SELECT SerialNumber FROM Win32_DiskDrive WHERE Index=0", "SerialNumber")?;
+    let board = wmi_query_first(&server, "SELECT SerialNumber FROM Win32_BaseBoard", "SerialNumber")?;
+
+    Ok(format!("{cpu}|{disk}|{board}"))
+}
+
+unsafe fn wmi_query_first(
+    server: &IWbemServices,
+    query: &str,
+    property: &str,
+) -> Result<String, ConfigError> {
+    let enumerator = server
+        .ExecQuery(
+            &BSTR::from("WQL"),
+            &BSTR::from(query),
+            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+            None,
+        )
+        .map_err(|e| ConfigError::Wmi(format!("ExecQuery({query}): {e}")))?;
+
+    let mut rows = [None; 1];
+    let mut returned = 0u32;
+    let hr = enumerator.Next(-1, &mut rows, &mut returned);
+    hr.ok().map_err(|e| ConfigError::Wmi(format!("Next: {e}")))?;
+
+    let obj = rows[0]
+        .take()
+        .ok_or_else(|| ConfigError::Wmi(format!("No results for {query}")))?;
+
+    let mut value = VARIANT::default();
+    obj.Get(
+        &BSTR::from(property),
+        0,
+        &mut value,
+        None,
+        None,
+    )
+    .map_err(|e| ConfigError::Wmi(format!("Get({property}): {e}")))?;
+
+    Ok(value.to_string())
+}

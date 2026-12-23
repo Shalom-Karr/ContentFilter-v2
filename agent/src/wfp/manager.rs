@@ -1,0 +1,194 @@
+use std::sync::Arc;
+use tokio::sync::Mutex;
+use tracing::{error, info, warn};
+use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
+
+use super::engine::WfpEngine;
+use super::rules::{self, WfpAction, WfpRule};
+
+const VERIFY_INTERVAL_SECS: u64 = 300;
+
+struct InstalledRule {
+    filter_id: u64,
+    rule: WfpRule,
+}
+
+pub struct WfpManager {
+    engine: WfpEngine,
+    rules: Vec<InstalledRule>,
+}
+
+impl WfpManager {
+    pub fn new() -> Result<Self, windows::core::Error> {
+        let engine = WfpEngine::open()?;
+        Ok(Self {
+            engine,
+            rules: Vec::new(),
+        })
+    }
+
+    pub fn install_default_rules(&mut self) -> Result<(), windows::core::Error> {
+        let _ = self.engine.add_sublayer("ContentFilter", 0x8000);
+
+        let default_rules = rules::default_rules();
+        let count = default_rules.len();
+
+        self.engine.transaction_begin()?;
+        match self.install_rules_inner(default_rules) {
+            Ok(()) => {
+                self.engine.transaction_commit()?;
+                info!(count, "installed default WFP rules");
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self.engine.transaction_abort();
+                error!(%e, "failed to install default WFP rules");
+                Err(e)
+            }
+        }
+    }
+
+    fn install_rules_inner(&mut self, rules: Vec<WfpRule>) -> Result<(), windows::core::Error> {
+        for rule in rules {
+            let id = self.add_rule_to_engine(&rule)?;
+            info!(id, desc = %rule.description, "added WFP filter");
+            self.rules.push(InstalledRule {
+                filter_id: id,
+                rule,
+            });
+        }
+        Ok(())
+    }
+
+    fn add_rule_to_engine(&self, rule: &WfpRule) -> Result<u64, windows::core::Error> {
+        let action_type = match rule.action {
+            WfpAction::Block => FWP_ACTION_BLOCK,
+            WfpAction::Permit => FWP_ACTION_PERMIT,
+        };
+
+        let mut app_blob: Option<*mut FWP_BYTE_BLOB> = None;
+        if let Some(ref path) = rule.app_path {
+            app_blob = Some(self.engine.get_app_id(path)?);
+        }
+
+        let result = self.engine.add_outbound_filter(
+            &rule.description,
+            action_type,
+            rule.weight,
+            rule.ip,
+            rule.port,
+            rule.protocol.iana_number(),
+            app_blob,
+            rule.persistent,
+        );
+
+        if let Some(blob) = app_blob {
+            unsafe { WfpEngine::free_app_id(blob) };
+        }
+
+        result
+    }
+
+    pub fn add_rule(&mut self, rule: WfpRule) -> Result<u64, windows::core::Error> {
+        let id = self.add_rule_to_engine(&rule)?;
+        info!(id, desc = %rule.description, "added dynamic WFP rule");
+        self.rules.push(InstalledRule {
+            filter_id: id,
+            rule,
+        });
+        Ok(id)
+    }
+
+    pub fn remove_rule(&mut self, id: u64) -> Result<(), windows::core::Error> {
+        self.engine.delete_filter(id)?;
+        self.rules.retain(|r| r.filter_id != id);
+        info!(id, "removed WFP filter");
+        Ok(())
+    }
+
+    pub fn verify_and_repair(&mut self) -> Result<(), windows::core::Error> {
+        let expected = rules::default_rules();
+        let installed_descs: Vec<&str> = self
+            .rules
+            .iter()
+            .map(|r| r.rule.description.as_str())
+            .collect();
+
+        let mut missing: Vec<WfpRule> = Vec::new();
+        for rule in &expected {
+            if !installed_descs.contains(&rule.description.as_str()) {
+                warn!(desc = %rule.description, "WFP rule missing, will reinstall");
+                missing.push(rule.clone());
+            }
+        }
+
+        if missing.is_empty() {
+            return Ok(());
+        }
+
+        let count = missing.len();
+        self.engine.transaction_begin()?;
+        match self.install_rules_inner(missing) {
+            Ok(()) => {
+                self.engine.transaction_commit()?;
+                info!(count, "repaired missing WFP rules");
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self.engine.transaction_abort();
+                error!(%e, "failed to repair WFP rules");
+                Err(e)
+            }
+        }
+    }
+
+    fn remove_non_persistent(&mut self) {
+        let to_remove: Vec<u64> = self
+            .rules
+            .iter()
+            .filter(|r| !r.rule.persistent)
+            .map(|r| r.filter_id)
+            .collect();
+        for id in to_remove {
+            if let Err(e) = self.engine.delete_filter(id) {
+                warn!(id, %e, "failed to remove non-persistent filter on shutdown");
+            }
+        }
+        self.rules.retain(|r| r.rule.persistent);
+    }
+}
+
+pub async fn run(
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), windows::core::Error> {
+    let manager = Arc::new(Mutex::new(WfpManager::new()?));
+
+    {
+        let mut mgr = manager.lock().await;
+        mgr.install_default_rules()?;
+    }
+
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(VERIFY_INTERVAL_SECS));
+    let mut shutdown = shutdown;
+
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {
+                let mut mgr = manager.lock().await;
+                if let Err(e) = mgr.verify_and_repair() {
+                    error!(%e, "WFP verify_and_repair failed");
+                }
+            }
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    info!("WFP manager shutting down, persistent rules remain active");
+                    let mut mgr = manager.lock().await;
+                    mgr.remove_non_persistent();
+                    break;
+                }
+            }
+        }
+    }
+
+    Ok(())
+}

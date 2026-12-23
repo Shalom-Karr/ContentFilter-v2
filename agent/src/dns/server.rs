@@ -1,0 +1,403 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::watch;
+use tracing::{debug, error, info, warn};
+
+use crate::dns::blocklist::BlocklistManager;
+
+const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_DNS_PACKET: usize = 4096;
+
+const DNS_HEADER_LEN: usize = 12;
+const DNS_TYPE_A: u16 = 1;
+const DNS_CLASS_IN: u16 = 1;
+
+pub struct DnsServer {
+    bind_addr: SocketAddr,
+    upstream_primary: SocketAddr,
+    upstream_secondary: SocketAddr,
+    blocklist: Arc<BlocklistManager>,
+    shutdown: watch::Receiver<bool>,
+}
+
+impl DnsServer {
+    pub fn new(
+        bind_addr: SocketAddr,
+        upstream: &str,
+        blocklist: Arc<BlocklistManager>,
+        shutdown: watch::Receiver<bool>,
+    ) -> Self {
+        let primary: SocketAddr = format!("{upstream}:53")
+            .parse()
+            .unwrap_or_else(|_| "1.1.1.3:53".parse().unwrap());
+        let secondary: SocketAddr = "1.0.0.3:53".parse().unwrap();
+        Self {
+            bind_addr,
+            upstream_primary: primary,
+            upstream_secondary: secondary,
+            blocklist,
+            shutdown,
+        }
+    }
+
+    pub async fn run(&self) -> std::io::Result<()> {
+        let udp = UdpSocket::bind(self.bind_addr).await?;
+        let tcp = TcpListener::bind(self.bind_addr).await?;
+        info!(addr = %self.bind_addr, "DNS server listening");
+
+        let blocklist = self.blocklist.clone();
+        let primary = self.upstream_primary;
+        let secondary = self.upstream_secondary;
+        let mut shutdown_udp = self.shutdown.clone();
+        let udp_handle = tokio::spawn(async move {
+            run_udp(udp, blocklist, primary, secondary, &mut shutdown_udp).await;
+        });
+
+        let blocklist = self.blocklist.clone();
+        let primary = self.upstream_primary;
+        let secondary = self.upstream_secondary;
+        let mut shutdown_tcp = self.shutdown.clone();
+        let tcp_handle = tokio::spawn(async move {
+            run_tcp(tcp, blocklist, primary, secondary, &mut shutdown_tcp).await;
+        });
+
+        tokio::select! {
+            _ = udp_handle => {},
+            _ = tcp_handle => {},
+        }
+        Ok(())
+    }
+}
+
+async fn run_udp(
+    socket: UdpSocket,
+    blocklist: Arc<BlocklistManager>,
+    primary: SocketAddr,
+    secondary: SocketAddr,
+    shutdown: &mut watch::Receiver<bool>,
+) {
+    let socket = Arc::new(socket);
+    let mut buf = vec![0u8; MAX_DNS_PACKET];
+
+    loop {
+        tokio::select! {
+            result = socket.recv_from(&mut buf) => {
+                match result {
+                    Ok((len, src)) => {
+                        let packet = buf[..len].to_vec();
+                        let sock = socket.clone();
+                        let bl = blocklist.clone();
+                        tokio::spawn(async move {
+                            match handle_query(&packet, &bl, primary, secondary).await {
+                                Ok(response) => {
+                                    if let Err(e) = sock.send_to(&response, src).await {
+                                        error!(error = %e, "UDP send failed");
+                                    }
+                                }
+                                Err(e) => {
+                                    error!(error = %e, "Failed to handle DNS query");
+                                }
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        error!(error = %e, "UDP recv failed");
+                    }
+                }
+            }
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    info!("DNS UDP shutting down");
+                    return;
+                }
+            }
+        }
+    }
+}
+
+async fn run_tcp(
+    listener: TcpListener,
+    blocklist: Arc<BlocklistManager>,
+    primary: SocketAddr,
+    secondary: SocketAddr,
+    shutdown: &mut watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            result = listener.accept() => {
+                match result {
+                    Ok((stream, peer)) => {
+                        let bl = blocklist.clone();
+                        tokio::spawn(async move {
+                            if let Err(e) = handle_tcp_client(stream, peer, &bl, primary, secondary).await {
+                                error!(peer = %peer, error = %e, "TCP client error");
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        error!(error = %e, "TCP accept failed");
+                    }
+                }
+            }
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    info!("DNS TCP shutting down");
+                    return;
+                }
+            }
+        }
+    }
+}
+
+async fn handle_tcp_client(
+    mut stream: tokio::net::TcpStream,
+    peer: SocketAddr,
+    blocklist: &BlocklistManager,
+    primary: SocketAddr,
+    secondary: SocketAddr,
+) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    loop {
+        let mut len_buf = [0u8; 2];
+        if stream.read_exact(&mut len_buf).await.is_err() {
+            return Ok(());
+        }
+        let msg_len = u16::from_be_bytes(len_buf) as usize;
+        if msg_len < DNS_HEADER_LEN || msg_len > MAX_DNS_PACKET {
+            return Ok(());
+        }
+
+        let mut msg = vec![0u8; msg_len];
+        stream.read_exact(&mut msg).await?;
+
+        let response = handle_query(&msg, blocklist, primary, secondary)
+            .await
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+
+        let resp_len = (response.len() as u16).to_be_bytes();
+        stream.write_all(&resp_len).await?;
+        stream.write_all(&response).await?;
+        debug!(peer = %peer, "TCP query handled");
+    }
+}
+
+async fn handle_query(
+    packet: &[u8],
+    blocklist: &BlocklistManager,
+    primary: SocketAddr,
+    secondary: SocketAddr,
+) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+    if packet.len() < DNS_HEADER_LEN {
+        return Err("Packet too short".into());
+    }
+
+    let id = u16::from_be_bytes([packet[0], packet[1]]);
+    let (domain, _qtype, _qclass, question_end) = parse_question(packet)?;
+
+    debug!(domain = %domain, "DNS query");
+
+    if let Some(category) = blocklist.is_blocked(&domain) {
+        info!(domain = %domain, category = ?category, "Blocked");
+        return Ok(build_blocked_response(packet, id, question_end));
+    }
+
+    debug!(domain = %domain, "Forwarding upstream");
+    forward_upstream(packet, primary, secondary).await
+}
+
+// --- DNS wire format ---
+
+fn parse_question(
+    packet: &[u8],
+) -> Result<(String, u16, u16, usize), Box<dyn std::error::Error + Send + Sync>> {
+    let (domain, offset) = read_domain_name(packet, DNS_HEADER_LEN)?;
+    if offset + 4 > packet.len() {
+        return Err("Question section truncated".into());
+    }
+    let qtype = u16::from_be_bytes([packet[offset], packet[offset + 1]]);
+    let qclass = u16::from_be_bytes([packet[offset + 2], packet[offset + 3]]);
+    Ok((domain, qtype, qclass, offset + 4))
+}
+
+fn read_domain_name(
+    packet: &[u8],
+    start: usize,
+) -> Result<(String, usize), Box<dyn std::error::Error + Send + Sync>> {
+    let mut labels: Vec<String> = Vec::new();
+    let mut pos = start;
+    let mut end_pos: Option<usize> = None;
+    let mut jumps = 0;
+
+    loop {
+        if pos >= packet.len() {
+            return Err("Domain name extends past packet".into());
+        }
+        let len_byte = packet[pos];
+
+        if len_byte == 0 {
+            if end_pos.is_none() {
+                end_pos = Some(pos + 1);
+            }
+            break;
+        }
+
+        if len_byte & 0xC0 == 0xC0 {
+            if pos + 1 >= packet.len() {
+                return Err("Compression pointer truncated".into());
+            }
+            if end_pos.is_none() {
+                end_pos = Some(pos + 2);
+            }
+            let ptr = ((len_byte as usize & 0x3F) << 8) | packet[pos + 1] as usize;
+            if ptr >= packet.len() {
+                return Err("Compression pointer out of range".into());
+            }
+            jumps += 1;
+            if jumps > 10 {
+                return Err("Too many compression jumps".into());
+            }
+            pos = ptr;
+            continue;
+        }
+
+        let label_len = len_byte as usize;
+        pos += 1;
+        if pos + label_len > packet.len() {
+            return Err("Label extends past packet".into());
+        }
+        let label = std::str::from_utf8(&packet[pos..pos + label_len])
+            .map_err(|_| "Invalid UTF-8 in label")?;
+        labels.push(label.to_string());
+        pos += label_len;
+    }
+
+    let domain = labels.join(".");
+    Ok((domain, end_pos.unwrap_or(pos)))
+}
+
+fn encode_domain_name(domain: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for label in domain.split('.') {
+        if label.is_empty() {
+            continue;
+        }
+        out.push(label.len() as u8);
+        out.extend_from_slice(label.as_bytes());
+    }
+    out.push(0);
+    out
+}
+
+fn build_blocked_response(query: &[u8], id: u16, question_end: usize) -> Vec<u8> {
+    let mut resp = Vec::with_capacity(question_end + 16);
+
+    // Header
+    resp.extend_from_slice(&id.to_be_bytes());
+    resp.extend_from_slice(&[
+        0x81, 0x80, // QR=1, AA=1, RD=1, RA=1
+        0x00, 0x01, // QDCOUNT=1
+        0x00, 0x01, // ANCOUNT=1
+        0x00, 0x00, // NSCOUNT=0
+        0x00, 0x00, // ARCOUNT=0
+    ]);
+
+    // Copy question section
+    resp.extend_from_slice(&query[DNS_HEADER_LEN..question_end]);
+
+    // Answer: compression pointer to name at offset 12
+    resp.extend_from_slice(&[0xC0, 0x0C]);
+    resp.extend_from_slice(&DNS_TYPE_A.to_be_bytes());
+    resp.extend_from_slice(&DNS_CLASS_IN.to_be_bytes());
+    resp.extend_from_slice(&60u32.to_be_bytes()); // TTL 60s
+    resp.extend_from_slice(&4u16.to_be_bytes()); // RDLENGTH
+    resp.extend_from_slice(&[127, 0, 0, 1]); // block page IP
+
+    resp
+}
+
+async fn forward_upstream(
+    query: &[u8],
+    primary: SocketAddr,
+    secondary: SocketAddr,
+) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+    match forward_to(query, primary).await {
+        Ok(resp) => Ok(resp),
+        Err(e) => {
+            warn!(
+                primary = %primary,
+                error = %e,
+                "Primary upstream failed, trying secondary"
+            );
+            forward_to(query, secondary).await
+        }
+    }
+}
+
+async fn forward_to(
+    query: &[u8],
+    upstream: SocketAddr,
+) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+    let sock = UdpSocket::bind("0.0.0.0:0").await?;
+    sock.send_to(query, upstream).await?;
+
+    let mut buf = vec![0u8; MAX_DNS_PACKET];
+    let len = tokio::time::timeout(UPSTREAM_TIMEOUT, sock.recv(&mut buf)).await??;
+    buf.truncate(len);
+    Ok(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_test_query(domain: &str) -> Vec<u8> {
+        let mut pkt = Vec::new();
+        pkt.extend_from_slice(&[0xAB, 0xCD, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        pkt.extend_from_slice(&encode_domain_name(domain));
+        pkt.extend_from_slice(&DNS_TYPE_A.to_be_bytes());
+        pkt.extend_from_slice(&DNS_CLASS_IN.to_be_bytes());
+        pkt
+    }
+
+    #[test]
+    fn test_parse_question() {
+        let pkt = build_test_query("example.com");
+        let (domain, qtype, qclass, _end) = parse_question(&pkt).unwrap();
+        assert_eq!(domain, "example.com");
+        assert_eq!(qtype, 1);
+        assert_eq!(qclass, 1);
+    }
+
+    #[test]
+    fn test_blocked_response() {
+        let query = build_test_query("blocked.com");
+        let question_end = DNS_HEADER_LEN + encode_domain_name("blocked.com").len() + 4;
+        let resp = build_blocked_response(&query, 0xABCD, question_end);
+        assert_eq!(u16::from_be_bytes([resp[0], resp[1]]), 0xABCD);
+        assert_eq!(u16::from_be_bytes([resp[6], resp[7]]), 1);
+        assert_eq!(&resp[resp.len() - 4..], &[127, 0, 0, 1]);
+    }
+
+    #[test]
+    fn test_encode_domain_name() {
+        let encoded = encode_domain_name("example.com");
+        assert_eq!(encoded, vec![7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0]);
+    }
+
+    #[test]
+    fn test_compression_pointer() {
+        let mut pkt = vec![0u8; 12];
+        pkt.extend_from_slice(&encode_domain_name("example.com"));
+        let name_end = pkt.len();
+        pkt.push(0xC0);
+        pkt.push(0x0C);
+
+        let (domain, end) = read_domain_name(&pkt, name_end).unwrap();
+        assert_eq!(domain, "example.com");
+        assert_eq!(end, name_end + 2);
+    }
+}
