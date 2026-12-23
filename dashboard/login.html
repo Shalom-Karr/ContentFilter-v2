@@ -53,8 +53,8 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Login failed');
     localStorage.setItem('sk_token', data.token);
-    localStorage.setItem('sk_user', JSON.stringify(data.user));
-    if (data.user.status === 'pending') {
+    localStorage.setItem('sk_user', JSON.stringify(data.account));
+    if (data.account.status === 'pending') {
       window.location.href = 'awaiting.html';
     } else {
       window.location.href = 'index.html';
