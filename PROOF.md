@@ -26,7 +26,7 @@ Fresh Windows 11 Enterprise Evaluation (build 26100) in VirtualBox, restored fro
 | Pause 30 minutes / resume | 33 s / 30 s |
 | Pause 2 minutes | 29 s, then ended by itself |
 
-Changes were sent through the API the dashboard uses, not by clicking. Not run: PIN changes, changes made while the PC is offline.
+Changes were sent through the API the dashboard uses, not by clicking. Not run: PIN changes.
 
 ### Run B: attacks, reboot, uninstall (build: the commit that adds this section)
 - A standard account failed at all 21 attempts to stop, change, delete, rename or switch off the filter (`tests/vm/kid.ps1`). All 13 encrypted DNS services tested were blocked.
@@ -34,6 +34,15 @@ Changes were sent through the API the dashboard uses, not by clicking. Not run: 
 - Uninstall from the Start Menu entry: a wrong code was refused and the filter kept running; the dashboard code removed it.
 - Before and after comparison of services, DNS, certificates, hosts file, tasks, Windows features, program folders, Start Menu, policies and firewall filters: 4 differences, none with our name. Two are public root certificates (SSL.com, GlobalSign), two are empty Microsoft policy keys (`PeerDist`, `IPSec\Policy\Local`). They look like Windows' own activity; a control run without the filter has not been done.
 - Not run: Safe Mode, VPN apps, portable browsers, network switching, sleep, and self-repair timed after damage by an administrator.
+
+### Run C: address filter, SYSTEM lock, new controls, offline, uninstall (Windows 11, commit 2797c6b)
+- **Administrator attempts** (`tests/vm/admin.ps1`): 12 of 13 were refused, including opening the data folder, granting access, deleting the program, and stopping, disabling or deleting the services. Ending the agent process worked; it was running again when checked 20 seconds later.
+- **Address filter** (`tests/vm/gate.ps1`): 14 ordinary sites answered. A blocked site's real address and an unknown address could not be reached. The local network could.
+- **Safe search:** Google, Bing, DuckDuckGo and YouTube resolved to their safe addresses. Turning it off had no effect on Google because the upstream DNS forced it; changed in d31b95f, not yet re-run.
+- **No-internet hours, allowed sites only, five new categories, blocked apps:** all worked. A blocked app was closed, and closed again when reopened.
+- **Offline change:** a site blocked while the PC had no network was not reported as applied, then was blocked 20 s after the network returned and confirmed on the dashboard at 22 s. It stayed blocked after a reboot.
+- **Uninstall:** a wrong code was refused, the dashboard code removed everything. The before and after comparison shows public root certificates, Windows tasks and empty Microsoft policy keys, none with our name. A control run without the filter has not been done.
+- An administrator can still take the files by other means, such as starting from other media. The person being filtered needs a standard account.
 
 ## Gap list (code audit, 2026-12-23, commit 25ef245)
 
@@ -92,4 +101,4 @@ That report says all 12 tests passed. These results do not support that:
 
 ## CI
 
-`.github/workflows/ci.yml` exists but has not run yet. GitHub refused the push because the local token lacks the `workflow` scope.
+`.github/workflows/ci.yml` runs on every push. Run 51434540486 on commit 8ef441c passed both jobs (Windows build and tests, Worker tests).
