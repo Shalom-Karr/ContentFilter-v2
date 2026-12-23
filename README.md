@@ -96,9 +96,10 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 | **content-filter-watchdog** | Rust (std) | Service monitor, file integrity, heartbeat, registry guard |
 | **workers** | TypeScript (Cloudflare Workers + D1) | REST API, device management, PIN/pause, IT partner approval, uninstall codes |
 | **dashboard** | HTML/CSS/JS | Admin UI — device config, partner management, activity logs, unblock requests |
-| **backend** | Go (chi + pgx) | Legacy backend (replaced by Workers for production) |
 | **block page** | HTML/CSS/JS | Embedded in agent binary; served on 127.0.0.1:80 |
 | **tray** | Rust (Win32) | System tray app — status display, dashboard link, uninstall |
+| **installer** | Rust (Win32) | Setup, update and uninstall program |
+| **release** | Rust | Signs releases and category lists; checks the signatures |
 | **extension** | JavaScript (MV3) | Chrome/Edge/Firefox/Brave/Vivaldi/Opera/Zen browser extension — per-tab status, unblock requests |
 | **blocklists** | Plain text | One domain per line; category-based files |
 
@@ -177,28 +178,26 @@ ContentFilter-v2/
 │   ├── app.js                          # Shared JS (API client, auth, roles)
 │   ├── events.js                       # Plain names for what a PC reports
 │   └── style.css                       # Dark mode theme, responsive layout
+├── wrangler.jsonc                          # Cloudflare config: Worker, dashboard files, D1 binding
 ├── workers/                                # Cloudflare Workers API (production)
-│   ├── wrangler.toml                   # Cloudflare config + D1 binding
-│   ├── schema.sql                      # D1 database schema (7 tables)
+│   ├── schema.sql                      # First D1 database schema
+│   ├── migrations/                     # Later changes to it, applied in order
+│   ├── test/                           # API tests against a local D1 database
 │   └── src/
 │       ├── index.ts                    # Main router
 │       ├── auth.ts                     # Login, register, JWT, PBKDF2
-│       ├── devices.ts                  # Device CRUD, heartbeat, sync
+│       ├── devices.ts                  # Device CRUD, sync, activity logs
+│       ├── policy.ts                   # Turns dashboard settings into what a PC applies
+│       ├── commands.ts                 # Remote console
+│       ├── updates.ts                  # Ask many PCs to update
 │       ├── partners.ts                 # IT Partner approval workflow
-│       ├── pin.ts                      # PIN verify, pause, unblock requests
-│       ├── uninstall.ts                # Challenge/response codes
-│       ├── blocklists.ts               # Blocklist management
+│       ├── pin.ts                      # PIN, pause and resume
+│       ├── uninstall.ts                # One-time uninstall codes
+│       ├── blocklists.ts               # Blocklists and unblock requests
+│       ├── audit.ts, email.ts, ratelimit.ts
 │       ├── middleware.ts               # Auth middleware, CORS, role guards
-│       ├── db.ts                       # D1 query helpers
-│       └── types.ts                    # TypeScript interfaces
-├── backend/                                # Legacy Go backend
-│   ├── go.mod
-│   ├── Dockerfile
-│   ├── cmd/server/main.go
-│   └── internal/
-│       ├── api/                        # Auth, devices, PIN, blocklists, uninstall
-│       ├── middleware/                  # Logging, rate limiting, auth
-│       └── models/                     # Data structs
+│       └── db.ts, types.ts
+├── tests/vm/                               # Scripts for the Windows VM tests in PROOF.md
 └── docs/
     ├── architecture.md                 # Full technical deep dive
     └── roles-and-access.md             # Role hierarchy, approval flow, PIN system
@@ -211,10 +210,10 @@ ContentFilter-v2/
 Download `ShalomKarrFilterSetup.exe` from the [latest release](https://github.com/Shalom-Karr/ContentFilter-v2/releases) and run as administrator. The installer:
 - Prompts for an activation key (get one from the admin dashboard)
 - Installs agent + watchdog to `C:\Program Files\ShalomKarr Filter\`
-- Seeds curated blocklists at `C:\ProgramData\ContentFilter\blocklists\`
+- Adds a first blocklist; the agent downloads the full lists right after
 - Registers both Windows services (auto-start)
 - Registers in Add/Remove Programs for clean uninstall
-- Creates Start Menu shortcut to dashboard
+- Adds the status page and the uninstaller to the Start Menu
 - Supports `/KEY=<key>` for silent activation
 
 ### Build from Source
@@ -225,7 +224,7 @@ Download `ShalomKarrFilterSetup.exe` from the [latest release](https://github.co
 cargo build --release --workspace
 ```
 
-Release binaries: `target/release/content-filter-agent.exe` (6.8 MB), `target/release/content-filter-watchdog.exe` (0.4 MB)
+Release binaries are in `target/release/`: `content-filter-agent.exe`, `content-filter-watchdog.exe`, `ShalomKarrFilterTray.exe` and `ShalomKarrFilterSetup.exe`. See [Making a release](docs/architecture.md#making-a-release).
 
 ### Backend (Cloudflare Workers)
 
@@ -234,12 +233,11 @@ The API and admin dashboard run on Cloudflare Workers + D1 at **filter.shalomkar
 ```bash
 cd workers
 npm install
-npx wrangler d1 create shalomkarr-filter    # Create D1 database
-npx wrangler d1 execute shalomkarr-filter --file=schema.sql  # Init schema
-npx wrangler deploy                          # Deploy API
+npx wrangler d1 create shalomkarr-filter                               # New installation only
+npx wrangler d1 execute shalomkarr-filter --remote --file=schema.sql   # New installation only
+npx wrangler d1 migrations apply shalomkarr-filter --remote            # Before every deploy
+npx wrangler deploy                                                    # API and dashboard together
 ```
-
-Dashboard: deploy `dashboard/` to Cloudflare Pages pointing at the same domain.
 
 ## Block Page
 
