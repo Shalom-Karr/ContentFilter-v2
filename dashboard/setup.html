@@ -41,7 +41,7 @@
         <div class="card-header"><h2>Step 2: Install Filter</h2></div>
         <div class="card-body" style="padding:1.5rem">
           <div class="setup-success" style="background:var(--accent-light);border:1px solid var(--accent);border-radius:8px;padding:1rem;margin-bottom:1.5rem;text-align:center">
-            <strong style="color:var(--accent)">Device registered!</strong>
+            <strong style="color:var(--link)">Device registered!</strong>
           </div>
 
           <h3 style="margin-bottom:.75rem">Activation Key</h3>
@@ -137,7 +137,7 @@ async function checkConnection(deviceId) {
     if (device.last_heartbeat) {
       if (pollTimer) clearInterval(pollTimer);
       document.getElementById('verify-status').innerHTML =
-        '<div style="color:var(--accent);font-size:1.25rem;font-weight:700;margin-bottom:.5rem">Connected!</div>' +
+        '<div style="color:var(--link);font-size:1.25rem;font-weight:700;margin-bottom:.5rem">Connected!</div>' +
         '<div style="color:var(--text-muted);font-size:.875rem">Device is online and filtering is active.<br>Last heartbeat: ' + timeAgo(device.last_heartbeat) + '</div>' +
         '<a href="devices.html" class="btn btn-primary" style="margin-top:1rem">Go to Devices</a>';
     }

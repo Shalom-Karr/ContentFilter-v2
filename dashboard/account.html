@@ -12,7 +12,7 @@
 .acct-sidebar nav { flex:1; padding:0 .5rem; }
 .acct-sidebar nav a { display:flex; align-items:center; gap:.625rem; padding:.625rem .75rem; border-radius:var(--radius); color:var(--text-muted); font-size:.875rem; transition:background .15s, color .15s; cursor:pointer; text-decoration:none; }
 .acct-sidebar nav a:hover { background:var(--accent-light); color:var(--text); }
-.acct-sidebar nav a.active { background:var(--accent-light); color:var(--accent); font-weight:600; }
+.acct-sidebar nav a.active { background:var(--accent-light); color:var(--link); font-weight:600; }
 .acct-sidebar nav a svg { width:18px; height:18px; flex-shrink:0; }
 .acct-sidebar .sidebar-bottom { padding:1rem 1.25rem; border-top:1px solid var(--border); }
 .acct-main { margin-left:220px; flex:1; padding:2rem; max-width:860px; }
@@ -20,12 +20,12 @@
 .acct-section.active { display:block; }
 .section-title { font-size:1.25rem; font-weight:700; margin-bottom:1.25rem; }
 .settings-card { background:var(--card); border:1px solid var(--border); border-radius:var(--radius-lg); padding:1.5rem; margin-bottom:1.25rem; }
-.settings-card h3 { font-size:.9375rem; font-weight:600; margin-bottom:1rem; padding-bottom:.75rem; border-bottom:1px solid var(--border); }
+.settings-card h2, .settings-card h3 { font-size:.9375rem; font-weight:600; margin-bottom:1rem; padding-bottom:.75rem; border-bottom:1px solid var(--border); }
 .field-row { display:flex; align-items:flex-start; gap:1rem; margin-bottom:.75rem; }
 .field-label { width:120px; flex-shrink:0; font-size:.8125rem; color:var(--text-muted); padding-top:.5rem; }
 .field-value { flex:1; }
 .device-card { background:var(--card); border:1px solid var(--border); border-radius:var(--radius-lg); padding:1.25rem; margin-bottom:1rem; }
-.device-card h3 { margin-bottom:.5rem; display:flex; align-items:center; gap:.5rem; }
+.device-card h2 { margin-bottom:.5rem; display:flex; align-items:center; gap:.5rem; }
 .device-meta { font-size:.8rem; color:var(--text-muted); margin-bottom:.75rem; }
 .status-dot { display:inline-block; width:8px; height:8px; border-radius:50%; }
 .status-online { background:#22c55e; }
@@ -206,7 +206,7 @@
       <h1 class="section-title">Account Settings</h1>
 
       <div class="settings-card">
-        <h3>Profile</h3>
+        <h2>Profile</h2>
         <form id="profile-form">
           <div class="field-row">
             <span class="field-label">Email</span>
@@ -246,7 +246,7 @@
       </div>
 
       <div class="settings-card">
-        <h3>Change Password</h3>
+        <h2>Change Password</h2>
         <form id="password-form">
           <div class="field-row">
             <span class="field-label">Current</span>
@@ -285,7 +285,7 @@
       </div>
 
       <div id="add-device-panel" class="settings-card" style="display:none">
-        <h3>Add a New Device</h3>
+        <h2>Add a New Device</h2>
         <form id="add-device-form">
           <div class="field-row">
             <span class="field-label">Device Name</span>
@@ -302,7 +302,7 @@
         <div id="device-setup-result" style="display:none;margin-top:1rem">
           <h3 style="border:0;padding:0;margin-bottom:.75rem">Setup Instructions</h3>
           <ol style="font-size:.8125rem;color:var(--text-muted);margin-bottom:1rem;padding-left:1.25rem;line-height:1.75">
-            <li><a href="https://github.com/Shalom-Karr/ContentFilter-v2/releases/latest" target="_blank" style="color:var(--accent)">Download ShalomKarrFilterSetup.exe</a> on the target device</li>
+            <li><a href="https://github.com/Shalom-Karr/ContentFilter-v2/releases/latest" target="_blank" style="color:var(--link)">Download ShalomKarrFilterSetup.exe</a> on the target device</li>
             <li>Run the installer and paste this activation key:</li>
           </ol>
           <div style="background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:.75rem;position:relative">
@@ -716,7 +716,7 @@ async function loadDevices() {
       const cats = settings.categories || [];
       return `
       <div class="device-card">
-        <h3><span class="status-dot ${online ? 'status-online' : 'status-offline'}"></span> ${esc(d.name)}</h3>
+        <h2><span class="status-dot ${online ? 'status-online' : 'status-offline'}"></span> ${esc(d.name)}</h2>
         <div class="device-meta">
           <span>ID: <code style="user-select:all">${esc(d.device_id || d.id)}</code></span> &middot;
           <span>Last seen: ${d.last_heartbeat ? timeAgo(d.last_heartbeat) : 'Never'}</span> &middot;
