@@ -301,11 +301,15 @@
         </form>
         <div id="device-setup-result" style="display:none;margin-top:1rem">
           <h3 style="border:0;padding:0;margin-bottom:.75rem">Setup Instructions</h3>
-          <p style="font-size:.8125rem;color:var(--text-muted);margin-bottom:.75rem">Run this command in PowerShell as Administrator on the target device:</p>
+          <ol style="font-size:.8125rem;color:var(--text-muted);margin-bottom:1rem;padding-left:1.25rem;line-height:1.75">
+            <li><a href="https://github.com/Shalom-Karr/ContentFilter-v2/releases/latest" target="_blank" style="color:var(--accent)">Download ShalomKarrFilterSetup.exe</a> on the target device</li>
+            <li>Run the installer and paste this activation key:</li>
+          </ol>
           <div style="background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:.75rem;position:relative">
-            <code id="install-cmd" style="font-size:.75rem;word-break:break-all;display:block;white-space:pre-wrap"></code>
-            <button onclick="copyInstallCmd()" class="btn btn-ghost btn-sm" style="position:absolute;top:.375rem;right:.375rem;font-size:.6875rem">Copy</button>
+            <code id="activation-key" style="font-size:1rem;word-break:break-all;display:block;white-space:pre-wrap;letter-spacing:1px;font-weight:600"></code>
+            <button onclick="copyActivationKey()" class="btn btn-ghost btn-sm" style="position:absolute;top:.375rem;right:.375rem;font-size:.6875rem">Copy</button>
           </div>
+          <p style="font-size:.75rem;color:var(--text-muted);margin-top:.5rem">This key can only be used once. The installer will connect this device to your account automatically.</p>
         </div>
       </div>
 
@@ -809,10 +813,9 @@ document.getElementById('add-device-form').addEventListener('submit', async (e) 
   try {
     const deviceId = generateDeviceId();
     const name = document.getElementById('new-device-name').value;
-    await api('POST', '/devices', { device_id: deviceId, name });
+    const result = await api('POST', '/devices', { device_id: deviceId, name });
 
-    const cmd = `irm https://filter.shalomkarr.com/install.ps1 | iex -DeviceID "${deviceId}"`;
-    document.getElementById('install-cmd').textContent = cmd;
+    document.getElementById('activation-key').textContent = result.activation_key;
     document.getElementById('device-setup-result').style.display = 'block';
     document.getElementById('add-device-form').style.display = 'none';
 
@@ -825,9 +828,9 @@ document.getElementById('add-device-form').addEventListener('submit', async (e) 
   }
 });
 
-function copyInstallCmd() {
-  const cmd = document.getElementById('install-cmd').textContent;
-  navigator.clipboard.writeText(cmd).then(() => toast('Copied!', 'success'));
+function copyActivationKey() {
+  const key = document.getElementById('activation-key').textContent;
+  navigator.clipboard.writeText(key).then(() => toast('Activation key copied!', 'success'));
 }
 
 // --- Init ---

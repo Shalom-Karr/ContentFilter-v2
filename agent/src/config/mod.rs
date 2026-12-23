@@ -22,6 +22,7 @@ use windows::Win32::System::Wmi::{
 
 const CONFIG_DIR: &str = r"C:\ProgramData\ContentFilter";
 const CONFIG_FILE: &str = "config.enc";
+const PLAINTEXT_FILE: &str = "config.json";
 const PBKDF2_ROUNDS: u32 = 600_000;
 const NONCE_LEN: usize = 12;
 const SALT_LEN: usize = 32;
@@ -126,14 +127,34 @@ impl FilterConfig {
         Path::new(CONFIG_DIR).join(CONFIG_FILE)
     }
 
+    fn plaintext_path() -> PathBuf {
+        Path::new(CONFIG_DIR).join(PLAINTEXT_FILE)
+    }
+
     pub fn load() -> Result<Self, ConfigError> {
-        let path = Self::config_path();
-        let data = fs::read(&path).map_err(|e| ConfigError::Io(e.to_string()))?;
-        let key = derive_key()?;
-        let json = decrypt(&data, &key)?;
-        let config: Self = serde_json::from_slice(&json)
-            .map_err(|e| ConfigError::Parse(e.to_string()))?;
-        Ok(config)
+        let enc_path = Self::config_path();
+        if enc_path.exists() {
+            let data = fs::read(&enc_path).map_err(|e| ConfigError::Io(e.to_string()))?;
+            let key = derive_key()?;
+            let json = decrypt(&data, &key)?;
+            let config: Self = serde_json::from_slice(&json)
+                .map_err(|e| ConfigError::Parse(e.to_string()))?;
+            return Ok(config);
+        }
+
+        let plain_path = Self::plaintext_path();
+        if plain_path.exists() {
+            let data = fs::read(&plain_path).map_err(|e| ConfigError::Io(e.to_string()))?;
+            let config: Self = serde_json::from_str(
+                &String::from_utf8(data).map_err(|e| ConfigError::Parse(e.to_string()))?
+            ).map_err(|e| ConfigError::Parse(e.to_string()))?;
+            info!("Loaded plaintext config from installer, encrypting");
+            config.save()?;
+            let _ = fs::remove_file(&plain_path);
+            return Ok(config);
+        }
+
+        Err(ConfigError::Io("No config file found".into()))
     }
 
     pub fn save(&self) -> Result<(), ConfigError> {
