@@ -138,8 +138,8 @@ test('the dashboard sees the version and can ask for an update', async () => {
   await call('POST', '/devices/sync', d.token, { version: '<b>9</b>' });
   assert.equal((await call('GET', `/devices/${d.id}`, jwt('owner'))).body.agent_version, '0.5.0');
   assert.equal((await sync(d.token)).body.policy.update_requested, null);
-  await call('PUT', `/devices/${d.id}`, jwt('owner'), { settings: { update_requested: '2026-12-23T00:00:00Z' } });
-  assert.equal((await sync(d.token)).body.policy.update_requested, '2026-12-23T00:00:00Z');
+  const { requested_at } = (await call('POST', '/updates', jwt('owner'), { device_ids: [d.id] })).body;
+  assert.equal((await sync(d.token)).body.policy.update_requested, requested_at);
 });
 
 test('pause and resume reach the device as distinct commands', async () => {
@@ -258,4 +258,32 @@ test('remote commands come from a fixed list, run once, and answer only their ow
   await db.prepare("UPDATE device_commands SET created_at = datetime('now', '-11 minutes') WHERE sent_at IS NULL").run();
   assert.deepEqual((await take(d.token)).body.commands, []);
   assert.equal((await call('GET', path, jwt('owner'))).body.at(-1).state, 'expired');
+});
+
+test('one request updates many PCs, but only the account\'s own', async () => {
+  const [a, b, c] = [await newDevice('up-a'), await newDevice('up-b'), await newDevice('up-c')];
+  const asked = async d => (await sync(d.token)).body.policy.update_requested;
+  const ask = (who, body) => call('POST', '/updates', jwt(who), body);
+  await call('PUT', `/devices/${a.id}`, jwt('owner'), { settings: { blacklisted_domains: ['x.example'] } });
+  assert.equal(await asked(a), null);
+
+  assert.deepEqual((await ask('stranger', { device_ids: [a.id] })).body.count, 0);
+  assert.equal(await asked(a), null);
+  assert.equal((await ask('owner', { device_ids: [] })).status, 400);
+  assert.equal((await call('POST', '/updates', a.token, {})).status, 401);
+
+  const first = (await ask('owner', { device_ids: [a.id, b.id] })).body;
+  assert.equal(first.count, 2);
+  assert.deepEqual([await asked(a), await asked(b), await asked(c)], [first.requested_at, first.requested_at, null]);
+  assert.deepEqual((await sync(a.token)).body.policy.blacklisted_domains, ['x.example']);
+
+  await call('PUT', `/devices/${a.id}`, jwt('owner'), { settings: { blacklisted_domains: [] } });
+  assert.equal(await asked(a), first.requested_at);
+
+  const state = async () => (await call('GET', '/devices', jwt('owner'))).body.find(d => d.id === a.id).update_state;
+  await call('POST', '/devices/logs', a.token, { logs: [{ event_type: 'updating', details: '1' }, { event_type: 'updated', details: '2' }, { event_type: 'pause' }] });
+  assert.equal((await state()).event, 'updated');
+  assert.ok((await ask('owner', {})).body.count >= 3);
+  assert.equal(await state(), null);
+  assert.notEqual(await asked(c), null);
 });

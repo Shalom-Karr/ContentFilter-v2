@@ -10,19 +10,16 @@ use filter_release::{FILES, MANIFEST};
 use crate::{hidden_command, run_sc, set_recovery, stop_service, DATA_DIR, DOWNLOAD_BASE, INSTALL_DIR, UNINSTALL_KEY};
 
 const HEALTHY_WITHIN: Duration = Duration::from_secs(90);
-const SERVICES: [(&str, &str); 2] =
-    [("ContentFilterWatchdog", "content-filter-watchdog.exe"), ("ContentFilterAgent", "content-filter-agent.exe")];
 
 fn installed(name: &str) -> PathBuf {
     Path::new(INSTALL_DIR).join(name)
 }
 
-/// Puts `source` in place of an installed program. There is a complete file under that name at all
-/// times, except for a moment when the program is running and has to be moved aside.
-fn replace(source: &Path, name: &str) -> Result<(), String> {
+/// Puts `name.new` in place of an installed program, which may be running. There is a complete file
+/// under that name at all times, except for a moment when a running program is moved aside.
+fn replace(name: &str) -> Result<(), String> {
     let (target, new, old) = (installed(name), installed(&format!("{name}.new")), installed(&format!("{name}.old")));
     let failed = |e: std::io::Error| format!("{name} could not be replaced: {e}");
-    std::fs::copy(source, &new).map_err(failed)?;
     if std::fs::rename(&new, &target).is_ok() {
         return Ok(());
     }
@@ -45,20 +42,24 @@ fn is_healthy(version: &str) -> bool {
     answers && get(&format!("{DOWNLOAD_BASE}/{MANIFEST}")).is_some()
 }
 
+/// Names cannot be looked up while the agent is stopped, so everything slow happens before that.
 fn swap(folder: &Path) -> Result<(), String> {
-    for (service, exe) in SERVICES {
-        stop_service(service, exe)?;
-    }
     for name in FILES {
-        replace(&folder.join(name), name)?;
+        std::fs::copy(folder.join(name), installed(&format!("{name}.new")))
+            .map_err(|e| format!("{name} could not be copied: {e}"))?;
     }
-    Ok(())
+    // The watchdog would take the new agent file for tampering.
+    stop_service("ContentFilterWatchdog", "content-filter-watchdog.exe")?;
+    for name in FILES {
+        replace(name)?;
+    }
+    stop_service("ContentFilterAgent", "content-filter-agent.exe")
 }
 
 fn start() {
-    set_recovery();
     let _ = run_sc(&["start", "ContentFilterAgent"]);
     let _ = run_sc(&["start", "ContentFilterWatchdog"]);
+    set_recovery();
 }
 
 fn apply(folder: &Path, version: &str) -> Result<(), String> {

@@ -3,7 +3,7 @@ const EVENT_NAMES = {
   blocked: 'Site blocked', allowed: 'Site allowed', app_blocked: 'Program closed',
   pause: 'Filter paused', resume: 'Filter resumed', policy_applied: 'Settings received',
   device_activated: 'PC connected', remote_command: 'Command run',
-  updating: 'Update started', updated: 'Updated', update_failed: 'Update failed', update_rejected: 'Update refused',
+  update_requested: 'Update asked for', updating: 'Update started', updated: 'Updated', update_failed: 'Update failed', update_rejected: 'Update refused',
   update_check: 'Checked for updates', lists_rejected: 'Site lists refused',
   pause_requested: 'Pause sent', resume_requested: 'Resume sent',
   uninstall_authorized: 'Uninstall approved', uninstall_attempt: 'Wrong uninstall code',

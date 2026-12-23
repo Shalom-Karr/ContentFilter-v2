@@ -28,7 +28,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Blocked Apps** — Programs named in the dashboard are closed whenever they are opened, without a restart
 - **Config Sync + Log Upload** — Pulls the latest settings every 30 seconds and uploads activity logs every minute; keeps logs until the internet is back
 - **Web Page Checking** — Optional and off by default. Opens HTTPS pages in managed browsers so single pages and file types (video, audio, pictures, programs) can be blocked. Banking, government and other private sites are not read, and page content is not saved
-- **Signed Updates** — Checks every 6 hours or from the dashboard; installs only releases signed with our key, and puts the old version back if the new one cannot filter or reach the internet
+- **Signed Updates** — Checks every 6 hours by itself, or at once for one, several or all PCs from the dashboard; installs only releases signed with our key, and puts the old version back if the new one cannot filter or reach the internet
 - **Status Page on the PC** — `http://127.0.0.1/`, also in the Start Menu and tray: filter status, device ID, whether web pages are checked, and pausing with the PIN
 - **System Tray App** — Shows filter status and opens the status page, dashboard or uninstaller; starts at login
 - **Browser Extension** — MV3 extension force-installed via enterprise policy on Chrome, Edge, Brave, Vivaldi, Opera (CRX), Firefox, and Zen (XPI); shows per-tab filter status with one-click unblock requests

@@ -96,7 +96,10 @@ pub async fn run(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
                 super::gate::ensure();
             }
             // The rules stay: they must hold while the filter is not running, for example in Safe Mode.
-            _ = shutdown.changed() => return,
+            _ = shutdown.changed() => {
+                super::gate::save();
+                return;
+            }
         }
     }
 }

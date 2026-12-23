@@ -3,6 +3,7 @@ import { generateId, queryOne, queryAll, execute } from './db';
 import { adminAuth, deviceAuth, jsonResponse, sha256Hex } from './middleware';
 import { buildPolicy } from './policy';
 import { takeCommands } from './commands';
+import { UPDATE_EVENTS } from './updates';
 
 export async function dashboardStats(request: Request, env: Env): Promise<Response> {
   const auth = await adminAuth(request, env);
@@ -61,6 +62,7 @@ export async function listDevices(request: Request, env: Env): Promise<Response>
 
   return jsonResponse(devices.map(d => ({
     ...d,
+    update_state: d.update_state ? JSON.parse(d.update_state) : null,
     pin_permissions: JSON.parse(d.pin_permissions),
     settings: JSON.parse(d.settings),
     pin_hash: undefined,
@@ -202,7 +204,8 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
     params.push(JSON.stringify(body.pin_permissions));
   }
   if (body.settings !== undefined) {
-    updates.push('settings = ?');
+    // Only requestUpdates changes this one, so a page opened earlier cannot take a request back.
+    updates.push("settings = json_set(?, '$.update_requested', json_extract(settings, '$.update_requested'))");
     params.push(JSON.stringify(body.settings));
   }
 
@@ -279,11 +282,17 @@ export async function uploadLogs(request: Request, env: Env): Promise<Response> 
     stmt.bind(generateId(), device.id, log.event_type, log.details ?? null, log.timestamp ?? new Date().toISOString())
   );
 
+  const update = body.logs.filter(log => UPDATE_EVENTS.includes(log.event_type)).pop();
+  if (update) {
+    const state = { event: update.event_type, details: update.details ?? '', at: new Date().toISOString() };
+    batch.push(env.DB.prepare('UPDATE devices SET update_state = ? WHERE id = ?').bind(JSON.stringify(state), device.id));
+  }
+
   if (batch.length > 0) {
     await env.DB.batch(batch);
   }
 
-  return jsonResponse({ received: batch.length });
+  return jsonResponse({ received: body.logs.length });
 }
 
 export async function listAllLogs(request: Request, env: Env): Promise<Response> {

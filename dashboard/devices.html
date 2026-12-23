@@ -32,17 +32,21 @@
     <div class="content">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem;margin-bottom:1rem">
         <h2 class="page-title" style="margin-bottom:0">Devices</h2>
+        <div style="display:flex;gap:.5rem;flex-wrap:wrap">
+        <button class="btn btn-outline" id="update-many" onclick="updateMany()" style="display:none"></button>
         <button class="btn btn-primary" onclick="openModal('add-device-modal')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg> Add Device</button>
+        </div>
       </div>
 
       <div class="card">
         <div class="table-wrap">
           <table>
             <thead><tr>
-              <th>Name</th><th>Device ID</th><th>Status</th>
+              <th><input type="checkbox" id="pick-all" aria-label="Choose all PCs" onchange="pickAll(this.checked)"></th>
+              <th>Name</th><th>Status</th><th>Filter version</th><th>Device ID</th>
               <th data-role="super_admin">Managed By</th><th>Last Seen</th>
             </tr></thead>
-            <tbody id="device-list"><tr class="loading-row"><td colspan="5"><span class="spinner"></span></td></tr></tbody>
+            <tbody id="device-list"><tr class="loading-row"><td colspan="7"><span class="spinner"></span></td></tr></tbody>
           </table>
         </div>
       </div>
@@ -268,6 +272,8 @@ const FILE_KINDS = { video: 'Video', audio: 'Music and audio', images: 'Pictures
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MY_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 let currentDevice = null;
+let allDevices = [];
+const picked = new Set();
 
 (async () => {
   if (!initPage('Devices')) return;
@@ -277,27 +283,90 @@ let currentDevice = null;
 async function loadDevices() {
   try {
     const devices = await API.get('/devices');
-    const list = Array.isArray(devices) ? devices : (devices.items || []);
+    const list = allDevices = Array.isArray(devices) ? devices : (devices.items || []);
     const tbody = document.getElementById('device-list');
+    renderUpdateButton();
     if (!list.length) {
-      tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No devices registered</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" class="empty-state">No devices registered</td></tr>';
       return;
     }
     tbody.innerHTML = list.map(d => {
       const online = isOnline(d);
       return `<tr class="clickable" onclick="selectDevice('${d.id}')">
+        <td onclick="event.stopPropagation()">${d.agent_version ? `<input type="checkbox" class="pick" aria-label="Choose ${escapeHtml(d.name || 'this PC')}" data-id="${escapeHtml(d.id)}" ${picked.has(d.id) ? 'checked' : ''} onchange="pick(this)">` : ''}</td>
         <td>${escapeHtml(d.name || 'Unnamed')}</td>
-        <td style="font-family:monospace;font-size:.8125rem">${truncate(d.device_id || d.id, 16)}</td>
         <td><span class="badge ${online ? 'badge-green' : 'badge-muted'}">${online ? 'Online' : 'Offline'}</span></td>
+        <td>${escapeHtml(d.agent_version || 'Not installed')}<br><small style="color:var(--text-muted)" title="${escapeHtml(d.update_state?.details)}">${escapeHtml(updateStatus(d))}</small></td>
+        <td style="font-family:monospace;font-size:.8125rem">${escapeHtml(truncate(d.device_id || d.id, 16))}</td>
         <td data-role="super_admin">${escapeHtml(d.managed_by || '--')}</td>
         <td>${d.last_heartbeat ? timeAgo(d.last_heartbeat) : 'Never'}</td>
       </tr>`;
     }).join('');
     applyRoleGuards();
   } catch (e) {
-    document.getElementById('device-list').innerHTML = '<tr><td colspan="5" class="empty-state">Failed to load devices</td></tr>';
+    document.getElementById('device-list').innerHTML = '<tr><td colspan="7" class="empty-state">Failed to load devices</td></tr>';
   }
 }
+
+const UPDATE_STATUS = {
+  updating: 'Updating…', updated: 'Updated', update_check: 'Already the newest',
+  update_failed: 'Update failed, filter still on', update_rejected: 'Update refused, filter still on',
+};
+
+function updateStatus(d) {
+  if (d.update_state) return UPDATE_STATUS[d.update_state.event] || '';
+  if (!parseSettings(d).update_requested) return '';
+  return isOnline(d) ? 'Update asked for…' : 'Updates when it is back online';
+}
+
+function pickable() {
+  return allDevices.filter(d => d.agent_version);
+}
+
+function renderUpdateButton() {
+  const ids = new Set(pickable().map(d => d.id));
+  picked.forEach(id => ids.has(id) || picked.delete(id));
+  const button = document.getElementById('update-many');
+  button.style.display = ids.size ? '' : 'none';
+  button.textContent = picked.size ? `Update ${picked.size} chosen ${picked.size === 1 ? 'PC' : 'PCs'}` : 'Update all PCs';
+  document.getElementById('pick-all').checked = ids.size > 0 && picked.size === ids.size;
+}
+
+function pick(box) {
+  box.checked ? picked.add(box.dataset.id) : picked.delete(box.dataset.id);
+  renderUpdateButton();
+}
+
+function pickAll(on) {
+  pickable().forEach(d => on ? picked.add(d.id) : picked.delete(d.id));
+  document.querySelectorAll('.pick').forEach(box => { box.checked = on; });
+  renderUpdateButton();
+}
+
+async function askForUpdate(ids) {
+  try {
+    const { count } = await API.post('/updates', ids ? { device_ids: ids } : {});
+    ToastManager.success(`${count} ${count === 1 ? 'PC' : 'PCs'} asked to update. PCs that are off update when they are back.`);
+    loadDevices();
+    return true;
+  } catch (e) {
+    ToastManager.error(e.message);
+    return false;
+  }
+}
+
+async function updateMany() {
+  if (!picked.size && !confirm(`Update all ${pickable().length} PCs now?`)) return;
+  if (await askForUpdate(picked.size ? [...picked] : null)) picked.clear();
+  renderUpdateButton();
+  document.querySelectorAll('.pick').forEach(box => { box.checked = false; });
+}
+
+// Only while an update is under way, so the list does not redraw for nothing.
+setInterval(() => {
+  const open = d => d.update_state ? d.update_state.event === 'updating' : !!parseSettings(d).update_requested && isOnline(d);
+  if (!document.hidden && allDevices.some(open)) loadDevices();
+}, 5000);
 
 function isOnline(d) {
   return !!d.last_heartbeat && Date.now() - parseDate(d.last_heartbeat).getTime() < 300000;
@@ -321,10 +390,8 @@ function renderDeviceState(d) {
   document.getElementById('resume-btn').style.display = paused ? '' : 'none';
 }
 
-async function checkForUpdates() {
-  if (await saveSettings({ update_requested: new Date().toISOString() })) {
-    ToastManager.success('This PC will look for an update. The result appears in its activity.');
-  }
+function checkForUpdates() {
+  return askForUpdate([currentDevice.id]);
 }
 
 async function refreshDeviceState() {

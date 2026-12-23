@@ -33,6 +33,7 @@ export interface Device {
   token_hash: string | null;
   applied_revision: string | null;
   agent_version: string | null;
+  update_state: string | null;
   applied_at: string | null;
   created_at: string;
 }

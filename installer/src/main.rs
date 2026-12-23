@@ -801,11 +801,11 @@ fn stop_service(name: &str, exe: &str) -> Result<(), String> {
         })
     };
     let _ = hidden_command("sc").args(["stop", name]).output();
-    for _ in 0..30 {
+    for _ in 0..150 {
         if stopped() {
             return Ok(());
         }
-        thread::sleep(Duration::from_secs(1));
+        thread::sleep(Duration::from_millis(200));
     }
     // Windows restarts a killed service unless its recovery actions are cleared first.
     let _ = hidden_command("sc").args(["failure", name, "reset=", "0", "actions=", ""]).output();

@@ -671,6 +671,7 @@ The code protects against people without administrator rights and against casual
 | `GET` | `/api/devices/{id}` | JWT | Get device details |
 | `PUT` | `/api/devices/{id}` | JWT | Update device config (name, settings, pin_permissions, max_pause_minutes) |
 | `DELETE` | `/api/devices/{id}` | JWT | Remove device |
+| `POST` | `/api/updates` | JWT | Ask PCs to update now: `{"device_ids": [...]}`, or `{}` for all of the account's PCs |
 | `PUT` | `/api/devices/{id}/pin` | JWT | Set/update PIN, pause permissions, max pause duration |
 | `GET` | `/api/devices/{id}/logs` | JWT | Device-specific activity logs |
 | `GET` | `/api/devices/{id}/unblock-requests` | JWT | Device-specific unblock requests |
@@ -782,13 +783,13 @@ Windows starts only listed services in Safe Mode with Networking. The agent list
 
 A release is the four programs plus `update.json` (version and SHA-384 of each file) and `update.json.sig` (ECDSA P-384). The public key is built into the agent and setup from `release/update-key.pub`.
 
-1. The agent checks every 6 hours, or at once when "Check for updates" is pressed on the dashboard.
+1. The agent checks every 6 hours, or at once when the dashboard asks: "Check for updates" on one PC, or "Update all PCs" / "Update chosen PCs" on the device list. A PC that is off gets the request when it is back. The list shows each PC's version and how its update went.
 2. It ignores versions that are not higher than its own, and refuses a list with a bad signature or a file that does not match. Refusals appear in the device activity as `update_rejected`.
 3. It downloads into the locked data folder and starts the new setup program with `/apply-update`.
-4. Setup keeps the old programs, stops both services, swaps the files and starts them again.
+4. Setup keeps the old programs and puts the new files in place while the filter still runs. Only then does it restart the service. The agent hands its list of allowed addresses to the new version, so open calls and downloads are not cut.
 5. The new version has 90 seconds to answer with its version and download through its own DNS and firewall, twice, 15 seconds apart. Otherwise the old programs come back and the dashboard shows `update_failed`. That version is not tried again for a day.
 
-Names cannot be looked up for the few seconds the services restart. If the PC loses power during a failed update, the old programs are not put back by themselves.
+New site names cannot be looked up while the service restarts. If the PC loses power during a failed update, the old programs are not put back by themselves.
 
 Setup makes the same signature and file checks before it installs anything.
 

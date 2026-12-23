@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use tracing::{error, info, warn};
 use windows::core::Error;
@@ -16,6 +16,8 @@ use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 use super::engine::WfpEngine;
 
 const KEEP_UNUSED: Duration = Duration::from_secs(24 * 60 * 60);
+/// Allowed addresses kept over a restart, so an update does not cut open calls and downloads.
+const SAVED: &str = r"C:\ProgramData\ContentFilter\allowed-addresses.json";
 const PERMIT: u8 = 15;
 const BLOCK: u8 = 1;
 
@@ -168,9 +170,72 @@ pub fn recheck(is_blocked: impl Fn(&str) -> bool) {
     GATE.lock().unwrap().forget_unused(|domain, _| !is_blocked(domain));
 }
 
+/// Address, site, and when it was last looked up in seconds since 1970.
+type SavedAddress = (IpAddr, String, u64);
+
+fn now_unix() -> u64 {
+    SystemTime::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs())
+}
+
+fn to_saved(addresses: &HashMap<IpAddr, Address>) -> Vec<SavedAddress> {
+    let now = now_unix();
+    let sites = addresses.iter().flat_map(|(ip, a)| a.domains.iter().map(move |(domain, seen)| (*ip, domain, seen)));
+    sites.map(|(ip, domain, seen)| (ip, domain.clone(), now.saturating_sub(seen.elapsed().as_secs()))).collect()
+}
+
+fn from_saved(saved: Vec<SavedAddress>) -> HashMap<IpAddr, Address> {
+    let now = now_unix();
+    let mut addresses = HashMap::new();
+    for (ip, domain, seen) in saved {
+        let age = Duration::from_secs(now.saturating_sub(seen));
+        if age < KEEP_UNUSED {
+            // Windows counts from startup, so after a reboot an older moment does not exist.
+            let seen = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
+            let address = addresses.entry(ip).or_insert_with(|| Address { domains: HashMap::new(), filter: None });
+            address.domains.insert(domain, seen);
+        }
+    }
+    addresses
+}
+
+/// Called when the service stops.
+pub fn save() {
+    let saved = to_saved(GATE.lock().unwrap().addresses.get_or_insert_default());
+    let written = serde_json::to_vec(&saved).map_err(std::io::Error::from).and_then(|data| std::fs::write(SAVED, data));
+    if let Err(e) = written {
+        warn!(%e, "Could not keep the allowed addresses");
+    }
+}
+
+/// Called before the gate is installed. The DNS filter then withdraws whatever is blocked by now.
+pub fn restore() {
+    let Ok(data) = std::fs::read(SAVED) else { return };
+    let _ = std::fs::remove_file(SAVED);
+    match serde_json::from_slice(&data) {
+        Ok(saved) => GATE.lock().unwrap().addresses = Some(from_saved(saved)),
+        Err(e) => warn!(%e, "Could not read the allowed addresses"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addresses_survive_a_restart_until_they_are_a_day_old() {
+        let (fresh, old): (IpAddr, IpAddr) = ("203.0.113.7".parse().unwrap(), "203.0.113.8".parse().unwrap());
+        let day = KEEP_UNUSED.as_secs();
+        let kept = from_saved(vec![
+            (fresh, "a.example".into(), now_unix() - 60),
+            (fresh, "b.example".into(), now_unix() - day - 60),
+            (old, "c.example".into(), now_unix() - day - 60),
+        ]);
+        assert_eq!(kept.len(), 1);
+        let json = serde_json::to_vec(&to_saved(&kept)).unwrap();
+        let again: Vec<SavedAddress> = serde_json::from_slice(&json).unwrap();
+        assert_eq!((again.len(), again[0].0, again[0].1.as_str()), (1, fresh, "a.example"));
+        assert!((59..=61).contains(&(now_unix() - again[0].2)));
+    }
 
     #[test]
     fn address_is_kept_while_any_allowed_site_uses_it() {

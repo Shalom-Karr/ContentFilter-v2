@@ -112,6 +112,7 @@ fn run_service(_args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
 async fn run_subsystems(shared: Arc<SharedConfig>, shutdown_rx: watch::Receiver<bool>) {
     let mut tasks = Vec::new();
     let config = shared.current();
+    wfp::gate::restore();
 
     let pause_manager = Arc::new(pause::PauseManager::new());
     let blocked_cache = Arc::new(BlockedDomainCache::new());

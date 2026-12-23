@@ -5,6 +5,7 @@ import { dashboardStats, listDevices, createDevice, getDevice, updateDevice, del
 import { listPartners, approvePartner, denyPartner, suspendPartner, activatePartner } from './partners';
 import { setPin, pauseDevice, resumeDevice } from './pin';
 import { createCommand, listCommands, saveCommandOutput } from './commands';
+import { requestUpdates } from './updates';
 import { createUninstallCode, redeemUninstallCode } from './uninstall';
 import { listBlocklist, addBlocklistEntry, deleteBlocklistEntry, createUnblockRequest, getDeviceUnblockRequests, listAllUnblockRequests, reviewUnblockRequest } from './blocklists';
 import { listAuditLogs } from './audit';
@@ -54,6 +55,7 @@ const routes: Route[] = [
 
   // Admin device management
   { method: 'GET', pattern: /^\/api\/devices$/, handler: listDevices },
+  { method: 'POST', pattern: /^\/api\/updates$/, handler: requestUpdates },
   { method: 'POST', pattern: /^\/api\/devices$/, handler: createDevice },
   { method: 'GET', pattern: /^\/api\/devices\/([^/]+)$/, handler: getDevice },
   { method: 'PUT', pattern: /^\/api\/devices\/([^/]+)$/, handler: updateDevice },
