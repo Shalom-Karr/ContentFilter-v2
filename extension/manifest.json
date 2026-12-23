@@ -3,6 +3,12 @@
   "name": "ShalomKarr Filter",
   "version": "0.4.0",
   "description": "Shows filter status per tab and allows unblock requests",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "shalomkarr-filter@shalomkarr.com",
+      "strict_min_version": "109.0"
+    }
+  },
   "permissions": [
     "activeTab",
     "storage"

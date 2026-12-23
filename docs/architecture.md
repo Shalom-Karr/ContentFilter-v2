@@ -19,7 +19,7 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
 | `ShalomKarrFilterTray.exe` | Rust (Win32) | System tray app — status display, pause/resume toggle, dashboard shortcut |
 | Cloudflare Worker | TypeScript | Remote API + dashboard at `filter.shalomkarr.com` — device management, config sync, blocklists, admin/account pages |
 | `ShalomKarrFilterSetup.exe` | Rust (Win32 GUI) | Installer/uninstaller — activation key, service install, Add/Remove Programs, blocklist seeding |
-| Browser Extension | JavaScript (MV3) | Chrome/Edge extension — per-tab filter status, unblock request button |
+| Browser Extension | JavaScript (MV3) | Chrome/Edge/Firefox/Brave/Vivaldi/Opera/Zen extension — per-tab filter status, unblock request button |
 | D1 Database | SQLite (Cloudflare) | Persistent storage for accounts, devices, blocklists, activity logs, OTPs, rate limits |
 
 **Security layers:**
@@ -737,26 +737,49 @@ Every **15 minutes**, the agent compresses recent logs and uploads them to the b
 
 ## Browser Extension
 
-Chrome/Edge MV3 extension for per-tab filter visibility, force-installed via enterprise policy:
+MV3 extension for per-tab filter visibility, force-installed via enterprise policy on all major browsers:
 
-- **Manifest V3** — service worker (`background.js`) + popup UI (`popup.html`)
+- **Manifest V3** — service worker (`background.js`) for Chromium, background scripts for Firefox/Zen + popup UI (`popup.html`)
 - **Badge:** Updates based on pause status from `http://127.0.0.1/api/pause-status`
 - **Popup:** Shows current domain, filter status (active/paused), and block state
 - **Request Unblock:** Sends domain to `http://127.0.0.1/api/request-unblock`, which the agent forwards to the backend for admin review
 - **Host permissions:** `http://127.0.0.1/*` only (communicates with the local agent)
 - **Icons:** Blue shield with white lock (16, 48, 128px PNGs)
+- **Gecko ID:** `shalomkarr-filter@shalomkarr.com` (for Firefox/Zen)
 
 ### Force-Install via Enterprise Policy
 
-The extension is packed as a CRX2 file, signed with a persistent RSA key, and hosted on the backend:
+Two extension packages are built — CRX2 for Chromium browsers, XPI for Firefox-based browsers:
 
-1. **Build:** `node extension/build-crx.js` generates `key.pem` (first run), packs `dashboard/shalomkarr-filter.crx`, writes `dashboard/updates.xml`, and outputs the extension ID
-2. **Hosting:** Worker serves `/shalomkarr-filter.crx` (Content-Type: `application/x-chrome-extension`) and `/updates.xml` (Content-Type: `application/xml`)
-3. **Policy:** Installer writes `ExtensionInstallForcelist` registry key for both Chrome and Edge:
+1. **Build:** `node extension/build-crx.js` generates `key.pem` (first run), packs `dashboard/shalomkarr-filter.crx` + `dashboard/shalomkarr-filter.xpi`, writes `dashboard/updates.xml`, and outputs the extension ID
+2. **Hosting:** Worker serves `/shalomkarr-filter.crx` (`application/x-chrome-extension`), `/shalomkarr-filter.xpi` (`application/x-xpinstall`), and `/updates.xml` (`application/xml`)
+3. **Chromium policy:** Installer writes `ExtensionInstallForcelist` registry key for Chrome, Edge, Brave, Vivaldi, and Opera:
    - `HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist\1` = `<extension-id>;https://filter.shalomkarr.com/updates.xml`
-   - `HKLM\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist\1` = same
-4. **Result:** Chrome/Edge auto-install the extension on next launch; user cannot uninstall it (managed by policy)
-5. **Uninstall:** The uninstaller removes the `ExtensionInstallForcelist` registry keys
+   - Same pattern for `Microsoft\Edge`, `BraveSoftware\Brave`, `Vivaldi`, `Opera Software\Opera`
+4. **Firefox/Zen policy:** Installer writes `ExtensionSettings` JSON policy:
+   - `HKLM\SOFTWARE\Policies\Mozilla\Firefox` → `ExtensionSettings` = `{"shalomkarr-filter@shalomkarr.com": {"installation_mode": "force_installed", "install_url": "https://filter.shalomkarr.com/shalomkarr-filter.xpi"}}`
+   - Same for `Policies\Zen\Zen`
+5. **DoH policies:** Installer disables DNS-over-HTTPS for all browsers at install time (agent re-enforces every 3 seconds)
+6. **Result:** All browsers auto-install the extension on next launch; user cannot uninstall it (managed by policy)
+7. **Uninstall:** The uninstaller removes all extension and DoH policy registry keys
+
+---
+
+## Bypass Prevention — Windows Feature Disabling
+
+The installer disables Windows features that provide isolated network stacks capable of bypassing DNS filtering:
+
+| Feature | Why |
+|---------|-----|
+| **WSL** (`Microsoft-Windows-Subsystem-Linux`) | WSL2 runs a full Linux kernel with its own DNS resolver, bypassing the host filter entirely |
+| **Virtual Machine Platform** (`VirtualMachinePlatform`) | Required by WSL2 and other VMs; disabling prevents WSL2 from functioning |
+| **Windows Sandbox** (`Containers-DisposableClientVM`) | Isolated environment with its own network stack |
+| **Hyper-V** (`Microsoft-Hyper-V-All`) | Full hypervisor that creates VMs with independent networking |
+
+- Features are disabled via `dism /online /disable-feature /norestart` during install
+- Failures are silently ignored (some features aren't available on Windows Home)
+- The uninstaller re-enables all four features via `dism /online /enable-feature /norestart`
+- Third-party VM software (VirtualBox, VMware) is not disabled at the OS level but cannot create functional VMs without VirtualMachinePlatform/Hyper-V on modern Windows
 
 ---
 

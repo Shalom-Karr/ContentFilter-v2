@@ -7,6 +7,7 @@ const { execSync } = require('child_process');
 const EXT_DIR = path.join(__dirname);
 const KEY_FILE = path.join(EXT_DIR, 'key.pem');
 const CRX_FILE = path.join(__dirname, '..', 'dashboard', 'shalomkarr-filter.crx');
+const XPI_FILE = path.join(__dirname, '..', 'dashboard', 'shalomkarr-filter.xpi');
 const UPDATES_FILE = path.join(__dirname, '..', 'dashboard', 'updates.xml');
 const ID_FILE = path.join(EXT_DIR, 'extension-id.txt');
 const UPDATE_URL = 'https://filter.shalomkarr.com/updates.xml';
@@ -113,6 +114,72 @@ function createZip(dir, files) {
   return Buffer.concat([...entries, ...centralDir, eocd]);
 }
 
+function createZipWithRename(dir, files, renames) {
+  const entries = [];
+  const centralDir = [];
+  let offset = 0;
+
+  for (const file of files) {
+    const filePath = path.join(dir, file);
+    if (!fs.existsSync(filePath)) continue;
+    const data = fs.readFileSync(filePath);
+    const crc = crc32(data);
+    const archiveName = renames[file] || file;
+    const nameBytes = Buffer.from(archiveName, 'utf8');
+
+    const localHeader = Buffer.alloc(30 + nameBytes.length);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0, 6);
+    localHeader.writeUInt16LE(0, 8);
+    localHeader.writeUInt16LE(0, 10);
+    localHeader.writeUInt16LE(0, 12);
+    localHeader.writeUInt32LE(crc, 14);
+    localHeader.writeUInt32LE(data.length, 18);
+    localHeader.writeUInt32LE(data.length, 22);
+    localHeader.writeUInt16LE(nameBytes.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+    nameBytes.copy(localHeader, 30);
+
+    const cdEntry = Buffer.alloc(46 + nameBytes.length);
+    cdEntry.writeUInt32LE(0x02014b50, 0);
+    cdEntry.writeUInt16LE(20, 4);
+    cdEntry.writeUInt16LE(20, 6);
+    cdEntry.writeUInt16LE(0, 8);
+    cdEntry.writeUInt16LE(0, 10);
+    cdEntry.writeUInt16LE(0, 12);
+    cdEntry.writeUInt16LE(0, 14);
+    cdEntry.writeUInt32LE(crc, 16);
+    cdEntry.writeUInt32LE(data.length, 20);
+    cdEntry.writeUInt32LE(data.length, 24);
+    cdEntry.writeUInt16LE(nameBytes.length, 28);
+    cdEntry.writeUInt16LE(0, 30);
+    cdEntry.writeUInt16LE(0, 32);
+    cdEntry.writeUInt16LE(0, 34);
+    cdEntry.writeUInt16LE(0, 36);
+    cdEntry.writeUInt32LE(0, 38);
+    cdEntry.writeUInt32LE(offset, 42);
+    nameBytes.copy(cdEntry, 46);
+
+    entries.push(Buffer.concat([localHeader, data]));
+    centralDir.push(cdEntry);
+    offset += localHeader.length + data.length;
+  }
+
+  const cdOffset = offset;
+  const cdSize = centralDir.reduce((s, b) => s + b.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(centralDir.length, 8);
+  eocd.writeUInt16LE(centralDir.length, 10);
+  eocd.writeUInt32LE(cdSize, 12);
+  eocd.writeUInt32LE(cdOffset, 16);
+  eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...entries, ...centralDir, eocd]);
+}
+
 function crc32(data) {
   let crc = 0xffffffff;
   const table = [];
@@ -165,10 +232,22 @@ function main() {
   const extFiles = ['manifest.json', 'background.js', 'popup.html', 'popup.js', 'icon16.png', 'icon48.png', 'icon128.png'];
   const zipData = createZip(EXT_DIR, extFiles);
 
-  // Build CRX
+  // Build CRX (for Chrome, Edge, Brave, Vivaldi, Opera)
   const crxData = buildCrx3(zipData, pemKey);
   fs.writeFileSync(CRX_FILE, crxData);
   console.log(`CRX written to ${CRX_FILE} (${crxData.length} bytes)`);
+
+  // Build XPI (for Firefox, Zen) — a ZIP with a Firefox-compatible manifest
+  const firefoxManifest = JSON.parse(JSON.stringify(manifest));
+  delete firefoxManifest.update_url;
+  firefoxManifest.background = { scripts: ['background.js'] };
+  const xpiManifestPath = path.join(EXT_DIR, '_xpi_manifest.json');
+  fs.writeFileSync(xpiManifestPath, JSON.stringify(firefoxManifest, null, 2) + '\n');
+  const xpiFiles = ['_xpi_manifest.json', 'background.js', 'popup.html', 'popup.js', 'icon16.png', 'icon48.png', 'icon128.png'];
+  const xpiData = createZipWithRename(EXT_DIR, xpiFiles, { '_xpi_manifest.json': 'manifest.json' });
+  fs.writeFileSync(XPI_FILE, xpiData);
+  fs.unlinkSync(xpiManifestPath);
+  console.log(`XPI written to ${XPI_FILE} (${xpiData.length} bytes)`);
 
   // Write updates.xml
   const version = manifest.version;
@@ -184,11 +263,11 @@ function main() {
 
   // Write the force-install string for the registry
   const forceInstall = `${extensionId};${UPDATE_URL}`;
-  console.log(`\nForce-install registry value: ${forceInstall}`);
-  console.log('\nTo force-install via GPO:');
-  console.log(`  Chrome: HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\ExtensionInstallForcelist`);
-  console.log(`  Edge:   HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\ExtensionInstallForcelist`);
-  console.log(`  Value name: 1, Value data: ${forceInstall}`);
+  console.log(`\nForce-install registry value (Chromium): ${forceInstall}`);
+  console.log('Firefox ExtensionSettings install_url: https://filter.shalomkarr.com/shalomkarr-filter.xpi');
+  console.log('\nBrowsers covered:');
+  console.log('  Chrome, Edge, Brave, Vivaldi, Opera — CRX via ExtensionInstallForcelist');
+  console.log('  Firefox, Zen — XPI via ExtensionSettings policy');
 }
 
 main();

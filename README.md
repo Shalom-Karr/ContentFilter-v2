@@ -13,7 +13,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 
 - **DNS Filtering** — Local resolver on 127.0.0.1:53 with category-based blocklists; pause-aware (bypasses blocklist during PIN pause)
 - **WFP Network Blocking** — IPv4 AND IPv6 filters blocking VPN, Tor, DoH (21 provider IPs), DoT, SSH tunnels, SOCKS, HTTP/Squid proxies, Cloudflare WARP
-- **Browser Policy Enforcement** — Registry policies disable built-in DoH in Chrome, Edge, Firefox, and all Chromium browsers; re-enforced every 3 seconds
+- **Browser Policy Enforcement** — Registry policies disable built-in DoH in Chrome, Edge, Firefox, Brave, Vivaldi, Opera, and Zen; re-enforced every 3 seconds
 - **Process Monitoring** — Detects and kills bypass tools by name, path, or SHA-256 hash; loads config-defined blocked apps; monitors VPN/Tor install directories
 - **Registry & Hosts Guard** — Reverts unauthorized changes to DNS settings, proxy config, and the hosts file within seconds
 - **Block Page + PIN API** — Branded block page at `filter.shalomkarr.com` with PIN verification, temporary pause, and unblock request endpoints on 127.0.0.1:80
@@ -25,7 +25,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Whitelist-Only Mode** — Optional mode that blocks all sites except those explicitly whitelisted
 - **Config Sync + Log Upload** — Pulls latest config from backend every 2 minutes; uploads activity logs every 15 minutes
 - **System Tray App** — Shows filter status, pause/resume toggle, dashboard shortcut; starts at login
-- **Browser Extension** — Chrome/Edge MV3 extension force-installed via enterprise policy (CRX signed + hosted); shows per-tab filter status with one-click unblock requests
+- **Browser Extension** — MV3 extension force-installed via enterprise policy on Chrome, Edge, Brave, Vivaldi, Opera (CRX), Firefox, and Zen (XPI); shows per-tab filter status with one-click unblock requests
 - **Admin Dashboard** — Web UI at filter.shalomkarr.com/admin with device management, PIN config, activity logs, unblock request review
 - **Role-Based Access** — Super Admin + IT Partners (manually approved sub-admins who manage their own devices)
 - **Uninstall Protection** — Challenge/response codes (HMAC-SHA256, 8-digit, 1-hour expiry); PIN allows temporary pause but cannot uninstall
@@ -92,7 +92,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 | **backend** | Go (chi + pgx) | Legacy backend (replaced by Workers for production) |
 | **block page** | HTML/CSS/JS | Embedded in agent binary; served on 127.0.0.1:80 |
 | **tray** | Rust (Win32) | System tray app — status display, pause toggle, dashboard link |
-| **extension** | JavaScript (MV3) | Chrome/Edge browser extension — per-tab status, unblock requests |
+| **extension** | JavaScript (MV3) | Chrome/Edge/Firefox/Brave/Vivaldi/Opera/Zen browser extension — per-tab status, unblock requests |
 | **blocklists** | Plain text | One domain per line; category-based files |
 
 ## Project Structure

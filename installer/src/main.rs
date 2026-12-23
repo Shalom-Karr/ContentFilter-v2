@@ -586,6 +586,7 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
     install_extension_policy().unwrap_or_else(|e| {
         tracing_note(&format!("Warning: failed to set extension policy: {e}"));
     });
+    disable_bypass_features();
     post_step(hwnd_raw, WM_STEP_DONE, 6);
 
     Ok(())
@@ -736,9 +737,26 @@ fn run_uninstall() {
     let start_menu = format!(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\ShalomKarr Filter");
     let _ = std::fs::remove_dir_all(&start_menu);
 
-    // Remove extension force-install policies
+    // Remove extension force-install policies (all browsers)
     let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist", "/f"]).output();
     let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist", "/f"]).output();
+    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\BraveSoftware\Brave\ExtensionInstallForcelist", "/f"]).output();
+    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Vivaldi\ExtensionInstallForcelist", "/f"]).output();
+    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Opera Software\Opera\ExtensionInstallForcelist", "/f"]).output();
+    // Firefox/Zen extension settings
+    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Mozilla\Firefox", "/v", "ExtensionSettings", "/f"]).output();
+    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Zen\Zen", "/v", "ExtensionSettings", "/f"]).output();
+    // DoH policies
+    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Google\Chrome", "/v", "DnsOverHttpsMode", "/f"]).output();
+    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Microsoft\Edge", "/v", "DnsOverHttpsMode", "/f"]).output();
+    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\BraveSoftware\Brave", "/v", "DnsOverHttpsMode", "/f"]).output();
+    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Vivaldi", "/v", "DnsOverHttpsMode", "/f"]).output();
+    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Opera Software\Opera", "/v", "DnsOverHttpsMode", "/f"]).output();
+    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS", "/f"]).output();
+    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Zen\Zen\DNSOverHTTPS", "/f"]).output();
+
+    // Re-enable Windows features disabled during install
+    enable_bypass_features();
 
     // Restore DNS settings
     let _ = Command::new("netsh").args(["interface", "ip", "set", "dns", "name=Ethernet", "source=dhcp"]).output();
@@ -768,21 +786,109 @@ fn install_extension_policy() -> Result<(), String> {
     let update_url = "https://filter.shalomkarr.com/updates.xml";
     let force_install_value = format!("{ext_id};{update_url}");
 
-    // Chrome: force-install extension via ExtensionInstallForcelist
+    // Chromium browsers: CRX via ExtensionInstallForcelist
+    let chromium_policies = [
+        r"HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist",
+        r"HKLM\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist",
+        r"HKLM\SOFTWARE\Policies\BraveSoftware\Brave\ExtensionInstallForcelist",
+        r"HKLM\SOFTWARE\Policies\Vivaldi\ExtensionInstallForcelist",
+        r"HKLM\SOFTWARE\Policies\Opera Software\Opera\ExtensionInstallForcelist",
+    ];
+    for policy_path in &chromium_policies {
+        let _ = Command::new("reg").args([
+            "add", policy_path,
+            "/v", "1",
+            "/t", "REG_SZ", "/d", &force_install_value, "/f",
+        ]).output();
+    }
+
+    // Firefox: XPI via ExtensionSettings JSON policy
+    let gecko_id = "shalomkarr-filter@shalomkarr.com";
+    let xpi_url = "https://filter.shalomkarr.com/shalomkarr-filter.xpi";
+    let ext_settings = format!(
+        r#"{{"{}": {{"installation_mode": "force_installed", "install_url": "{}"}}}}"#,
+        gecko_id, xpi_url
+    );
     let _ = Command::new("reg").args([
-        "add", r"HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist",
-        "/v", "1",
-        "/t", "REG_SZ", "/d", &force_install_value, "/f",
+        "add", r"HKLM\SOFTWARE\Policies\Mozilla\Firefox",
+        "/v", "ExtensionSettings",
+        "/t", "REG_SZ", "/d", &ext_settings, "/f",
     ]).output();
 
-    // Edge: same policy
+    // Zen (Firefox-based): same ExtensionSettings format
     let _ = Command::new("reg").args([
-        "add", r"HKLM\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist",
-        "/v", "1",
-        "/t", "REG_SZ", "/d", &force_install_value, "/f",
+        "add", r"HKLM\SOFTWARE\Policies\Zen\Zen",
+        "/v", "ExtensionSettings",
+        "/t", "REG_SZ", "/d", &ext_settings, "/f",
+    ]).output();
+
+    // DoH disable policies for all browsers
+    let chromium_doh_policies = [
+        r"HKLM\SOFTWARE\Policies\Google\Chrome",
+        r"HKLM\SOFTWARE\Policies\Microsoft\Edge",
+        r"HKLM\SOFTWARE\Policies\BraveSoftware\Brave",
+        r"HKLM\SOFTWARE\Policies\Vivaldi",
+        r"HKLM\SOFTWARE\Policies\Opera Software\Opera",
+    ];
+    for policy_path in &chromium_doh_policies {
+        let _ = Command::new("reg").args([
+            "add", policy_path,
+            "/v", "DnsOverHttpsMode",
+            "/t", "REG_SZ", "/d", "off", "/f",
+        ]).output();
+    }
+
+    // Firefox DoH disable
+    let _ = Command::new("reg").args([
+        "add", r"HKLM\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS",
+        "/v", "Enabled", "/t", "REG_DWORD", "/d", "0", "/f",
+    ]).output();
+    let _ = Command::new("reg").args([
+        "add", r"HKLM\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS",
+        "/v", "Locked", "/t", "REG_DWORD", "/d", "1", "/f",
+    ]).output();
+
+    // Zen DoH disable
+    let _ = Command::new("reg").args([
+        "add", r"HKLM\SOFTWARE\Policies\Zen\Zen\DNSOverHTTPS",
+        "/v", "Enabled", "/t", "REG_DWORD", "/d", "0", "/f",
+    ]).output();
+    let _ = Command::new("reg").args([
+        "add", r"HKLM\SOFTWARE\Policies\Zen\Zen\DNSOverHTTPS",
+        "/v", "Locked", "/t", "REG_DWORD", "/d", "1", "/f",
     ]).output();
 
     Ok(())
+}
+
+fn disable_bypass_features() {
+    let features = [
+        "Microsoft-Windows-Subsystem-Linux",
+        "VirtualMachinePlatform",
+        "Containers-DisposableClientVM",
+        "Microsoft-Hyper-V-All",
+    ];
+    for feature in &features {
+        let _ = Command::new("dism")
+            .args(["/online", "/disable-feature", &format!("/featurename:{feature}"), "/norestart"])
+            .creation_flags(0x08000000)
+            .output();
+    }
+}
+
+fn enable_bypass_features() {
+    let features = [
+        "Microsoft-Windows-Subsystem-Linux",
+        "VirtualMachinePlatform",
+        "Containers-DisposableClientVM",
+        "Microsoft-Hyper-V-All",
+    ];
+    for feature in &features {
+        let _ = Command::new("dism")
+            .args(["/online", "/enable-feature", &format!("/featurename:{feature}"), "/norestart"])
+            .creation_flags(0x08000000)
+            .output();
+    }
 }
 
 fn create_start_menu_shortcut() -> Result<(), String> {

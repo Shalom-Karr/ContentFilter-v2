@@ -383,22 +383,63 @@ The installer sets Chrome/Edge `ExtensionInstallForcelist` registry policy to au
 10. **Screenshot** the popup → `18d-extension-allowed.png`
 11. On a blocked page, click **Request Unblock** in the extension popup
 12. **Screenshot** → `18e-extension-unblock-request.png`
-13. Verify the force-install registry policy:
+13. Verify the force-install registry policies for all browsers:
     ```powershell
+    # Chromium browsers (CRX)
     reg query "HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist" 2>$null
     reg query "HKLM\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist" 2>$null
+    reg query "HKLM\SOFTWARE\Policies\BraveSoftware\Brave\ExtensionInstallForcelist" 2>$null
+    reg query "HKLM\SOFTWARE\Policies\Vivaldi\ExtensionInstallForcelist" 2>$null
+    reg query "HKLM\SOFTWARE\Policies\Opera Software\Opera\ExtensionInstallForcelist" 2>$null
+    # Firefox/Zen (XPI)
+    reg query "HKLM\SOFTWARE\Policies\Mozilla\Firefox" /v ExtensionSettings 2>$null
+    reg query "HKLM\SOFTWARE\Policies\Zen\Zen" /v ExtensionSettings 2>$null
+    # DoH disable
+    reg query "HKLM\SOFTWARE\Policies\Google\Chrome" /v DnsOverHttpsMode 2>$null
+    reg query "HKLM\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS" 2>$null
     ```
     **Screenshot** → `18f-extension-policy.png`
+14. If Firefox is installed, open it and check the extension is force-installed there too
+    **Screenshot** → `18g-firefox-extension.png`
 
 **Expected**:
-- Extension is automatically installed without user action (force-install policy)
+- Extension is automatically installed on all installed browsers (force-install policy)
 - Extension cannot be uninstalled by the user (managed by policy)
 - Popup shows current domain and filter status with shield icon
 - Badge updates based on block/allow state
 - Request Unblock sends a request (check dashboard unblock-requests page)
-- Registry policy shows extension ID `oeimefkgdpkbmfmfdemdcdlbmhmlbjob` with update URL
+- Registry policies exist for Chrome, Edge, Brave, Vivaldi, Opera (CRX) and Firefox, Zen (XPI)
+- DoH is disabled via policy on all browsers
 
-> **Fallback**: If force-install doesn't work (e.g., Chrome not picking up policy after install), verify the registry key exists and restart Chrome. If still not working, sideload manually: `chrome://extensions` → Developer mode → Load unpacked → select `C:\Program Files\ShalomKarr Filter\extension\`
+> **Fallback**: If force-install doesn't work (e.g., Chrome not picking up policy after install), verify the registry key exists and restart the browser. If still not working, sideload manually: `chrome://extensions` → Developer mode → Load unpacked → select `C:\Program Files\ShalomKarr Filter\extension\`
+
+---
+
+## Test 18b: Bypass Prevention (WSL/VM Disabled)
+
+1. Check that WSL is disabled:
+   ```powershell
+   wsl --status 2>$null
+   dism /online /get-featureinfo /featurename:Microsoft-Windows-Subsystem-Linux | Select-String "State"
+   ```
+   **Screenshot** → `18b1-wsl-disabled.png`
+
+2. Check that Hyper-V / VM Platform is disabled:
+   ```powershell
+   dism /online /get-featureinfo /featurename:VirtualMachinePlatform | Select-String "State"
+   dism /online /get-featureinfo /featurename:Microsoft-Hyper-V-All | Select-String "State"
+   ```
+   **Screenshot** → `18b2-vm-disabled.png`
+
+3. Check that Windows Sandbox is disabled:
+   ```powershell
+   dism /online /get-featureinfo /featurename:Containers-DisposableClientVM | Select-String "State"
+   ```
+   **Screenshot** → `18b3-sandbox-disabled.png`
+
+**Expected**:
+- All four features show State: Disabled (or "not found" on Home editions that lack the feature)
+- `wsl --status` returns an error or says WSL is not installed
 
 ---
 
@@ -518,9 +559,15 @@ The installer sets Chrome/Edge `ExtensionInstallForcelist` registry policy to au
    Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter"
    Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -Name "ShalomKarrFilterTray" -ErrorAction SilentlyContinue
 
-   # Extension policy removed
+   # Extension policies removed (all browsers)
    reg query "HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist" 2>$null
    reg query "HKLM\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist" 2>$null
+   reg query "HKLM\SOFTWARE\Policies\BraveSoftware\Brave\ExtensionInstallForcelist" 2>$null
+   reg query "HKLM\SOFTWARE\Policies\Mozilla\Firefox" /v ExtensionSettings 2>$null
+
+   # WSL/VM features re-enabled
+   dism /online /get-featureinfo /featurename:Microsoft-Windows-Subsystem-Linux | Select-String "State"
+   dism /online /get-featureinfo /featurename:VirtualMachinePlatform | Select-String "State"
 
    # DNS restored
    nslookup google.com
@@ -538,7 +585,8 @@ The installer sets Chrome/Edge `ExtensionInstallForcelist` registry policy to au
 - Services stopped and deleted
 - `C:\Program Files\ShalomKarr Filter` removed
 - `C:\ProgramData\ContentFilter` removed
-- Registry entries cleaned (uninstall key + tray Run key + extension force-install policy)
+- Registry entries cleaned (uninstall key + tray Run key + all browser extension/DoH policies)
+- WSL/VM features re-enabled (State: Enabled or not present on Home)
 - DNS reverts to normal (internet works)
 - Previously blocked sites load normally
 - Tray app killed and removed

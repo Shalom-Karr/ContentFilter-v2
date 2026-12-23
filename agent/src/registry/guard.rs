@@ -542,6 +542,54 @@ fn enforce_browser_policies() {
         warn!("Failed to set Firefox DoH Locked policy: {e}");
     }
 
+    // Brave
+    if let Err(e) = create_and_write_string(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Policies\BraveSoftware\Brave",
+        "DnsOverHttpsMode",
+        "off",
+    ) {
+        warn!("Failed to set Brave DoH policy: {e}");
+    }
+
+    // Vivaldi
+    if let Err(e) = create_and_write_string(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Policies\Vivaldi",
+        "DnsOverHttpsMode",
+        "off",
+    ) {
+        warn!("Failed to set Vivaldi DoH policy: {e}");
+    }
+
+    // Opera
+    if let Err(e) = create_and_write_string(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Policies\Opera Software\Opera",
+        "DnsOverHttpsMode",
+        "off",
+    ) {
+        warn!("Failed to set Opera DoH policy: {e}");
+    }
+
+    // Zen (Firefox-based)
+    if let Err(e) = create_and_write_dword(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Policies\Zen\Zen\DNSOverHTTPS",
+        "Enabled",
+        0,
+    ) {
+        warn!("Failed to set Zen DoH Enabled policy: {e}");
+    }
+    if let Err(e) = create_and_write_dword(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Policies\Zen\Zen\DNSOverHTTPS",
+        "Locked",
+        1,
+    ) {
+        warn!("Failed to set Zen DoH Locked policy: {e}");
+    }
+
     info!("Browser DoH policies enforced");
 }
 

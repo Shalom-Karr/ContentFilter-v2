@@ -144,8 +144,8 @@ export default {
       }
     }
 
-    // Serve extension CRX and update manifest
-    if (path === '/updates.xml' || path === '/shalomkarr-filter.crx') {
+    // Serve extension packages and update manifest
+    if (path === '/updates.xml' || path === '/shalomkarr-filter.crx' || path === '/shalomkarr-filter.xpi') {
       if (env.ASSETS) {
         const assetUrl = new URL(path, request.url);
         const assetResponse = await env.ASSETS.fetch(new Request(assetUrl.toString(), request));
@@ -153,6 +153,8 @@ export default {
           const headers = new Headers(assetResponse.headers);
           if (path.endsWith('.crx')) {
             headers.set('Content-Type', 'application/x-chrome-extension');
+          } else if (path.endsWith('.xpi')) {
+            headers.set('Content-Type', 'application/x-xpinstall');
           } else if (path.endsWith('.xml')) {
             headers.set('Content-Type', 'application/xml');
           }
