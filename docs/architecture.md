@@ -554,7 +554,7 @@ The admin sets a 4-6 digit PIN for each device via the dashboard. The PIN hash (
 | Request domain unblock | Yes | No (request goes to admin) |
 | Change categories | — | Yes |
 | Edit blocklists | — | Yes |
-| Uninstall | — | Yes (challenge/response) |
+| Uninstall | — | Yes (one-time code) |
 
 ### Temporary pause
 
@@ -568,35 +568,16 @@ The admin sets a 4-6 digit PIN for each device via the dashboard. The PIN hash (
 
 ## Uninstall Protection
 
-### Challenge/response flow
+### Uninstall code
 
-```
-Device                              Admin Dashboard
-──────                              ───────────────
-1. User tries to uninstall
-2. Shows challenge code: 73829401
-                                    3. User calls admin, reads code
-                                    4. Admin enters 73829401
-                                    5. Dashboard computes response
-                                    6. Shows response: 55190274
-7. User enters 55190274
-8. Code verified → uninstall proceeds
-```
+1. The admin opens the device in the dashboard and chooses **Get uninstall code**
+2. The user starts the uninstall from Windows Settings and types the 8-digit code
+3. The uninstaller passes the code to the agent (`POST http://127.0.0.1/api/uninstall`), which checks it with the server using the device token
+4. Only then are the services stopped, network settings restored, and files, policies and certificate removed
 
-### Cryptography
+Codes are random, work once, expire after one hour, belong to one device, and are replaced when a new one is issued. Five wrong codes lock uninstall attempts for 30 minutes. Checking a code needs an internet connection and a running agent.
 
-- **Challenge** = `HMAC-SHA256(deviceId + floor(unix_time / 3600), serverSecret)` → truncate to 8 decimal digits
-- **Response** = `HMAC-SHA256(challengeCode + "uninstall", deviceSecret)` → truncate to 8 decimal digits
-- Challenges expire after **1 hour**
-- Each challenge can only be used **once**
-
-### Why not just a password?
-
-A static password can be shared, written down, or guessed. The challenge/response system:
-- Changes every hour (time-based)
-- Requires the admin to actively participate (can't be pre-generated)
-- Is single-use (can't be reused or shared)
-- Is device-specific (a code from device A won't work on device B)
+The code protects against people without administrator rights and against casual removal. An administrator can still delete the services by hand.
 
 ---
 
@@ -643,8 +624,8 @@ A static password can be shared, written down, or guessed. The challenge/respons
 | `POST` | `/api/devices/unblock-request` | Device | Ask the admin to allow a domain |
 | `POST` | `/api/devices/{id}/pause` | JWT | Pause filtering for `minutes` (1 to 1440) |
 | `DELETE` | `/api/devices/{id}/pause` | JWT | Resume filtering |
-| `POST` | `/api/devices/{id}/challenge` | JWT | Generate uninstall challenge |
-| `POST` | `/api/devices/{id}/verify-challenge` | JWT | Verify uninstall response |
+| `POST` | `/api/devices/{id}/uninstall-code` | JWT | Issue a one-time uninstall code |
+| `POST` | `/api/devices/uninstall` | Device | Redeem an uninstall code |
 | `GET` | `/api/partners` | JWT | List partner accounts (filterable by status) |
 | `PUT` | `/api/partners/{id}/approve` | Super Admin | Approve partner |
 | `PUT` | `/api/partners/{id}/deny` | Super Admin | Deny partner |

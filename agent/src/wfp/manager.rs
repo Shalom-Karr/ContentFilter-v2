@@ -34,7 +34,8 @@ impl WfpManager {
         let count = default_rules.len();
 
         self.engine.transaction_begin()?;
-        match self.install_rules_inner(default_rules) {
+        let installed = self.engine.delete_all_filters().and_then(|_| self.install_rules_inner(default_rules));
+        match installed {
             Ok(()) => {
                 self.engine.transaction_commit()?;
                 info!(count, "installed default WFP rules");
@@ -177,19 +178,24 @@ impl WfpManager {
     }
 
     pub fn remove_all_rules(&mut self) {
-        let ids: Vec<u64> = self.rules.iter().map(|r| r.filter_id).collect();
-        for id in ids {
-            if let Err(e) = self.engine.delete_filter(id) {
-                warn!(id, %e, "failed to remove filter during cleanup");
-            }
-        }
-        let count = self.rules.len();
         self.rules.clear();
+        let count = self.engine.delete_all_filters().unwrap_or_else(|e| {
+            warn!(%e, "failed to remove filters during cleanup");
+            0
+        });
         if let Err(e) = self.engine.delete_sublayer() {
             warn!(%e, "failed to remove sublayer during cleanup");
         }
         info!(count, "removed all WFP rules and sublayer");
     }
+}
+
+/// Used by uninstall, after the service has stopped. Returns true if nothing of ours is left.
+pub fn cleanup() -> bool {
+    let Ok(engine) = WfpEngine::open() else { return false };
+    let removed = engine.delete_all_filters().is_ok();
+    let _ = engine.delete_sublayer();
+    removed
 }
 
 pub async fn run(

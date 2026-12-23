@@ -16,10 +16,14 @@ pub fn redirect_all_adapters() {
         return;
     }
 
-    let mut backup: HashMap<String, Vec<String>> = HashMap::new();
+    // After a crash the adapters still point at us, so the original servers exist only in the saved file.
+    let mut backup = saved_backup().unwrap_or_default();
 
     for adapter in &adapters {
         match get_adapter_dns(adapter) {
+            Ok(servers) if servers.is_empty() => {
+                backup.entry(adapter.clone()).or_insert_with(|| vec!["dhcp".into()]);
+            }
             Ok(servers) => {
                 info!(adapter = %adapter, dns = ?servers, "Saving original DNS");
                 backup.insert(adapter.clone(), servers);
@@ -44,12 +48,23 @@ pub fn redirect_all_adapters() {
     *ORIGINAL_DNS.lock().unwrap() = Some(backup);
 }
 
+fn saved_backup() -> Option<HashMap<String, Vec<String>>> {
+    serde_json::from_str(&std::fs::read_to_string(BACKUP_PATH).ok()?).ok()
+}
+
+/// Used by uninstall, after the service has stopped. Returns true if no adapter still points at us.
+pub fn cleanup() -> bool {
+    let points_at_us = |adapter: &String| matches!(get_adapter_dns(adapter), Ok(s) if s.is_empty());
+    // A clean stop has already restored DNS and removed the backup; restoring again would undo static DNS.
+    if saved_backup().is_some() || get_active_adapters().iter().any(points_at_us) {
+        restore_all_adapters();
+    }
+    let _ = Command::new("ipconfig").arg("/flushdns").output();
+    !get_active_adapters().iter().any(points_at_us)
+}
+
 pub fn restore_all_adapters() {
-    let backup = ORIGINAL_DNS.lock().unwrap().take().or_else(|| {
-        std::fs::read_to_string(BACKUP_PATH)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-    });
+    let backup = ORIGINAL_DNS.lock().unwrap().take().or_else(saved_backup);
 
     let Some(backup) = backup else {
         warn!("No DNS backup found, resetting adapters to DHCP");
@@ -100,6 +115,7 @@ fn get_active_adapters() -> Vec<String> {
         .collect()
 }
 
+/// Empty means the adapter points only at the filter.
 fn get_adapter_dns(adapter: &str) -> Result<Vec<String>, String> {
     let output = Command::new("netsh")
         .args(["interface", "ipv4", "show", "dnsservers", adapter])
@@ -112,21 +128,25 @@ fn get_adapter_dns(adapter: &str) -> Result<Vec<String>, String> {
         return Ok(vec!["dhcp".into()]);
     }
 
+    parse_static_dns(&text)
+}
+
+fn parse_static_dns(text: &str) -> Result<Vec<String>, String> {
+    let mut points_at_us = false;
     let servers: Vec<String> = text
         .lines()
         .filter_map(|line| {
-            let trimmed = line.trim();
-            if trimmed.chars().next().map_or(false, |c| c.is_ascii_digit()) {
-                let ip = trimmed.split_whitespace().next().unwrap_or("");
-                if ip.parse::<std::net::Ipv4Addr>().is_ok() && ip != LOCAL_DNS {
-                    return Some(ip.to_string());
-                }
+            // The first server follows the label on the same line; the rest are on their own lines.
+            let ip = line.split_whitespace().find(|w| w.parse::<std::net::Ipv4Addr>().is_ok())?;
+            if ip == LOCAL_DNS {
+                points_at_us = true;
+                return None;
             }
-            None
+            Some(ip.to_string())
         })
         .collect();
 
-    if servers.is_empty() {
+    if servers.is_empty() && !points_at_us {
         Ok(vec!["dhcp".into()])
     } else {
         Ok(servers)
@@ -184,4 +204,23 @@ fn set_adapter_static_dns(adapter: &str, servers: &[String]) -> Result<(), Strin
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(servers: &str) -> Vec<String> {
+        parse_static_dns(&format!(
+            "\nConfiguration for interface \"Ethernet\"\n    Statically Configured DNS Servers:    {servers}\n    Register with which suffix:           Primary only\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn reads_every_static_server_and_ignores_our_own() {
+        assert_eq!(parse("9.9.9.9\n                                          8.8.8.8"), ["9.9.9.9", "8.8.8.8"]);
+        assert!(parse("127.0.0.1").is_empty());
+        assert_eq!(parse("None"), ["dhcp"]);
+    }
 }

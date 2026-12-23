@@ -113,6 +113,7 @@ async fn respond(
         ("POST", "/api/pause") => handle_pause(request, config, pause).await,
         ("GET", "/api/pause-status") => handle_pause_status(pause).await,
         ("POST", "/api/request-unblock") => handle_request_unblock(request, config).await,
+        ("POST", "/api/uninstall") => handle_uninstall(request, config).await,
         _ => handle_block_page(request, blocked_cache),
     }
 }
@@ -272,6 +273,31 @@ async fn handle_request_unblock(request: &str, config: &FilterConfig) -> String 
             let body = serde_json::json!({ "error": format!("backend unreachable: {e}") });
             json_response(502, &body.to_string())
         }
+    }
+}
+
+/// The uninstaller asks here because only the agent can read the device token.
+async fn handle_uninstall(request: &str, config: &FilterConfig) -> String {
+    #[derive(Deserialize)]
+    struct Req {
+        code: String,
+    }
+
+    let Ok(req) = serde_json::from_str::<Req>(extract_body(request)) else {
+        return json_response(400, r#"{"error":"invalid request"}"#);
+    };
+    let sent = http_client()
+        .post(format!("{}/api/devices/uninstall", config.api_endpoint))
+        .bearer_auth(&config.device_token)
+        .json(&serde_json::json!({ "code": req.code }))
+        .send()
+        .await;
+    match sent.map(|r| r.status().as_u16()) {
+        Ok(200) => json_response(200, r#"{"authorized":true}"#),
+        Ok(403) => json_response(403, r#"{"error":"That code is wrong or has expired."}"#),
+        Ok(429) => json_response(403, r#"{"error":"Too many wrong codes. Try again in 30 minutes."}"#),
+        Ok(status) => json_response(502, &format!(r#"{{"error":"The server could not check the code (HTTP {status})."}}"#)),
+        Err(_) => json_response(502, r#"{"error":"Could not reach the server. Check the internet connection and try again."}"#),
     }
 }
 

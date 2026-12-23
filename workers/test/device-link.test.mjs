@@ -139,14 +139,34 @@ test('device logs are visible in the dashboard', async () => {
   assert.ok(logs.some(l => l.event_type === 'blocked' && l.details.includes('bad.example')));
 });
 
-test('an uninstall code from earlier today is expired', async () => {
-  const d = await newDevice('expiry');
-  const { id } = (await call('POST', `/devices/${d.id}/challenge`, jwt('owner'))).body;
-  const past = new Date(Date.now() - 1000).toISOString();
-  await db.prepare('UPDATE uninstall_challenges SET expires_at = ? WHERE id = ?').bind(past, id).run();
-  const row = await db.prepare('SELECT response_code FROM uninstall_challenges WHERE id = ?').bind(id).first();
-  const res = await call('POST', `/devices/${d.id}/verify-challenge`, jwt('owner'), { challenge_id: id, response_code: row.response_code });
-  assert.equal(res.status, 404);
+const redeem = (d, code) => call('POST', '/devices/uninstall', d.token, { code });
+const uninstallCode = async d => (await call('POST', `/devices/${d.id}/uninstall-code`, jwt('owner'))).body.code;
+
+test('an uninstall code works once, on its own device only', async () => {
+  const d = await newDevice('uninstall');
+  const other = await newDevice('uninstall-other');
+  assert.equal((await call('POST', `/devices/${d.id}/uninstall-code`, jwt('stranger'))).status, 403);
+  const code = await uninstallCode(d);
+  assert.equal((await redeem(other, code)).status, 403);
+  assert.equal((await redeem(d, undefined)).status, 403);
+  assert.equal((await redeem(d, code)).status, 200);
+  assert.equal((await redeem(d, code)).status, 403);
+});
+
+test('a newer uninstall code replaces the old one, and codes expire', async () => {
+  const d = await newDevice('uninstall-expiry');
+  const old = await uninstallCode(d);
+  const code = await uninstallCode(d);
+  assert.equal((await redeem(d, old)).status, 403);
+  await db.prepare('UPDATE uninstall_challenges SET expires_at = ? WHERE device_id = ?').bind(new Date(Date.now() - 1000).toISOString(), d.id).run();
+  assert.equal((await redeem(d, code)).status, 403);
+});
+
+test('guessing uninstall codes locks the device out', async () => {
+  const d = await newDevice('uninstall-guess');
+  const code = await uninstallCode(d);
+  for (let i = 0; i < 5; i++) assert.equal((await redeem(d, 'wrong')).status, 403);
+  assert.equal((await redeem(d, code)).status, 429);
 });
 
 test('an unknown API route is a 404, not the block page', async () => {

@@ -106,21 +106,10 @@
         </div>
 
         <div class="detail-section">
-          <h3>Uninstall Challenge</h3>
-          <p style="font-size:.875rem;color:var(--text-muted);margin-bottom:.5rem">Generate a challenge code to authorize uninstalling the filter on this device.</p>
-          <button class="btn btn-outline btn-sm" onclick="generateChallenge()">Generate Challenge</button>
-          <div id="challenge-result" style="display:none;margin-top:.75rem">
-            <div style="display:flex;gap:1rem;flex-wrap:wrap">
-              <div>
-                <div style="font-size:.75rem;color:var(--text-muted)">Challenge Code</div>
-                <div id="challenge-code" style="font-family:monospace;font-size:1.125rem;font-weight:700"></div>
-              </div>
-              <div>
-                <div style="font-size:.75rem;color:var(--text-muted)">Response Code</div>
-                <div id="response-code" style="font-family:monospace;font-size:1.125rem;font-weight:700;color:var(--accent)"></div>
-              </div>
-            </div>
-          </div>
+          <h3>Uninstall code</h3>
+          <p style="font-size:.875rem;color:var(--text-muted);margin-bottom:.5rem">Removing the filter from this PC needs a code. Each code works once, for one hour.</p>
+          <button class="btn btn-outline btn-sm" onclick="getUninstallCode()">Get uninstall code</button>
+          <div id="uninstall-code" role="status" style="display:none;margin-top:.75rem;font-family:monospace;font-size:1.25rem;font-weight:700"></div>
         </div>
 
         <div class="detail-section">
@@ -305,7 +294,7 @@ async function selectDevice(id) {
     renderDomainList('whitelist', settings.whitelisted_domains || []);
     renderDomainList('blacklist', settings.blacklisted_domains || []);
 
-    document.getElementById('challenge-result').style.display = 'none';
+    document.getElementById('uninstall-code').style.display = 'none';
     loadDeviceLogs(id);
   } catch (e) {
     ToastManager.error('Failed to load device details');
@@ -395,13 +384,13 @@ async function savePin() {
   } catch (e) { ToastManager.error(e.message); }
 }
 
-async function generateChallenge() {
+async function getUninstallCode() {
   if (!currentDevice) return;
   try {
-    const data = await API.post(`/devices/${currentDevice.id}/challenge`);
-    document.getElementById('challenge-code').textContent = data.challenge_code;
-    document.getElementById('response-code').textContent = 'Give this code to the person at the device';
-    document.getElementById('challenge-result').style.display = 'block';
+    const { code } = await API.post(`/devices/${currentDevice.id}/uninstall-code`);
+    const el = document.getElementById('uninstall-code');
+    el.textContent = code;
+    el.style.display = 'block';
   } catch (e) { ToastManager.error(e.message); }
 }
 

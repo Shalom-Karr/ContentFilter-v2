@@ -66,7 +66,7 @@ The person using the filtered device. No dashboard access.
 **Cannot:**
 - Change filter settings
 - Modify blocklists
-- Uninstall (requires challenge/response through admin or IT partner)
+- Uninstall (requires a one-time code from the admin or IT partner)
 
 ## Registration Flows
 

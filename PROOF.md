@@ -27,14 +27,13 @@ Points are taken from the phase headings of the build plan.
 
 ### 3. Tamper resistance
 - Services do not run in Safe Mode.
-- File permissions on `C:\ProgramData\ContentFilter` are not restricted, while the watchdog honours `maintenance.flag` in that folder. If a non-admin can create that file, the agent will not be restarted.
-- The block page CA private key is written to disk without a restrictive ACL.
+- `C:\ProgramData\ContentFilter` is now limited to SYSTEM and administrators by the installer. Not yet checked on a PC.
 - WFP, process monitor and registry guard are implemented but have not been tested against the bypass script. 
 
 ### 4. Uninstall
-- `run_uninstall` in the installer never asks for a code. Any admin can remove the filter.
-- The dashboard shows only the challenge code. The response code is computed but never returned to anyone, so the flow cannot be completed.
-- DNS is reset only on adapters named `Ethernet` and `Wi-Fi`, and removal of the block page CA from the trust store is not part of the uninstall.
+- Code-protected uninstall is written and its server side is tested, but it has not run on a PC. The before/after snapshot comparison is still to do.
+- Installing overwrites any Firefox or Zen `ExtensionSettings` policy already on the PC, and uninstall deletes it instead of restoring it.
+- Uninstall needs the server. A PC whose device was deleted from the dashboard cannot be uninstalled with a code.
 
 ### 5. Self-update
 - Not implemented.
@@ -52,6 +51,9 @@ Points are taken from the phase headings of the build plan.
 - 2026-12-23: the HTTPS block page panicked on every connection because rustls had two crypto providers and none selected. It also failed on browser hellos larger than 1 KB.
 - 2026-12-23: the dashboard read UTC times as local time, so in US time zones an offline PC showed as online for hours.
 - 2026-12-23: uninstall challenges stayed valid until midnight UTC instead of one hour.
+- 2026-12-23: the agent never stopped when asked, because the pause watcher ignored the stop signal. Every stop hung until the process was killed, which also left DNS pointing at the filter.
+- 2026-12-23: after a crash, firewall rules were added a second time and the first set could never be removed. A PC's own static DNS servers were also forgotten.
+- 2026-12-23: uninstall turned on WSL, Hyper-V and Windows Sandbox even on PCs that never had them.
 
 ## Corrections to the v0.3.0 test report (`screenshots/README.md`)
 

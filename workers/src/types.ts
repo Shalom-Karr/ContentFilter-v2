@@ -56,16 +56,6 @@ export interface UnblockRequest {
   reviewed_at: string | null;
 }
 
-export interface UninstallChallenge {
-  id: string;
-  device_id: string;
-  challenge_code: string;
-  response_code: string;
-  expires_at: string;
-  used: number;
-  created_at: string;
-}
-
 export interface ActivityLog {
   id: string;
   device_id: string;

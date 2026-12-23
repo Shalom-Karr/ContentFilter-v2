@@ -6,6 +6,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -58,7 +59,7 @@ const HEADER_H: i32 = 80;
 
 // Install steps
 const TOTAL_STEPS: usize = 7;
-const STEP_NAMES: [&str; TOTAL_STEPS] = [
+const INSTALL_STEPS: [&str; TOTAL_STEPS] = [
     "Activating device",
     "Creating directories",
     "Downloading content-filter-agent.exe",
@@ -67,6 +68,26 @@ const STEP_NAMES: [&str; TOTAL_STEPS] = [
     "Installing services",
     "Starting services",
 ];
+const UNINSTALL_STEPS: [&str; TOTAL_STEPS] = [
+    "Checking the uninstall code",
+    "Stopping the filter",
+    "Restoring internet settings",
+    "Removing services",
+    "Removing browser settings",
+    "Restoring Windows features",
+    "Removing files",
+];
+
+const UNINSTALL_KEY: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter";
+const FEATURES_VALUE: &str = "DisabledFeatures";
+const EXTENSION_ID: &str = "oeimefkgdpkbmfmfdemdcdlbmhmlbjob";
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+static UNINSTALLED: AtomicBool = AtomicBool::new(false);
+
+fn step_name(step: usize) -> &'static str {
+    if should_uninstall() { UNINSTALL_STEPS[step] } else { INSTALL_STEPS[step] }
+}
 
 // ---------------------------------------------------------------------------
 // Application state (stored via GWLP_USERDATA on the main window)
@@ -345,7 +366,7 @@ unsafe fn create_controls(hwnd: HWND, state: &mut AppState) {
     state.lbl_subtitle = create_static(
         hwnd,
         inst,
-        "Protect your browsing experience",
+        if should_uninstall() { "Remove the filter from this PC" } else { "Protect your browsing experience" },
         0,
         50,
         WIN_W,
@@ -355,7 +376,11 @@ unsafe fn create_controls(hwnd: HWND, state: &mut AppState) {
     set_ctrl_font(state.lbl_subtitle, state.font_subtitle);
 
     // ---- Screen 1: Welcome ----
-    state.lbl_key = create_static(hwnd, inst, "Activation Key", 100, 130, 300, 20, 0x0001);
+    state.lbl_key = create_static(
+        hwnd, inst,
+        if should_uninstall() { "Uninstall code from your dashboard" } else { "Activation Key" },
+        100, 130, 300, 20, 0x0001,
+    );
     set_ctrl_font(state.lbl_key, state.font_normal);
 
     let edit_cls = wide("EDIT");
@@ -417,7 +442,11 @@ unsafe fn create_controls(hwnd: HWND, state: &mut AppState) {
 
     // ---- Screen 3: Done ----
     state.lbl_complete =
-        create_static(hwnd, inst, "Installation Complete!", 0, 140, WIN_W, 32, 0x0001);
+        create_static(
+            hwnd, inst,
+            if should_uninstall() { "Filter removed" } else { "Installation Complete!" },
+            0, 140, WIN_W, 32, 0x0001,
+        );
     set_ctrl_font(state.lbl_complete, state.font_heading);
 
     state.lbl_device = create_static(hwnd, inst, "", 30, 200, WIN_W - 60, 100, 0x0001);
@@ -449,7 +478,9 @@ unsafe fn draw_owner_button(lparam: LPARAM, state: &AppState) {
     SetBkMode(dis.hDC, TRANSPARENT);
     let old_font = SelectObject(dis.hDC, HGDIOBJ(state.font_normal.0));
 
-    let label = if dis.CtlID == ID_BTN_NEXT as u32 {
+    let label = if dis.CtlID == ID_BTN_NEXT as u32 && should_uninstall() {
+        "Uninstall"
+    } else if dis.CtlID == ID_BTN_NEXT as u32 {
         "Next"
     } else {
         "Finish"
@@ -482,7 +513,8 @@ unsafe fn draw_owner_button(lparam: LPARAM, state: &AppState) {
 // ---------------------------------------------------------------------------
 
 fn install_thread(hwnd_raw: isize, key: String) {
-    match run_install(hwnd_raw, &key) {
+    let result = if should_uninstall() { run_uninstall(hwnd_raw, &key) } else { run_install(hwnd_raw, &key) };
+    match result {
         Ok(()) => unsafe {
             let _ = PostMessageW(HWND(hwnd_raw as _), WM_ALL_DONE, WPARAM(0), LPARAM(0));
         },
@@ -530,6 +562,7 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to create {}:\n{}", DATA_DIR, e))?;
     std::fs::create_dir_all(BLOCKLISTS_DIR)
         .map_err(|e| format!("Failed to create {}:\n{}", BLOCKLISTS_DIR, e))?;
+    protect_data_dir()?;
     post_step(hwnd_raw, WM_STEP_DONE, 1);
 
     // Step 2 -- Download agent
@@ -590,6 +623,21 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
     disable_bypass_features();
     post_step(hwnd_raw, WM_STEP_DONE, 6);
 
+    Ok(())
+}
+
+/// Only SYSTEM and administrators may open the folder: it holds the device token and the certificate key.
+fn protect_data_dir() -> Result<(), String> {
+    let commands: [&[&str]; 2] = [
+        &["/setowner", "*S-1-5-32-544", "/T", "/C"],
+        &["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"],
+    ];
+    for args in commands {
+        let out = Command::new("icacls").arg(DATA_DIR).args(args).creation_flags(CREATE_NO_WINDOW).output();
+        if !out.is_ok_and(|o| o.status.success()) {
+            return Err(format!("Failed to protect {DATA_DIR}"));
+        }
+    }
     Ok(())
 }
 
@@ -686,97 +734,139 @@ fn register_uninstaller() -> Result<(), String> {
     Ok(())
 }
 
-fn run_uninstall() {
-    // Set maintenance flag so watchdog won't restart agent
-    let _ = std::fs::write(r"C:\ProgramData\ContentFilter\maintenance.flag", "uninstall");
+fn authorize_uninstall(code: &str) -> Result<(), String> {
+    let resp = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .no_proxy()
+        .build()
+        .map_err(|e| e.to_string())?
+        .post("http://127.0.0.1/api/uninstall")
+        .json(&serde_json::json!({ "code": code }))
+        .send()
+        .map_err(|_| "The filter is not responding. Restart the PC and try again.".to_string())?;
+    let ok = resp.status().is_success();
+    let body: serde_json::Value = resp.json().unwrap_or_default();
+    if ok && body["authorized"] == true {
+        return Ok(());
+    }
+    Err(body["error"].as_str().unwrap_or("The code could not be checked.").to_string())
+}
 
-    // Stop services
-    let _ = Command::new("sc").args(["stop", "ContentFilterAgent"]).output();
-    let _ = Command::new("sc").args(["stop", "ContentFilterWatchdog"]).output();
-    std::thread::sleep(Duration::from_secs(3));
-
-    // Kill processes if still running
-    let _ = Command::new("taskkill").args(["/F", "/IM", "content-filter-agent.exe"]).output();
-    let _ = Command::new("taskkill").args(["/F", "/IM", "content-filter-watchdog.exe"]).output();
-    let _ = Command::new("taskkill").args(["/F", "/IM", "ShalomKarrFilterTray.exe"]).output();
-    std::thread::sleep(Duration::from_secs(1));
-
-    // Delete services
-    let _ = Command::new("sc").args(["delete", "ContentFilterAgent"]).output();
-    let _ = Command::new("sc").args(["delete", "ContentFilterWatchdog"]).output();
-
-    // Remove files
-    let _ = std::fs::remove_dir_all(DATA_DIR);
-    // Remove binaries (but not the uninstaller itself — it's running)
-    let install_path = Path::new(INSTALL_DIR);
-    if install_path.exists() {
-        for entry in std::fs::read_dir(install_path).into_iter().flatten() {
-            if let Ok(entry) = entry {
-                let name = entry.file_name();
-                let name_str = name.to_string_lossy();
-                // Don't delete the running uninstaller
-                if !name_str.contains("Setup") {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
+fn stop_service(name: &str, exe: &str) -> Result<(), String> {
+    let stopped = || {
+        Command::new("sc").args(["query", name]).creation_flags(CREATE_NO_WINDOW).output().map_or(false, |o| {
+            let text = String::from_utf8_lossy(&o.stdout).into_owned();
+            text.contains("STOPPED") || text.contains("1060")
+        })
+    };
+    let _ = Command::new("sc").args(["stop", name]).creation_flags(CREATE_NO_WINDOW).output();
+    for _ in 0..30 {
+        if stopped() {
+            return Ok(());
         }
+        thread::sleep(Duration::from_secs(1));
     }
+    // Windows restarts a killed service unless its recovery actions are cleared first.
+    let _ = Command::new("sc").args(["failure", name, "reset=", "0", "actions=", ""]).creation_flags(CREATE_NO_WINDOW).output();
+    let _ = Command::new("taskkill").args(["/F", "/IM", exe]).creation_flags(CREATE_NO_WINDOW).output();
+    thread::sleep(Duration::from_secs(2));
+    if stopped() { Ok(()) } else { Err(format!("{name} could not be stopped.")) }
+}
 
-    // Remove registry entries
-    let _ = Command::new("reg").args([
-        "delete",
-        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter",
-        "/f",
-    ]).output();
-    let _ = Command::new("reg").args([
-        "delete",
-        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
-        "/v", "ShalomKarrFilter",
-        "/f",
-    ]).output();
+fn reg_delete(args: &[&str]) {
+    let _ = Command::new("reg").arg("delete").args(args).arg("/f").creation_flags(CREATE_NO_WINDOW).output();
+}
 
-    // Remove Start Menu shortcut
-    let start_menu = format!(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\ShalomKarr Filter");
-    let _ = std::fs::remove_dir_all(&start_menu);
+fn reg_read(key: &str, value: &str) -> Option<String> {
+    let out = Command::new("reg").args(["query", key, "/v", value]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    Some(text.split_once("REG_SZ")?.1.lines().next()?.trim().to_string())
+}
 
-    // Remove extension force-install policies (all browsers)
-    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist", "/f"]).output();
-    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist", "/f"]).output();
-    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\BraveSoftware\Brave\ExtensionInstallForcelist", "/f"]).output();
-    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Vivaldi\ExtensionInstallForcelist", "/f"]).output();
-    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Opera Software\Opera\ExtensionInstallForcelist", "/f"]).output();
-    // Firefox/Zen extension settings
-    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Mozilla\Firefox", "/v", "ExtensionSettings", "/f"]).output();
-    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Zen\Zen", "/v", "ExtensionSettings", "/f"]).output();
-    // DoH policies
-    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Google\Chrome", "/v", "DnsOverHttpsMode", "/f"]).output();
-    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Microsoft\Edge", "/v", "DnsOverHttpsMode", "/f"]).output();
-    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\BraveSoftware\Brave", "/v", "DnsOverHttpsMode", "/f"]).output();
-    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Vivaldi", "/v", "DnsOverHttpsMode", "/f"]).output();
-    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Opera Software\Opera", "/v", "DnsOverHttpsMode", "/f"]).output();
-    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS", "/f"]).output();
-    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Zen\Zen\DNSOverHTTPS", "/f"]).output();
+fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<(), String> {
+    let mut step = 0;
+    let mut next = |hwnd: isize| {
+        post_step(hwnd, WM_STEP_DONE, step);
+        step += 1;
+        post_step(hwnd, WM_STEP_BEGIN, step);
+    };
 
-    // Re-enable Windows features disabled during install
+    post_step(hwnd_raw, WM_STEP_BEGIN, 0);
+    // Codes work once, so a retry after a later step failed must not ask the server again.
+    static AUTHORIZED: AtomicBool = AtomicBool::new(false);
+    if !AUTHORIZED.load(Ordering::SeqCst) {
+        authorize_uninstall(code)?;
+        AUTHORIZED.store(true, Ordering::SeqCst);
+    }
+    next(hwnd_raw);
+
+    // The watchdog goes first: it would restart the agent and put the filter's DNS back.
+    stop_service("ContentFilterWatchdog", "content-filter-watchdog.exe")?;
+    stop_service("ContentFilterAgent", "content-filter-agent.exe")?;
+    let _ = Command::new("taskkill").args(["/F", "/IM", "ShalomKarrFilterTray.exe"]).creation_flags(CREATE_NO_WINDOW).output();
+    next(hwnd_raw);
+
+    let cleaned = Command::new(format!(r"{INSTALL_DIR}\content-filter-agent.exe"))
+        .arg("--cleanup")
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    if !cleaned.is_ok_and(|s| s.success()) {
+        return Err("Some internet settings could not be restored.".into());
+    }
+    next(hwnd_raw);
+
+    for name in ["ContentFilterAgent", "ContentFilterWatchdog"] {
+        let _ = Command::new("sc").args(["delete", name]).creation_flags(CREATE_NO_WINDOW).output();
+    }
+    next(hwnd_raw);
+
+    remove_extension_policy();
+    next(hwnd_raw);
+
     enable_bypass_features();
+    next(hwnd_raw);
 
-    // Restore DNS settings
-    let _ = Command::new("netsh").args(["interface", "ip", "set", "dns", "name=Ethernet", "source=dhcp"]).output();
-    let _ = Command::new("netsh").args(["interface", "ip", "set", "dns", "name=Wi-Fi", "source=dhcp"]).output();
-    let _ = Command::new("ipconfig").args(["/flushdns"]).output();
+    reg_delete(&[r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "/v", "ShalomKarrFilter"]);
+    let _ = std::fs::remove_dir_all(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\ShalomKarr Filter");
+    std::fs::remove_dir_all(DATA_DIR)
+        .or_else(|e| if Path::new(DATA_DIR).exists() { Err(e) } else { Ok(()) })
+        .map_err(|e| format!("Could not remove {DATA_DIR}: {e}"))?;
+    // Last, so that a failed uninstall can be started again from Settings.
+    reg_delete(&[UNINSTALL_KEY]);
+    UNINSTALLED.store(true, Ordering::SeqCst);
+    post_step(hwnd_raw, WM_STEP_DONE, TOTAL_STEPS - 1);
+    Ok(())
+}
 
-    let t = wide("ShalomKarr Filter has been uninstalled.\n\nYour DNS settings have been restored.");
-    let c = wide("Uninstall Complete");
-    unsafe {
-        MessageBoxW(HWND::default(), PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONINFORMATION);
-    }
-
-    // Schedule self-delete after exit
-    let _self_path = std::env::current_exe().unwrap_or_default();
+/// This program runs from the install folder, so the folder can only go after it exits.
+fn remove_install_dir_after_exit() {
     let _ = Command::new("cmd")
-        .args(["/C", "timeout", "/t", "3", "/nobreak", ">", "nul", "&", "rd", "/s", "/q", INSTALL_DIR])
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .raw_arg(format!(r#"/C ping -n 4 127.0.0.1 >nul & rd /s /q "{INSTALL_DIR}""#))
+        .current_dir(r"C:\")
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn();
+}
+
+fn remove_extension_policy() {
+    let chromium = [
+        r"HKLM\SOFTWARE\Policies\Google\Chrome",
+        r"HKLM\SOFTWARE\Policies\Microsoft\Edge",
+        r"HKLM\SOFTWARE\Policies\BraveSoftware\Brave",
+        r"HKLM\SOFTWARE\Policies\Vivaldi",
+        r"HKLM\SOFTWARE\Policies\Opera Software\Opera",
+    ];
+    for key in chromium {
+        let list = format!(r"{key}\ExtensionInstallForcelist");
+        // Another product may own this entry, so only delete it when it is ours.
+        if reg_read(&list, "1").is_some_and(|v| v.starts_with(EXTENSION_ID)) {
+            reg_delete(&[&list, "/v", "1"]);
+        }
+        reg_delete(&[key, "/v", "DnsOverHttpsMode"]);
+    }
+    for key in [r"HKLM\SOFTWARE\Policies\Mozilla\Firefox", r"HKLM\SOFTWARE\Policies\Zen\Zen"] {
+        reg_delete(&[key, "/v", "ExtensionSettings"]);
+        reg_delete(&[&format!(r"{key}\DNSOverHTTPS")]);
+    }
 }
 
 fn tracing_note(_msg: &str) {
@@ -784,7 +874,7 @@ fn tracing_note(_msg: &str) {
 }
 
 fn install_extension_policy() -> Result<(), String> {
-    let ext_id = "oeimefkgdpkbmfmfdemdcdlbmhmlbjob";
+    let ext_id = EXTENSION_ID;
     let update_url = "https://filter.shalomkarr.com/updates.xml";
     let force_install_value = format!("{ext_id};{update_url}");
 
@@ -863,6 +953,16 @@ fn install_extension_policy() -> Result<(), String> {
     Ok(())
 }
 
+fn dism(args: &[&str]) -> String {
+    Command::new("dism")
+        .args(["/online", "/english"])
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
 fn disable_bypass_features() {
     let features = [
         "Microsoft-Windows-Subsystem-Linux",
@@ -870,26 +970,33 @@ fn disable_bypass_features() {
         "Containers-DisposableClientVM",
         "Microsoft-Hyper-V-All",
     ];
-    for feature in &features {
-        let _ = Command::new("dism")
-            .args(["/online", "/disable-feature", &format!("/featurename:{feature}"), "/norestart"])
-            .creation_flags(0x08000000)
-            .output();
+    // Remember what was on, so uninstall does not enable features this PC never had.
+    let mut disabled: Vec<String> = disabled_features();
+    for feature in features {
+        let name = format!("/featurename:{feature}");
+        if !dism(&["/get-featureinfo", &name]).contains("State : Enabled") {
+            continue;
+        }
+        if !disabled.iter().any(|f| f == feature) {
+            disabled.push(feature.to_string());
+            let _ = Command::new("reg")
+                .args(["add", UNINSTALL_KEY, "/v", FEATURES_VALUE, "/t", "REG_SZ", "/d", &disabled.join(","), "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+        dism(&["/disable-feature", &name, "/norestart"]);
     }
 }
 
+fn disabled_features() -> Vec<String> {
+    reg_read(UNINSTALL_KEY, FEATURES_VALUE)
+        .map(|v| v.split(',').filter(|f| !f.is_empty()).map(String::from).collect())
+        .unwrap_or_default()
+}
+
 fn enable_bypass_features() {
-    let features = [
-        "Microsoft-Windows-Subsystem-Linux",
-        "VirtualMachinePlatform",
-        "Containers-DisposableClientVM",
-        "Microsoft-Hyper-V-All",
-    ];
-    for feature in &features {
-        let _ = Command::new("dism")
-            .args(["/online", "/enable-feature", &format!("/featurename:{feature}"), "/norestart"])
-            .creation_flags(0x08000000)
-            .output();
+    for feature in disabled_features() {
+        dism(&["/enable-feature", &format!("/featurename:{feature}"), "/norestart"]);
     }
 }
 
@@ -1103,7 +1210,11 @@ unsafe extern "system" fn wnd_proc(
                     let key = String::from_utf16_lossy(&buf[..len]).trim().to_string();
 
                     if key.is_empty() {
-                        let t = wide("Please enter your activation key.");
+                        let t = wide(if should_uninstall() {
+                            "Please enter the uninstall code from your dashboard."
+                        } else {
+                            "Please enter your activation key."
+                        });
                         let c = wide("ShalomKarr Filter Setup");
                         MessageBoxW(
                             hwnd,
@@ -1120,7 +1231,7 @@ unsafe extern "system" fn wnd_proc(
 
                     // Initialise step labels
                     for i in 0..TOTAL_STEPS {
-                        let t = wide(&format!("     {}", STEP_NAMES[i]));
+                        let t = wide(&format!("     {}", step_name(i)));
                         let _ = SetWindowTextW(state.lbl_steps[i], PCWSTR(t.as_ptr()));
                     }
                     SendMessageW(state.progress, PBM_SETPOS, WPARAM(0), LPARAM(0));
@@ -1145,7 +1256,7 @@ unsafe extern "system" fn wnd_proc(
         // ---- Prevent closing during installation ----
         WM_CLOSE => {
             if state.screen == 2 {
-                let t = wide("Installation is in progress. Please wait.");
+                let t = wide("Please wait until this has finished.");
                 let c = wide("ShalomKarr Filter Setup");
                 MessageBoxW(
                     hwnd,
@@ -1163,7 +1274,7 @@ unsafe extern "system" fn wnd_proc(
         WM_STEP_BEGIN => {
             let step = wparam.0;
             if step < TOTAL_STEPS {
-                let t = wide(&format!("  \u{2022}  {}...", STEP_NAMES[step]));
+                let t = wide(&format!("  \u{2022}  {}...", step_name(step)));
                 let _ = SetWindowTextW(state.lbl_steps[step], PCWSTR(t.as_ptr()));
             }
             LRESULT(0)
@@ -1173,7 +1284,7 @@ unsafe extern "system" fn wnd_proc(
         WM_STEP_DONE => {
             let step = wparam.0;
             if step < TOTAL_STEPS {
-                let t = wide(&format!("  \u{2714}  {}", STEP_NAMES[step]));
+                let t = wide(&format!("  \u{2714}  {}", step_name(step)));
                 let _ = SetWindowTextW(state.lbl_steps[step], PCWSTR(t.as_ptr()));
                 let pct = ((step + 1) * 100 / TOTAL_STEPS) as isize;
                 SendMessageW(state.progress, PBM_SETPOS, WPARAM(pct as usize), LPARAM(0));
@@ -1184,12 +1295,17 @@ unsafe extern "system" fn wnd_proc(
         // ---- Install thread: all done ----
         WM_ALL_DONE => {
             state.screen = 3;
-            let info = "The content filter agent and watchdog\n\
+            let info = if should_uninstall() {
+                "ShalomKarr Filter has been removed and your\n\
+                 internet settings are back to how they were.\n\n\
+                 Restart the PC to finish."
+            } else {
+                "The content filter agent and watchdog\n\
                  services have been installed and started.\n\n\
                  This device is now protected.\n\n\
                  Manage at: filter.shalomkarr.com/account"
-                .to_string();
-            let t = wide(&info);
+            };
+            let t = wide(info);
             let _ = SetWindowTextW(state.lbl_device, PCWSTR(t.as_ptr()));
             show_screen(state, 3);
             let _ = InvalidateRect(hwnd, None, true);
@@ -1201,11 +1317,12 @@ unsafe extern "system" fn wnd_proc(
             let err_ptr = lparam.0 as *mut String;
             let err = Box::from_raw(err_ptr);
             let body = format!(
-                "Installation failed:\n\n{}\n\nWould you like to retry?",
+                "{} did not finish:\n\n{}\n\nWould you like to retry?",
+                if should_uninstall() { "Uninstall" } else { "Installation" },
                 err
             );
             let t = wide(&body);
-            let c = wide("Installation Error");
+            let c = wide("ShalomKarr Filter Setup");
             let result = MessageBoxW(
                 hwnd,
                 PCWSTR(t.as_ptr()),
@@ -1247,39 +1364,33 @@ fn should_uninstall() -> bool {
 }
 
 fn main() {
-    if should_uninstall() {
-        if !is_elevated() {
-            let t = wide("Uninstall requires administrator privileges.");
-            let c = wide("ShalomKarr Filter");
-            unsafe {
-                MessageBoxW(HWND::default(), PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONERROR);
-            }
-            std::process::exit(1);
-        }
-        run_uninstall();
-        return;
-    }
-
     if !is_elevated() {
-        let t = wide(
-            "This installer requires administrator privileges.\n\n\
-             Please right-click the installer and select\n\
-             \"Run as administrator\".",
-        );
-        let c = wide("ShalomKarr Filter Setup");
-        unsafe {
-            MessageBoxW(
-                HWND::default(),
-                PCWSTR(t.as_ptr()),
-                PCWSTR(c.as_ptr()),
-                MB_OK | MB_ICONERROR,
-            );
-        }
-        std::process::exit(1);
+        relaunch_as_admin();
+        return;
     }
 
     unsafe {
         run_gui();
+    }
+    if UNINSTALLED.load(Ordering::SeqCst) {
+        remove_install_dir_after_exit();
+    }
+}
+
+/// Settings starts the uninstaller without admin rights, so ask Windows for them.
+fn relaunch_as_admin() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let params: Vec<String> = std::env::args().skip(1).map(|a| format!("\"{a}\"")).collect();
+    let (verb, file, params) = (wide("runas"), wide(&exe.to_string_lossy()), wide(&params.join(" ")));
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(
+            HWND::default(),
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(file.as_ptr()),
+            PCWSTR(params.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 

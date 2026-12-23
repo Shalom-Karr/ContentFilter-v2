@@ -80,6 +80,40 @@ impl WfpEngine {
         unsafe { win32_ok(FwpmFilterDeleteById0(self.handle, id)) }
     }
 
+    /// Deletes every filter in our sublayer, including ones left by a crashed run.
+    pub fn delete_all_filters(&self) -> Result<usize, Error> {
+        const BATCH: u32 = 512;
+        let mut ids = Vec::new();
+        unsafe {
+            let mut enum_handle = HANDLE::default();
+            win32_ok(FwpmFilterCreateEnumHandle0(self.handle, None, &mut enum_handle))?;
+            let result = loop {
+                let mut entries: *mut *mut FWPM_FILTER0 = std::ptr::null_mut();
+                let mut count = 0u32;
+                if let Err(e) = win32_ok(FwpmFilterEnum0(self.handle, enum_handle, BATCH, &mut entries, &mut count)) {
+                    break Err(e);
+                }
+                if !entries.is_null() {
+                    for &filter in std::slice::from_raw_parts(entries, count as usize) {
+                        if (*filter).subLayerKey == CONTENT_FILTER_SUBLAYER_KEY {
+                            ids.push((*filter).filterId);
+                        }
+                    }
+                    FwpmFreeMemory0(&mut (entries as *mut std::ffi::c_void));
+                }
+                if count < BATCH {
+                    break Ok(());
+                }
+            };
+            let _ = win32_ok(FwpmFilterDestroyEnumHandle0(self.handle, enum_handle));
+            result?;
+        }
+        for id in &ids {
+            self.delete_filter(*id)?;
+        }
+        Ok(ids.len())
+    }
+
     pub fn get_app_id(&self, path: &str) -> Result<*mut FWP_BYTE_BLOB, Error> {
         let path_w = to_wide(path);
         let mut blob_ptr: *mut FWP_BYTE_BLOB = std::ptr::null_mut();

@@ -28,7 +28,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Browser Extension** — MV3 extension force-installed via enterprise policy on Chrome, Edge, Brave, Vivaldi, Opera (CRX), Firefox, and Zen (XPI); shows per-tab filter status with one-click unblock requests
 - **Admin Dashboard** — Web UI at filter.shalomkarr.com/admin with device management, PIN config, activity logs, unblock request review
 - **Role-Based Access** — Super Admin + IT Partners (manually approved sub-admins who manage their own devices)
-- **Uninstall Protection** — Challenge/response codes (HMAC-SHA256, 8-digit, 1-hour expiry); PIN allows temporary pause but cannot uninstall
+- **Uninstall Protection** — One-time codes issued from the dashboard (8 digits, 1-hour expiry); PIN allows temporary pause but cannot uninstall
 - **Proper Uninstaller** — Add/Remove Programs integration, maintenance mode for clean stop, DNS restoration
 - **Static CRT** — No VC++ runtime dependency; runs on any Windows 10/11 machine out of the box
 - **Activity Logging** — SQLite logs with upload tracking; 30-day retention
@@ -87,7 +87,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 |-----------|----------|---------|
 | **content-filter-agent** | Rust (tokio) | DNS resolver, WFP manager, process monitor, registry guard, block page + PIN API, config sync, log upload |
 | **content-filter-watchdog** | Rust (std) | Service monitor, file integrity, heartbeat, registry guard |
-| **workers** | TypeScript (Cloudflare Workers + D1) | REST API, device management, PIN/pause, IT partner approval, uninstall challenge/response |
+| **workers** | TypeScript (Cloudflare Workers + D1) | REST API, device management, PIN/pause, IT partner approval, uninstall codes |
 | **dashboard** | HTML/CSS/JS | Admin UI — device config, partner management, activity logs, unblock requests |
 | **backend** | Go (chi + pgx) | Legacy backend (replaced by Workers for production) |
 | **block page** | HTML/CSS/JS | Embedded in agent binary; served on 127.0.0.1:80 |

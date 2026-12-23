@@ -17,6 +17,7 @@ use content_filter_agent::shared_config::SharedConfig;
 use content_filter_agent::{blockpage, dns, heartbeat, logging, pause, process, registry, sync, wfp};
 
 const SERVICE_NAME: &str = "ContentFilterAgent";
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(20);
 const SERVICE_TYPE: ServiceType = ServiceType::OWN_PROCESS;
 
 fn harden_service_acl() {
@@ -36,6 +37,10 @@ fn harden_service_acl() {
 define_windows_service!(ffi_service_main, service_main);
 
 fn main() -> windows_service::Result<()> {
+    if std::env::args().any(|a| a == "--cleanup") {
+        let ok = [dns::netcfg::cleanup(), wfp::manager::cleanup(), blockpage::tls::remove_ca_from_store()];
+        std::process::exit(if ok.iter().all(|done| *done) { 0 } else { 1 });
+    }
     service_dispatcher::start(SERVICE_NAME, ffi_service_main)?;
     Ok(())
 }
@@ -125,8 +130,12 @@ async fn run_subsystems(shared: Arc<SharedConfig>, shutdown_rx: watch::Receiver<
     // Pause expiry watcher
     {
         let pm = pause_manager.clone();
+        let mut rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
-            pm.run_expiry_watcher().await;
+            tokio::select! {
+                _ = pm.run_expiry_watcher() => {}
+                _ = rx.changed() => {}
+            }
         }));
     }
 
@@ -232,7 +241,12 @@ async fn run_subsystems(shared: Arc<SharedConfig>, shutdown_rx: watch::Receiver<
     let _ = rx.changed().await;
     info!("Shutdown signal received, stopping subsystems");
 
-    for task in tasks {
-        let _ = task.await;
+    let all_stopped = async {
+        for task in tasks {
+            let _ = task.await;
+        }
+    };
+    if tokio::time::timeout(SHUTDOWN_TIMEOUT, all_stopped).await.is_err() {
+        error!("A subsystem did not stop in {SHUTDOWN_TIMEOUT:?}, exiting anyway");
     }
 }

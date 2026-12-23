@@ -86,6 +86,15 @@ fn install_ca_to_store(cert_path: &Path) {
     }
 }
 
+pub fn remove_ca_from_store() -> bool {
+    let _ = std::process::Command::new("certutil").args(["-delstore", "Root", CA_CN]).output();
+    // -delstore succeeds even when nothing matched, so check what is left.
+    match std::process::Command::new("certutil").args(["-store", "Root", CA_CN]).output() {
+        Ok(o) => !String::from_utf8_lossy(&o.stdout).contains(CA_CN),
+        Err(_) => false,
+    }
+}
+
 fn generate_domain_cert(
     ca: &CaAuthority,
     domain: &str,
