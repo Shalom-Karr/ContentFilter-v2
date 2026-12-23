@@ -31,7 +31,7 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
 - **PBKDF2-SHA256** — 100K iterations for password hashing
 - **Encrypted config** — AES-256-GCM with hardware-fingerprint-derived key on device
 - **Email notifications** — account approval/denial, device enrollment, password reset via Resend
-- **Service ACL hardening** — SDDL restricts service stop/delete to SYSTEM and Administrators only
+- **Service ACL hardening** — only SYSTEM can stop, change or delete the services
 
 ---
 
@@ -214,6 +214,20 @@ Installed atomically in a WFP transaction on startup:
 | Block SOCKS | 1080 TCP | BLOCK | SOCKS proxy |
 | Block Tor | 9050 TCP | BLOCK | Tor SOCKS proxy |
 
+### Web traffic only to addresses from our DNS
+
+`agent/src/wfp/gate.rs` blocks TCP 80, TCP 443 and UDP 443 (QUIC) to every address, except:
+
+- the local network and this PC
+- addresses our DNS server returned for an allowed site. The permit is added before the DNS answer is sent
+
+When a site becomes blocked or a pause ends, addresses used only by blocked sites are withdrawn. Permits not renewed by a lookup for 24 hours are dropped. These filters have their own sublayer in a dynamic WFP session, so Windows removes them if the agent stops. The agent checks them every 15 seconds.
+
+Limits:
+
+- A blocked site that shares an address with an allowed site in use can still be reached by a program that skips DNS. Separating them needs a signed kernel driver.
+- Programs that connect to built-in addresses on ports 80 or 443 without DNS stop working. Telegram Desktop is a likely example; not tested.
+
 ### Persistence and auto-repair
 
 - Rules are created as **persistent** (survive engine restarts)
@@ -392,8 +406,9 @@ Both the agent and watchdog independently monitor and revert DNS, proxy, and hos
 ### Service hardening
 
 - Both services run as `LocalSystem` (highest privilege)
-- **Service ACLs (SDDL)** — On startup, both agent and watchdog call `sc sdset` to apply a DACL: SYSTEM=full control, Administrators=full control, Authenticated Users=read+interrogate only. Non-admin users cannot stop, pause, or delete the services
-- Service binaries should have restricted ACLs (deny write for non-SYSTEM)
+- **Locked to SYSTEM** (`agent/src/lockdown.rs`): the watchdog runs `content-filter-agent.exe --lock` each time it starts. Administrators can then see the services and start them, but not stop, change or delete them. They cannot open the data folder or change the program folder or the services' registry keys
+- When the server accepts an uninstall code, the agent gives administrators access again, and the uninstaller runs as before. If the uninstall is abandoned, the lock returns when the watchdog next starts
+- An administrator can still take ownership of the files or run a program as SYSTEM. The person being filtered should have a standard Windows account
 - Service registry keys should deny delete for non-SYSTEM
 - Recovery policy: auto-restart with 0-second delay, 3 retries
 

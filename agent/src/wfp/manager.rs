@@ -34,7 +34,7 @@ fn ensure_rules(expected: &mut usize) -> Result<bool, Error> {
 fn replace_rules(engine: &WfpEngine) -> Result<usize, Error> {
     engine.delete_all_filters()?;
     // Fails when a crashed run left the sublayer behind, which is fine.
-    let _ = engine.add_sublayer("ShalomKarr Filter", 0x8000);
+    let _ = engine.add_sublayer("ShalomKarr Filter", 0x8000, true);
     let mut count = 0;
     for rule in rules::default_rules() {
         count += add_rule(engine, &rule)?;
@@ -50,12 +50,13 @@ fn add_rule(engine: &WfpEngine, rule: &WfpRule) -> Result<usize, Error> {
     let app = rule.app_path.as_deref().map(|path| engine.get_app_id(path)).transpose()?;
     let protocol = rule.protocol.iana_number();
 
+    let ip = rule.ip.map(|ip| (ip, 32));
     let mut result = engine
-        .add_outbound_filter(&rule.description, action, rule.weight, rule.ip, rule.port, protocol, app, rule.persistent)
+        .add_outbound_filter(&rule.description, action, rule.weight, ip, rule.port, protocol, app, rule.persistent)
         .map(|_| 1);
     if rule.ipv6 && result.is_ok() {
         let name = format!("{} [v6]", rule.description);
-        let ip = rule.ip.filter(|ip| ip.is_loopback()).map(|_| Ipv6Addr::LOCALHOST);
+        let ip = rule.ip.filter(|ip| ip.is_loopback()).map(|_| (Ipv6Addr::LOCALHOST, 128));
         result = engine
             .add_outbound_filter_v6(&name, action, rule.weight, ip, rule.port, protocol, app, rule.persistent)
             .map(|_| 2);
@@ -92,6 +93,7 @@ pub async fn run(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
                     Ok(false) => {}
                     Err(e) => error!(%e, "Firewall rules are not in place, will retry"),
                 }
+                super::gate::ensure();
             }
             // The rules stay: they must hold while the filter is not running, for example in Safe Mode.
             _ = shutdown.changed() => return,

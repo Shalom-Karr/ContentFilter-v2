@@ -1,4 +1,5 @@
 pub mod engine;
+pub mod gate;
 pub mod rules;
 pub mod manager;
 

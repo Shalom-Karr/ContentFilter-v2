@@ -11,6 +11,13 @@ pub const CONTENT_FILTER_SUBLAYER_KEY: GUID = GUID::from_values(
     [0xAB, 0xCD, 0xEF, 0x01, 0x23, 0x45, 0x67, 0x89],
 );
 
+const ADDRESS_GATE_SUBLAYER_KEY: GUID = GUID::from_values(
+    0x5D0C7A31,
+    0x9E42,
+    0x4B6F,
+    [0x8A, 0x17, 0x3C, 0xD2, 0x60, 0xB9, 0x4E, 0xF5],
+);
+
 fn win32_ok(code: u32) -> Result<(), Error> {
     if code == 0 {
         Ok(())
@@ -25,6 +32,7 @@ fn to_wide(s: &str) -> Vec<u16> {
 
 pub struct WfpEngine {
     handle: HANDLE,
+    sublayer: GUID,
 }
 
 unsafe impl Send for WfpEngine {}
@@ -32,17 +40,27 @@ unsafe impl Sync for WfpEngine {}
 
 impl WfpEngine {
     pub fn open() -> Result<Self, Error> {
+        Self::open_session(None, CONTENT_FILTER_SUBLAYER_KEY)
+    }
+
+    /// Windows removes everything added through this engine when it closes.
+    pub fn open_temporary() -> Result<Self, Error> {
+        let session = FWPM_SESSION0 { flags: FWPM_SESSION_FLAG_DYNAMIC, ..Default::default() };
+        Self::open_session(Some(&session), ADDRESS_GATE_SUBLAYER_KEY)
+    }
+
+    fn open_session(session: Option<*const FWPM_SESSION0>, sublayer: GUID) -> Result<Self, Error> {
         let mut handle = HANDLE::default();
         unsafe {
             win32_ok(FwpmEngineOpen0(
                 PCWSTR::null(),
                 RPC_C_AUTHN_WINNT, // 0 means no authentication, which Windows refuses here
                 None,
-                None,
+                session,
                 &mut handle,
             ))?;
         }
-        Ok(Self { handle })
+        Ok(Self { handle, sublayer })
     }
 
     pub fn transaction_begin(&self) -> Result<(), Error> {
@@ -57,15 +75,15 @@ impl WfpEngine {
         unsafe { win32_ok(FwpmTransactionAbort0(self.handle)) }
     }
 
-    pub fn add_sublayer(&self, name: &str, weight: u16) -> Result<(), Error> {
+    pub fn add_sublayer(&self, name: &str, weight: u16, persistent: bool) -> Result<(), Error> {
         let name_w = to_wide(name);
         let sublayer = FWPM_SUBLAYER0 {
-            subLayerKey: CONTENT_FILTER_SUBLAYER_KEY,
+            subLayerKey: self.sublayer,
             displayData: FWPM_DISPLAY_DATA0 {
                 name: PWSTR(name_w.as_ptr() as *mut _),
                 description: PWSTR::null(),
             },
-            flags: FWPM_SUBLAYER_FLAG_PERSISTENT,
+            flags: if persistent { FWPM_SUBLAYER_FLAG_PERSISTENT } else { 0 },
             providerKey: std::ptr::null_mut(),
             providerData: FWP_BYTE_BLOB::default(),
             weight,
@@ -74,7 +92,7 @@ impl WfpEngine {
     }
 
     pub fn delete_sublayer(&self) -> Result<(), Error> {
-        unsafe { win32_ok(FwpmSubLayerDeleteByKey0(self.handle, &CONTENT_FILTER_SUBLAYER_KEY)) }
+        unsafe { win32_ok(FwpmSubLayerDeleteByKey0(self.handle, &self.sublayer)) }
     }
 
     pub fn delete_filter(&self, id: u64) -> Result<(), Error> {
@@ -96,7 +114,7 @@ impl WfpEngine {
                 }
                 if !entries.is_null() {
                     for &filter in std::slice::from_raw_parts(entries, count as usize) {
-                        if (*filter).subLayerKey == CONTENT_FILTER_SUBLAYER_KEY {
+                        if (*filter).subLayerKey == self.sublayer {
                             ids.push((*filter).filterId);
                         }
                     }
@@ -144,7 +162,7 @@ impl WfpEngine {
         name: &str,
         action: FWP_ACTION_TYPE,
         weight: u8,
-        ip: Option<Ipv4Addr>,
+        ip: Option<(Ipv4Addr, u8)>,
         port: Option<u16>,
         protocol: Option<u8>,
         app_blob: Option<*mut FWP_BYTE_BLOB>,
@@ -153,6 +171,7 @@ impl WfpEngine {
         let name_w = to_wide(name);
 
         let mut conditions: Vec<FWPM_FILTER_CONDITION0> = Vec::new();
+        let mut address = FWP_V4_ADDR_AND_MASK::default();
 
         if let Some(port_val) = port {
             conditions.push(FWPM_FILTER_CONDITION0 {
@@ -176,15 +195,15 @@ impl WfpEngine {
             });
         }
 
-        if let Some(addr) = ip {
+        if let Some((addr, prefix)) = ip {
+            address.addr = u32::from(addr);
+            address.mask = u32::MAX.checked_shl(32 - prefix as u32).unwrap_or(0);
             conditions.push(FWPM_FILTER_CONDITION0 {
                 fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
                 matchType: FWP_MATCH_EQUAL,
                 conditionValue: FWP_CONDITION_VALUE0 {
-                    r#type: FWP_UINT32,
-                    Anonymous: FWP_CONDITION_VALUE0_0 {
-                        uint32: u32::from(addr),
-                    },
+                    r#type: FWP_V4_ADDR_MASK,
+                    Anonymous: FWP_CONDITION_VALUE0_0 { v4AddrMask: &mut address },
                 },
             });
         }
@@ -213,7 +232,7 @@ impl WfpEngine {
                 description: PWSTR::null(),
             },
             layerKey: FWPM_LAYER_ALE_AUTH_CONNECT_V4,
-            subLayerKey: CONTENT_FILTER_SUBLAYER_KEY,
+            subLayerKey: self.sublayer,
             weight: FWP_VALUE0 {
                 r#type: FWP_UINT8,
                 Anonymous: FWP_VALUE0_0 { uint8: weight },
@@ -250,7 +269,7 @@ impl WfpEngine {
         name: &str,
         action: FWP_ACTION_TYPE,
         weight: u8,
-        ip: Option<Ipv6Addr>,
+        ip: Option<(Ipv6Addr, u8)>,
         port: Option<u16>,
         protocol: Option<u8>,
         app_blob: Option<*mut FWP_BYTE_BLOB>,
@@ -259,8 +278,7 @@ impl WfpEngine {
         let name_w = to_wide(name);
 
         let mut conditions: Vec<FWPM_FILTER_CONDITION0> = Vec::new();
-        #[allow(unused_assignments)]
-        let mut addr_bytes = [0u8; 16];
+        let mut address = FWP_V6_ADDR_AND_MASK::default();
 
         if let Some(port_val) = port {
             conditions.push(FWPM_FILTER_CONDITION0 {
@@ -284,16 +302,15 @@ impl WfpEngine {
             });
         }
 
-        if let Some(addr) = ip {
-            addr_bytes = addr.octets();
+        if let Some((addr, prefix)) = ip {
+            address.addr = addr.octets();
+            address.prefixLength = prefix;
             conditions.push(FWPM_FILTER_CONDITION0 {
                 fieldKey: FWPM_CONDITION_IP_REMOTE_ADDRESS,
                 matchType: FWP_MATCH_EQUAL,
                 conditionValue: FWP_CONDITION_VALUE0 {
-                    r#type: FWP_BYTE_ARRAY16_TYPE,
-                    Anonymous: FWP_CONDITION_VALUE0_0 {
-                        byteArray16: &addr_bytes as *const [u8; 16] as *mut FWP_BYTE_ARRAY16,
-                    },
+                    r#type: FWP_V6_ADDR_MASK,
+                    Anonymous: FWP_CONDITION_VALUE0_0 { v6AddrMask: &mut address },
                 },
             });
         }
@@ -322,7 +339,7 @@ impl WfpEngine {
                 description: PWSTR::null(),
             },
             layerKey: FWPM_LAYER_ALE_AUTH_CONNECT_V6,
-            subLayerKey: CONTENT_FILTER_SUBLAYER_KEY,
+            subLayerKey: self.sublayer,
             weight: FWP_VALUE0 {
                 r#type: FWP_UINT8,
                 Anonymous: FWP_VALUE0_0 { uint8: weight },

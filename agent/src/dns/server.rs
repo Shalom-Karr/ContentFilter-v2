@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -251,7 +251,9 @@ async fn handle_query(
     }
 
     debug!(domain = %domain, "Forwarding upstream");
-    forward_upstream(packet, primary, secondary).await
+    let response = forward_upstream(packet, primary, secondary).await?;
+    crate::wfp::gate::allow(&domain, &answer_addresses(&response));
+    Ok(response)
 }
 
 // --- DNS wire format ---
@@ -336,6 +338,25 @@ fn encode_domain_name(domain: &str) -> Vec<u8> {
     }
     out.push(0);
     out
+}
+
+/// The A and AAAA records in a reply. Stops at the first malformed record.
+fn answer_addresses(packet: &[u8]) -> Vec<IpAddr> {
+    let mut found = Vec::new();
+    let Ok((_, _, _, mut pos)) = parse_question(packet) else { return found };
+    for _ in 0..u16::from_be_bytes([packet[6], packet[7]]) {
+        let Ok((_, header)) = read_domain_name(packet, pos) else { break };
+        let Some(fixed) = packet.get(header..header + 10) else { break };
+        let start = header + 10;
+        pos = start + u16::from_be_bytes([fixed[8], fixed[9]]) as usize;
+        let Some(data) = packet.get(start..pos) else { break };
+        if let (1, Ok(ip)) = (u16::from_be_bytes([fixed[0], fixed[1]]), <[u8; 4]>::try_from(data)) {
+            found.push(ip.into());
+        } else if let (28, Ok(ip)) = (u16::from_be_bytes([fixed[0], fixed[1]]), <[u8; 16]>::try_from(data)) {
+            found.push(ip.into());
+        }
+    }
+    found
 }
 
 fn build_empty_response(query: &[u8], id: u16, question_end: usize) -> Vec<u8> {
@@ -443,6 +464,18 @@ mod tests {
         let resp = build_blocked_response(&query, 0xABCD, end);
         assert_eq!(resp[7], 0);
         assert_eq!(resp.len(), end);
+    }
+
+    #[test]
+    fn reads_addresses_from_a_reply_and_survives_a_cut_off_one() {
+        let mut reply = build_blocked_response(&build_test_query("a.com"), 1, build_test_query("a.com").len());
+        assert_eq!(answer_addresses(&reply), ["127.0.0.1".parse::<IpAddr>().unwrap()]);
+        reply[7] = 2;
+        reply.extend_from_slice(&[0xC0, 0x0C, 0, 28, 0, 1, 0, 0, 0, 60, 0, 16]);
+        reply.extend_from_slice(&std::net::Ipv6Addr::LOCALHOST.octets());
+        assert_eq!(answer_addresses(&reply).len(), 2);
+        reply.truncate(reply.len() - 1);
+        assert_eq!(answer_addresses(&reply).len(), 1);
     }
 
     #[test]

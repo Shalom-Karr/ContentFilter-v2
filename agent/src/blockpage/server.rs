@@ -322,6 +322,9 @@ async fn handle_uninstall(request: &str, config: &FilterConfig) -> String {
         .send()
         .await;
     match sent.map(|r| r.status().as_u16()) {
+        Ok(200) if !crate::lockdown::unlock() => {
+            json_response(500, r#"{"error":"The filter could not be unlocked. Restart the PC and use a new code."}"#)
+        }
         Ok(200) => json_response(200, r#"{"authorized":true}"#),
         Ok(403) => json_response(403, r#"{"error":"That code is wrong or has expired."}"#),
         Ok(429) => json_response(403, r#"{"error":"Too many wrong codes. Try again in 30 minutes."}"#),

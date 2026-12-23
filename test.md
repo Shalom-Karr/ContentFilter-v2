@@ -129,7 +129,7 @@ sc.exe sdshow ContentFilterWatchdog
 
 **Expected**:
 - Both services show `Running` with `Automatic` start type
-- SDDL strings contain hardened ACL (SYSTEM=full, Administrators=full, Authenticated Users=read-only)
+- SDDL strings contain hardened ACL (SYSTEM=full, Administrators=read and start, Authenticated Users=read-only)
 
 ---
 
@@ -465,7 +465,7 @@ The installer sets Chrome/Edge `ExtensionInstallForcelist` registry policy to au
 
 **Expected**:
 - Non-admin user gets Access Denied (service ACL hardening)
-- Admin can stop the service, but watchdog restarts it within seconds
+- Admin gets Access Denied too. If the agent process is killed, it is started again within seconds
 - Service is Running again after the check
 
 ---

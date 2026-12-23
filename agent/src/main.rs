@@ -14,25 +14,11 @@ use windows_service::service_dispatcher;
 use content_filter_agent::config::FilterConfig;
 use content_filter_agent::dns::BlockedDomainCache;
 use content_filter_agent::shared_config::SharedConfig;
-use content_filter_agent::{blockpage, dns, heartbeat, logging, pause, process, registry, sync, wfp};
+use content_filter_agent::{blockpage, dns, heartbeat, lockdown, logging, pause, process, registry, sync, wfp};
 
 const SERVICE_NAME: &str = "ContentFilterAgent";
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(20);
 const SERVICE_TYPE: ServiceType = ServiceType::OWN_PROCESS;
-
-fn harden_service_acl() {
-    // DACL: SYSTEM=full, Administrators=full, Authenticated Users=read+interrogate only
-    // This prevents non-admin users from stopping the service via sc stop / net stop
-    let sddl = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;AU)";
-    let output = std::process::Command::new("sc")
-        .args(["sdset", SERVICE_NAME, sddl])
-        .output();
-    match output {
-        Ok(o) if o.status.success() => info!("Service ACL hardened"),
-        Ok(o) => warn!("Failed to harden service ACL: {}", String::from_utf8_lossy(&o.stderr)),
-        Err(e) => warn!("Failed to run sc sdset: {e}"),
-    }
-}
 
 define_windows_service!(ffi_service_main, service_main);
 
@@ -40,6 +26,10 @@ fn main() -> windows_service::Result<()> {
     if std::env::args().any(|a| a == "--cleanup") {
         let ok = [dns::netcfg::cleanup(), wfp::manager::cleanup(), blockpage::tls::remove_ca_from_store()];
         std::process::exit(if ok.iter().all(|done| *done) { 0 } else { 1 });
+    }
+    // Run by the watchdog, which starts last: setup still needs access until then.
+    if std::env::args().any(|a| a == "--lock") {
+        std::process::exit(if lockdown::lock() { 0 } else { 1 });
     }
     service_dispatcher::start(SERVICE_NAME, ffi_service_main)?;
     Ok(())
@@ -95,8 +85,6 @@ fn run_service(_args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
         wait_hint: Duration::ZERO,
         process_id: None,
     })?;
-
-    harden_service_acl();
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

@@ -1,0 +1,183 @@
+//! Lets web traffic reach only addresses our DNS server handed out for allowed sites, so a program
+//! that already knows a blocked site's address cannot use it.
+//!
+//! shortcut: an allowed site on the same address as a blocked one opens that address, because telling
+//! them apart needs a signed kernel driver. Revisit once there is a driver signing certificate.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use tracing::{error, info, warn};
+use windows::core::Error;
+use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
+
+use super::engine::WfpEngine;
+
+const KEEP_UNUSED: Duration = Duration::from_secs(24 * 60 * 60);
+const PERMIT: u8 = 15;
+const BLOCK: u8 = 1;
+
+const LOCAL_V4: [(Ipv4Addr, u8); 7] = [
+    (Ipv4Addr::new(127, 0, 0, 0), 8),
+    (Ipv4Addr::new(10, 0, 0, 0), 8),
+    (Ipv4Addr::new(172, 16, 0, 0), 12),
+    (Ipv4Addr::new(192, 168, 0, 0), 16),
+    (Ipv4Addr::new(169, 254, 0, 0), 16),
+    (Ipv4Addr::new(100, 64, 0, 0), 10),
+    (Ipv4Addr::new(224, 0, 0, 0), 4),
+];
+const LOCAL_V6: [(Ipv6Addr, u8); 4] = [
+    (Ipv6Addr::LOCALHOST, 128),
+    (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),
+    (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),
+    (Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
+];
+
+struct Address {
+    domains: HashMap<String, Instant>,
+    filter: Option<u64>,
+}
+
+struct Gate {
+    /// The filters belong to this session, so Windows removes them if the agent dies.
+    engine: Option<WfpEngine>,
+    fixed_filters: usize,
+    addresses: Option<HashMap<IpAddr, Address>>,
+}
+
+static GATE: Mutex<Gate> = Mutex::new(Gate { engine: None, fixed_filters: 0, addresses: None });
+
+fn permit(engine: &WfpEngine, ip: IpAddr, prefix: u8) -> Result<u64, Error> {
+    let name = "Permit address from DNS";
+    match ip {
+        IpAddr::V4(ip) => {
+            engine.add_outbound_filter(name, FWP_ACTION_PERMIT, PERMIT, Some((ip, prefix)), None, None, None, false)
+        }
+        IpAddr::V6(ip) => {
+            engine.add_outbound_filter_v6(name, FWP_ACTION_PERMIT, PERMIT, Some((ip, prefix)), None, None, None, false)
+        }
+    }
+}
+
+fn install(engine: &WfpEngine, addresses: &mut HashMap<IpAddr, Address>) -> Result<usize, Error> {
+    engine.add_sublayer("ShalomKarr Filter addresses", 0x7000, false)?;
+    let mut fixed = 0;
+    for (ip, prefix) in LOCAL_V4 {
+        permit(engine, ip.into(), prefix)?;
+        fixed += 1;
+    }
+    for (ip, prefix) in LOCAL_V6 {
+        permit(engine, ip.into(), prefix)?;
+        fixed += 1;
+    }
+    for (ip, address) in addresses.iter_mut() {
+        address.filter = Some(permit(engine, *ip, max_prefix(*ip))?);
+    }
+    for (port, protocol) in [(80, 6), (443, 6), (443, 17)] {
+        let name = "Block address not from DNS";
+        engine.add_outbound_filter(name, FWP_ACTION_BLOCK, BLOCK, None, Some(port), Some(protocol), None, false)?;
+        engine.add_outbound_filter_v6(name, FWP_ACTION_BLOCK, BLOCK, None, Some(port), Some(protocol), None, false)?;
+        fixed += 2;
+    }
+    Ok(fixed)
+}
+
+fn max_prefix(ip: IpAddr) -> u8 {
+    if ip.is_ipv4() { 32 } else { 128 }
+}
+
+impl Gate {
+    fn is_intact(&self) -> bool {
+        let addresses = self.addresses.iter().flatten().filter(|(_, a)| a.filter.is_some()).count();
+        self.engine
+            .as_ref()
+            .and_then(|engine| engine.our_filters().ok())
+            .is_some_and(|found| found.len() == self.fixed_filters + addresses)
+    }
+
+    fn open(&mut self) -> Result<(), Error> {
+        self.engine = None;
+        let engine = WfpEngine::open_temporary()?;
+        engine.transaction_begin()?;
+        // Dropping the engine on an error also drops the unfinished transaction.
+        self.fixed_filters = install(&engine, self.addresses.get_or_insert_default())?;
+        engine.transaction_commit()?;
+        self.engine = Some(engine);
+        Ok(())
+    }
+
+    fn forget_unused(&mut self, keep: impl Fn(&str, Instant) -> bool) {
+        let engine = &self.engine;
+        self.addresses.get_or_insert_default().retain(|_, address| {
+            address.domains.retain(|domain, seen| keep(domain, *seen));
+            if !address.domains.is_empty() {
+                return true;
+            }
+            if let (Some(engine), Some(id)) = (engine, address.filter) {
+                if let Err(e) = engine.delete_filter(id) {
+                    warn!(%e, "Could not withdraw an address permit");
+                }
+            }
+            false
+        });
+    }
+}
+
+/// Installs the gate, or puts it back if its filters were changed. Called every few seconds.
+pub fn ensure() {
+    let mut gate = GATE.lock().unwrap();
+    gate.forget_unused(|_, seen| seen.elapsed() < KEEP_UNUSED);
+    if gate.is_intact() {
+        return;
+    }
+    match gate.open() {
+        Ok(()) => info!("Web traffic limited to addresses from DNS"),
+        Err(e) => error!(%e, "Address filter is not in place, will retry"),
+    }
+}
+
+/// Must finish before the DNS answer is sent, or the first connection would be refused.
+pub fn allow(domain: &str, ips: &[IpAddr]) {
+    let mut gate = GATE.lock().unwrap();
+    let Gate { engine, addresses, .. } = &mut *gate;
+    for &ip in ips {
+        let address = addresses
+            .get_or_insert_default()
+            .entry(ip)
+            .or_insert_with(|| Address { domains: HashMap::new(), filter: None });
+        address.domains.insert(domain.to_string(), Instant::now());
+        if address.filter.is_none() {
+            if let Some(engine) = engine {
+                match permit(engine, ip, max_prefix(ip)) {
+                    Ok(id) => address.filter = Some(id),
+                    Err(e) => warn!(%e, "Could not permit an address"),
+                }
+            }
+        }
+    }
+}
+
+/// Withdraws addresses that now belong only to blocked sites. Windows then ends open connections too.
+pub fn recheck(is_blocked: impl Fn(&str) -> bool) {
+    GATE.lock().unwrap().forget_unused(|domain, _| !is_blocked(domain));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn address_is_kept_while_any_allowed_site_uses_it() {
+        let shared: IpAddr = "203.0.113.1".parse().unwrap();
+        let alone: IpAddr = "2001:db8::1".parse().unwrap();
+        allow("good.example", &[shared]);
+        allow("bad.example", &[shared, alone]);
+        recheck(|domain| domain == "bad.example");
+        let gate = GATE.lock().unwrap();
+        let addresses = gate.addresses.as_ref().unwrap();
+        assert!(addresses.contains_key(&shared));
+        assert!(!addresses.contains_key(&alone));
+    }
+}

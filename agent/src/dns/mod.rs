@@ -14,6 +14,7 @@ use tracing::{error, info};
 use crate::config::FilterConfig;
 use crate::pause::PauseManager;
 use crate::shared_config::SharedConfig;
+use crate::wfp::gate;
 use blocklist::BlocklistManager;
 use server::DnsServer;
 
@@ -88,8 +89,8 @@ pub async fn run(
         _ = serve(server) => {}
         _ = serve(server_v6) => {}
         _ = keep_adapters_redirected() => {}
-        _ = flush_on_pause_change(&pause) => {}
-        _ = keep_policy_current(&shared, &blocklist) => {}
+        _ = follow_pause(&pause, &blocklist) => {}
+        _ = keep_policy_current(&shared, &blocklist, &pause) => {}
         _ = shutdown_rx.changed() => {}
     }
 
@@ -98,10 +99,18 @@ pub async fn run(
     info!("DNS filter stopped");
 }
 
-async fn flush_on_pause_change(pause: &PauseManager) {
+/// Drops what Windows and the firewall remember from before a policy or pause change.
+async fn forget_old_answers(pause: &PauseManager, blocklist: &BlocklistManager) {
+    if !pause.is_paused().await {
+        gate::recheck(|domain| blocklist.is_blocked(domain).is_some());
+    }
+    netcfg::flush_cache();
+}
+
+async fn follow_pause(pause: &PauseManager, blocklist: &BlocklistManager) {
     loop {
         pause.changed().await;
-        netcfg::flush_cache();
+        forget_old_answers(pause, blocklist).await;
     }
 }
 
@@ -122,18 +131,19 @@ async fn keep_adapters_redirected() {
     }
 }
 
-async fn keep_policy_current(shared: &SharedConfig, blocklist: &BlocklistManager) {
+async fn keep_policy_current(shared: &SharedConfig, blocklist: &BlocklistManager, pause: &PauseManager) {
     let mut config_rx = shared.subscribe();
     loop {
         let config = config_rx.borrow_and_update().clone();
         blocklist.replace_with(build_blocklist(&config));
-        netcfg::flush_cache();
+        forget_old_answers(pause, blocklist).await;
         shared.mark_applied(&config.revision);
 
         tokio::select! {
             changed = blocklist::download_public_blocklists(Path::new(LISTS_DIR), &config.categories) => {
                 if changed {
                     blocklist.replace_with(build_blocklist(&config));
+                    forget_old_answers(pause, blocklist).await;
                 }
             }
             _ = config_rx.changed() => continue,
