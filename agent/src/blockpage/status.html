@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ShalomKarr Filter</title>
+<style>
+  :root { --bg:#f8f9fa; --card:#fff; --text:#1a1a2e; --muted:#565e64; --accent:#1d4ed8; --on:#fff; --good:#166534; --good-bg:#f0fdf4; --warn:#92400e; --warn-bg:#fffbeb; --bad:#b91c1c; --border:#d1d5db; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f172a; --card:#1e293b; --text:#f1f5f9; --muted:#94a3b8; --accent:#93c5fd; --on:#0f172a; --good:#86efac; --good-bg:#14291f; --warn:#fcd34d; --warn-bg:#2b2413; --bad:#fca5a5; --border:#334155; }
+  }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { font-family:'Segoe UI', system-ui, sans-serif; background:var(--bg); color:var(--text); min-height:100vh; display:flex; align-items:center; justify-content:center; padding:16px; }
+  main { width:100%; max-width:480px; background:var(--card); border:1px solid var(--border); border-radius:16px; overflow:hidden; }
+  header { padding:24px; background:var(--good-bg); }
+  header.paused { background:var(--warn-bg); }
+  h1 { font-size:20px; color:var(--good); }
+  .paused h1 { color:var(--warn); }
+  header p, .hint { color:var(--muted); font-size:14px; margin-top:4px; }
+  section { padding:16px 24px 24px; }
+  dl { font-size:14px; }
+  dl div { display:flex; justify-content:space-between; gap:16px; padding:12px 0; border-bottom:1px solid var(--border); }
+  dt { color:var(--muted); }
+  dd { font-weight:600; text-align:right; overflow-wrap:anywhere; }
+  h2 { font-size:16px; margin:24px 0 12px; }
+  .fields { display:flex; gap:12px; }
+  label { flex:1; min-width:0; font-size:14px; }
+  input, select { display:block; width:100%; height:44px; margin-top:4px; padding:0 12px; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--border); border-radius:8px; }
+  button { width:100%; min-height:44px; margin-top:12px; font:inherit; font-weight:600; color:var(--on); background:var(--accent); border:0; border-radius:8px; cursor:pointer; }
+  button:disabled { opacity:.6; }
+  #message { min-height:20px; margin-top:8px; font-size:14px; color:var(--bad); }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header id="top"><h1 id="state">Checking the filter</h1><p id="detail"></p></header>
+  <section>
+    <dl>
+      <div><dt>Device ID</dt><dd id="device">-</dd></div>
+      <div><dt>Web page checking</dt><dd id="inspecting">-</dd></div>
+    </dl>
+    <p class="hint" id="inspect-note" hidden>Pages you open in your browser are checked for blocked pages and files. Banking, government and other private sites are not read. Page content is not saved.</p>
+    <form id="pause" hidden>
+      <h2>Pause the filter</h2>
+      <div class="fields">
+        <label>PIN<input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8" required></label>
+        <label>For<select id="minutes"></select></label>
+      </div>
+      <button>Pause filter</button>
+    </form>
+    <button id="resume" type="button" hidden>Turn filter back on</button>
+    <p class="hint" id="no-pause" hidden>To pause the filter on this PC, ask the person who manages it.</p>
+    <p id="message" role="alert"></p>
+  </section>
+</main>
+<script>
+(function() {
+  var get = function(id) { return document.getElementById(id); };
+  var show = function(id, on) { get(id).hidden = !on; };
+  var post = function(path, body) {
+    return fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  };
+  function render(s) {
+    get('top').className = s.paused ? 'paused' : '';
+    get('state').textContent = s.paused ? 'Filter is paused' : 'Filter is on';
+    get('detail').textContent = s.paused
+      ? 'It turns itself back on in ' + Math.max(1, Math.ceil(s.remaining_seconds / 60)) + ' min.' : 'This PC is protected.';
+    get('device').textContent = s.device_id || 'Not set';
+    get('inspecting').textContent = s.inspecting ? 'On' : 'Off';
+    show('inspect-note', s.inspecting);
+    var canPause = s.max_pause_minutes > 0;
+    show('pause', canPause && !s.paused);
+    show('no-pause', !canPause && !s.paused);
+    show('resume', s.paused);
+    if (get('minutes').dataset.max !== String(s.max_pause_minutes)) {
+      var choices = [5, 15, 30, 60, 120].filter(function(m) { return m < s.max_pause_minutes; }).concat(s.max_pause_minutes);
+      get('minutes').replaceChildren.apply(get('minutes'), choices.map(function(m) { return new Option(m + ' min', m); }));
+      get('minutes').dataset.max = s.max_pause_minutes;
+    }
+  }
+  function refresh() {
+    return fetch('/api/pause-status').then(function(r) { return r.json(); }).then(render).catch(function() {
+      get('top').className = 'paused';
+      get('state').textContent = 'The filter is not answering';
+      get('detail').textContent = 'It restarts by itself. If this stays, restart the PC.';
+    });
+  }
+  function act(button, path, body, failed) {
+    button.disabled = true;
+    get('message').textContent = '';
+    post(path, body).then(function(r) { if (!r.ok) throw new Error(); }).catch(function() {
+      get('message').textContent = failed;
+    }).then(refresh).then(function() { button.disabled = false; get('pin').value = ''; });
+  }
+  get('pause').onsubmit = function(event) {
+    event.preventDefault();
+    act(event.submitter || this.querySelector('button'), '/api/pause', { pin: get('pin').value, duration: Number(get('minutes').value) },
+      'That PIN did not work. After 5 wrong tries, PINs are refused for a while.');
+  };
+  get('resume').onclick = function() { act(this, '/api/resume', {}, 'Could not turn the filter back on. Try again.'); };
+  refresh();
+  setInterval(refresh, 5000);
+})();
+</script>
+</body>
+</html>

@@ -28,7 +28,8 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Blocked Apps** — Programs named in the dashboard are closed whenever they are opened, without a restart
 - **Config Sync + Log Upload** — Pulls latest config from backend every 2 minutes; uploads activity logs every 15 minutes
 - **Web Page Checking** — Optional and off by default. Opens HTTPS pages in managed browsers so single pages and file types (video, audio, pictures, programs) can be blocked. Banking, government and other private sites are not read, and page content is not saved
-- **System Tray App** — Shows the real filter status, whether web pages are checked, and a dashboard shortcut; starts at login
+- **Status Page on the PC** — `http://127.0.0.1/`, also in the Start Menu and tray: filter status, device ID, whether web pages are checked, and pausing with the PIN
+- **System Tray App** — Shows filter status and opens the status page, dashboard or uninstaller; starts at login
 - **Browser Extension** — MV3 extension force-installed via enterprise policy on Chrome, Edge, Brave, Vivaldi, Opera (CRX), Firefox, and Zen (XPI); shows per-tab filter status with one-click unblock requests
 - **Admin Dashboard** — Web UI at filter.shalomkarr.com/admin with device management, PIN config, activity logs, unblock request review
 - **Role-Based Access** — Super Admin + IT Partners (manually approved sub-admins who manage their own devices)

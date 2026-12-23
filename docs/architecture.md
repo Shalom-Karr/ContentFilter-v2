@@ -601,10 +601,10 @@ The admin sets a 4-6 digit PIN for each device via the dashboard. The PIN hash (
 
 ### Temporary pause
 
-1. User enters PIN on the device tray app or local web page
+1. User opens the status page (`http://127.0.0.1/`, Start Menu or tray) and enters the PIN. Five wrong tries refuse all PINs for 1 minute, doubling each time up to 64
 2. Selects pause duration (up to `max_pause_minutes` set by admin)
 3. Agent pauses DNS blocking for that duration (WFP rules stay active)
-4. Timer counts down; filtering resumes automatically
+4. Timer counts down; filtering resumes automatically, or at once with "Turn filter back on", which needs no PIN
 5. The pause is logged and uploaded to the backend
 
 ---
@@ -752,8 +752,8 @@ Every **15 minutes**, the agent compresses recent logs and uploads them to the b
 
 `ShalomKarrFilterTray.exe` is a lightweight Win32 app (no runtime) that sits in the system tray:
 
-- **Context menu:** status, a line when web pages are checked, Open Dashboard, Uninstall, Exit
-- **Status dialog:** Shows filter state (on/paused/not running, from the agent's local API), web page checking, agent service status, watchdog service status (checked via `sc query`)
+- **Context menu:** status, a line when web pages are checked, Status and pause, Open Dashboard, Uninstall, Exit
+- **Status and pause:** Opens `http://127.0.0.1/`. If the agent does not answer, shows whether the two services run
 - **Dashboard shortcut:** Opens `filter.shalomkarr.com/admin` in default browser
 - **Auto-start:** Registered in `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` by installer
 

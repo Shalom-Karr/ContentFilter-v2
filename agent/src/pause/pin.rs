@@ -11,14 +11,17 @@ use crate::config::FilterConfig;
 // PINs set before that change have no prefix and use SHA-256.
 const PIN_ROUNDS: u32 = 100_000;
 const MAX_FAILURES: u32 = 5;
+/// Doubles with every further lockout, or a script would find a 4-digit PIN within a day.
 const LOCKOUT: Duration = Duration::from_secs(60);
+const MAX_DOUBLINGS: u32 = 6;
 
 struct Attempts {
     failures: u32,
+    lockouts: u32,
     locked_until: Option<Instant>,
 }
 
-static ATTEMPTS: Mutex<Attempts> = Mutex::new(Attempts { failures: 0, locked_until: None });
+static ATTEMPTS: Mutex<Attempts> = Mutex::new(Attempts { failures: 0, lockouts: 0, locked_until: None });
 
 impl Attempts {
     fn is_locked(&self, now: Instant) -> bool {
@@ -28,13 +31,15 @@ impl Attempts {
     fn record(&mut self, ok: bool, now: Instant) {
         if ok {
             self.failures = 0;
+            self.lockouts = 0;
             self.locked_until = None;
             return;
         }
         self.failures += 1;
         if self.failures >= MAX_FAILURES {
             self.failures = 0;
-            self.locked_until = Some(now + LOCKOUT);
+            self.locked_until = Some(now + LOCKOUT * 2u32.pow(self.lockouts.min(MAX_DOUBLINGS)));
+            self.lockouts += 1;
         }
     }
 }
@@ -55,7 +60,7 @@ fn matches(input: &str, stored: &str) -> bool {
     hash == computed
 }
 
-/// Checks the PIN. After five wrong tries every PIN is refused for a minute.
+/// Checks the PIN. After five wrong tries every PIN is refused for a minute, then two, up to 64.
 pub fn verify_pin(input: &str, stored: &str) -> bool {
     let mut attempts = ATTEMPTS.lock().unwrap_or_else(|e| e.into_inner());
     if attempts.is_locked(Instant::now()) {
@@ -90,12 +95,18 @@ mod tests {
     #[test]
     fn locks_after_repeated_failures() {
         let now = Instant::now();
-        let mut a = Attempts { failures: 0, locked_until: None };
+        let mut a = Attempts { failures: 0, lockouts: 0, locked_until: None };
         for _ in 0..MAX_FAILURES {
             assert!(!a.is_locked(now));
             a.record(false, now);
         }
         assert!(a.is_locked(now));
         assert!(!a.is_locked(now + LOCKOUT));
+        for _ in 0..MAX_FAILURES {
+            a.record(false, now);
+        }
+        assert!(a.is_locked(now + LOCKOUT) && !a.is_locked(now + LOCKOUT * 2));
+        a.record(true, now);
+        assert_eq!(a.lockouts, 0);
     }
 }

@@ -58,7 +58,6 @@ Changes were sent through the API the dashboard uses, not by clicking. Not run: 
 - Not implemented.
 
 ### 6. Product
-- The PC has a PIN pause API but no screen that uses it. The tray Pause item was removed because it paused nothing.
 - Icon-only buttons in the dashboard (theme toggle, remove domain) render without a visible icon.
 - No feature has been proven on Windows 10.
 

@@ -108,16 +108,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let id = (wparam.0 & 0xFFFF) as u32;
             match id {
                 IDM_STATUS => {
-                    let status = get_status_text();
-                    let t = wide(&status);
-                    let c = wide("ShalomKarr Filter Status");
-                    MessageBoxW(hwnd, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONINFORMATION);
+                    if ask_filter().is_some() {
+                        open_page("http://127.0.0.1/");
+                    } else {
+                        let t = wide(&not_running_text());
+                        let c = wide("ShalomKarr Filter");
+                        MessageBoxW(hwnd, PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONWARNING);
+                    }
                 }
                 IDM_DASHBOARD => {
-                    let _ = std::process::Command::new("cmd")
-                        .args(["/C", "start", "https://filter.shalomkarr.com/admin/"])
-                        .creation_flags(0x08000000)
-                        .spawn();
+                    open_page("https://filter.shalomkarr.com/admin/");
                 }
                 IDM_UNINSTALL => {
                     // Asks for administrator rights and the dashboard code itself.
@@ -149,12 +149,13 @@ unsafe fn show_context_menu(hwnd: HWND) {
         Some(Status { paused: true, .. }) => "Filter is paused",
         Some(_) => "Filter is on",
     };
-    let _ = AppendMenuW(menu, MF_STRING, IDM_STATUS as usize, PCWSTR(wide(status_text).as_ptr()));
+    let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(wide(status_text).as_ptr()));
     if status.is_some_and(|s| s.inspecting) {
         let notice = wide("Web pages on this PC are checked");
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(notice.as_ptr()));
     }
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(menu, MF_STRING, IDM_STATUS as usize, PCWSTR(wide("Status and pause...").as_ptr()));
     let _ = AppendMenuW(menu, MF_STRING, IDM_DASHBOARD as usize, PCWSTR(wide("Open Dashboard").as_ptr()));
 
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -169,24 +170,15 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let _ = DestroyMenu(menu);
 }
 
-fn get_status_text() -> String {
-    let status = ask_filter();
-    let running = |name| if check_service(name) { "Running" } else { "Stopped" };
-    let inspecting = match &status {
-        Some(s) if s.inspecting => {
-            "On. Pages opened in managed browsers are checked for blocked pages and files. \
-             Banking, government and other private sites are not read. Page content is not saved."
-        }
-        _ => "Off",
-    };
+fn open_page(url: &str) {
+    let _ = std::process::Command::new("cmd").args(["/C", "start", url]).creation_flags(0x08000000).spawn();
+}
 
+fn not_running_text() -> String {
+    let running = |name| if check_service(name) { "Running" } else { "Stopped" };
     format!(
-        "Filter: {}\nFilter service: {}\nWatchdog service: {}\n\nWeb page checking: {inspecting}",
-        match &status {
-            None => "Not running",
-            Some(s) if s.paused => "Paused",
-            Some(_) => "On",
-        },
+        "The filter is not answering. It restarts by itself; if this stays, restart the PC.\n\n\
+         Filter service: {}\nWatchdog service: {}",
         running("ContentFilterAgent"),
         running("ContentFilterWatchdog"),
     )

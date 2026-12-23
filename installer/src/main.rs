@@ -1068,10 +1068,13 @@ fn create_start_menu_shortcut() -> Result<(), String> {
     std::fs::create_dir_all(start_dir)
         .map_err(|e| format!("Failed to create Start Menu dir: {e}"))?;
 
-    // Create a simple .url shortcut to the dashboard
-    let shortcut = format!("{start_dir}\\ShalomKarr Filter Dashboard.url");
-    std::fs::write(&shortcut, "[InternetShortcut]\nURL=https://filter.shalomkarr.com/admin/index.html\n")
-        .map_err(|e| format!("Failed to write shortcut: {e}"))?;
+    for (name, url) in [
+        ("ShalomKarr Filter", "http://127.0.0.1/"),
+        ("ShalomKarr Filter Dashboard", "https://filter.shalomkarr.com/admin/index.html"),
+    ] {
+        std::fs::write(format!("{start_dir}\\{name}.url"), format!("[InternetShortcut]\nURL={url}\n"))
+            .map_err(|e| format!("Failed to write shortcut: {e}"))?;
+    }
 
     let target = wide(&format!(r"{INSTALL_DIR}\ShalomKarrFilterSetup.exe"));
     let path = wide(&format!(r"{start_dir}\Uninstall ShalomKarr Filter.lnk"));

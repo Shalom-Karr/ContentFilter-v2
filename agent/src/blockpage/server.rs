@@ -15,6 +15,7 @@ use crate::shared_config::SharedConfig;
 use crate::sync::http_client;
 
 const BLOCK_PAGE_HTML: &str = include_str!("page.html");
+const STATUS_PAGE_HTML: &str = include_str!("status.html");
 
 const MAX_REQUEST: usize = 64 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
@@ -115,7 +116,13 @@ async fn respond(
     match (method, path) {
         ("POST", "/api/verify-pin") => handle_verify_pin(request, config),
         ("POST", "/api/pause") => handle_pause(request, config, pause).await,
-        ("GET", "/api/pause-status") => handle_pause_status(pause).await,
+        ("GET", "/api/pause-status") => handle_pause_status(config, pause).await,
+        // Turning the filter back on needs no PIN.
+        ("POST", "/api/resume") => {
+            pause.cancel_pause().await;
+            json_response(200, r#"{"paused":false}"#)
+        }
+        ("GET", "/") if is_this_pc(request) => html_response(STATUS_PAGE_HTML),
         ("POST", "/api/request-unblock") => handle_request_unblock(request, config).await,
         ("POST", "/api/uninstall") => handle_uninstall(request, config).await,
         _ => handle_block_page(request, blocked_cache),
@@ -141,6 +148,15 @@ fn handle_block_page(request: &str, blocked_cache: &BlockedDomainCache) -> Strin
             "var category = params.get('category') || 'Restricted';",
             &format!("var category = '{}';", escape_js(&category)),
         );
+    html_response(&page)
+}
+
+/// Opened by address, not because a blocked site was sent here.
+fn is_this_pc(request: &str) -> bool {
+    header(request, "host").is_some_and(|h| matches!(h, "127.0.0.1" | "localhost"))
+}
+
+fn html_response(page: &str) -> String {
     format!(
         "HTTP/1.1 200 OK\r\n\
          Content-Type: text/html; charset=utf-8\r\n\
@@ -234,13 +250,19 @@ async fn handle_pause(request: &str, config: &FilterConfig, pause: &PauseManager
     }
 }
 
-async fn handle_pause_status(pause: &PauseManager) -> String {
+async fn handle_pause_status(config: &FilterConfig, pause: &PauseManager) -> String {
     let active = pause.is_paused().await;
     let remaining = pause.remaining_seconds().await;
     let resp = serde_json::json!({
         "paused": active,
         "remaining_seconds": remaining,
         "inspecting": crate::inspect::is_active(),
+        "device_id": config.device_id,
+        "max_pause_minutes": if config.pin_hash.is_some() && pin::check_permission(config, "pause") {
+            config.max_pause_minutes
+        } else {
+            0
+        },
     });
     json_response(200, &resp.to_string())
 }
@@ -416,6 +438,19 @@ mod tests {
         assert!(!post(&format!("{json}Origin: null\r\n")));
         assert!(!post("Content-Type: text/plain\r\n"));
         assert!(!post(""));
+    }
+
+    #[tokio::test]
+    async fn the_status_page_is_only_for_this_pc_and_resuming_needs_no_pin() {
+        let (config, pause, cache) = (FilterConfig::safe_defaults(), PauseManager::new(), BlockedDomainCache::new());
+        let get = |host: &str| format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        assert!(respond(&get("127.0.0.1"), &config, &pause, &cache).await.contains("Pause the filter"));
+        assert!(respond(&get("bet.example"), &config, &pause, &cache).await.contains("Access Blocked"));
+
+        pause.activate_pause(5).await.unwrap();
+        let resume = "POST /api/resume HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n\r\n{}";
+        respond(resume, &config, &pause, &cache).await;
+        assert!(!pause.is_paused().await);
     }
 
     #[tokio::test]
