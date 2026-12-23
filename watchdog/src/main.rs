@@ -1,6 +1,6 @@
 mod file_integrity;
 mod heartbeat;
-mod registry_guard;
+mod hosts_guard;
 mod service_monitor;
 
 use std::sync::mpsc;
@@ -92,7 +92,7 @@ fn run_service() -> Result<(), Box<dyn std::error::Error>> {
 fn run_watchdog_loop(
     shutdown_rx: Option<&mpsc::Receiver<()>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let registry_state = registry_guard::RegistryBaseline::capture()?;
+    let hosts = hosts_guard::HostsBaseline::capture();
     let mut integrity_state = file_integrity::IntegrityBaseline::new(AGENT_EXE_PATH);
     let mut hb = heartbeat::HeartbeatState::init()?;
 
@@ -110,11 +110,7 @@ fn run_watchdog_loop(
             error!("Service monitor error: {e}");
         }
 
-        if let Err(e) = registry_state.enforce() {
-            error!("Registry guard error: {e}");
-        }
-
-        if let Err(e) = registry_state.enforce_hosts() {
+        if let Err(e) = hosts.enforce() {
             error!("Hosts file guard error: {e}");
         }
 

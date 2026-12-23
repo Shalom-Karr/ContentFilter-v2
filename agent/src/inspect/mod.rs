@@ -35,7 +35,7 @@ use crate::dns::{blocklist, matcher, normalize_domain};
 use crate::pause::PauseManager;
 use crate::shared_config::SharedConfig;
 
-pub use browsers::stop_proxy;
+pub use browsers::cleanup;
 
 pub const PROXY_ADDR: &str = "127.0.0.1:17443";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -215,9 +215,7 @@ async fn follow_settings(shared: &SharedConfig, pause: &PauseManager) {
                 if let Some(inspector) = &inspector {
                     inspector.pass_everything();
                 }
-                if !browsers::stop_proxy() {
-                    warn!("Could not remove the browser proxy setting");
-                }
+                browsers::lock_proxy();
                 if ACTIVE.swap(false, Ordering::Relaxed) {
                     info!("Web page inspection is off");
                 }

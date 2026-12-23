@@ -336,8 +336,8 @@ Prevents bypassing the filter by changing system network settings.
 
 | Setting | Registry Location | Attack it prevents |
 |---------|-------------------|--------------------|
-| Proxy enable | `HKU\<user-SID>\...\Internet Settings\ProxyEnable` | Enabling a web proxy to bypass DNS |
-| Proxy server | `HKU\<user-SID>\...\Internet Settings\ProxyServer` | Setting a proxy address |
+| Proxy per PC, not per user | `HKLM\SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings\ProxySettingsPerUser` = 0 | Turning on a web proxy or proxy script, which would look names up without the filter |
+| Browser proxy | `ProxyMode` (Chromium) and `Proxy\Mode` (Firefox, Zen) under `HKLM\SOFTWARE\Policies` | Giving a browser its own proxy in its settings, on its command line or with an extension |
 | Hosts file | `C:\Windows\System32\drivers\etc\hosts` | Mapping blocked domains to real IPs |
 
 ### How it works
@@ -346,7 +346,7 @@ Prevents bypassing the filter by changing system network settings.
 2. **Every 3 seconds**, poll and compare current values against baseline
 3. **If changed:** revert immediately by writing the known-good values back
 4. **Hosts file:** stored as a SHA-256 hash + content backup in memory; if the hash changes, the file is overwritten with the backup
-5. **Proxy guard** opens the logged-in user's HKCU via `HKEY_USERS\S-1-5-21-*` (not SYSTEM's HKCU, which is what `HKEY_CURRENT_USER` resolves to when running as a service)
+5. **Proxy settings** are policies written every 10 seconds, so there is nothing per user to watch. A PC that needs a proxy to reach the internet must have it set for the whole PC by an administrator. Uninstalling removes the policies
 
 Both the agent and watchdog run independent registry guards — even if one is killed, the other continues protecting.
 
@@ -450,7 +450,7 @@ WFP filter rules are created as persistent (not tied to the engine session). Dur
 
 ### Registry protection
 
-Both the agent and watchdog independently monitor and revert DNS, proxy, and hosts file changes. An attacker would need to kill both services simultaneously and modify the settings in the gap before either restarts.
+The agent and the watchdog each revert changes to the hosts file. DNS and proxy settings are kept by the agent alone, which the watchdog restarts if it stops.
 
 ### Service hardening
 

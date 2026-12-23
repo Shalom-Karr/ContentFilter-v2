@@ -24,7 +24,7 @@ define_windows_service!(ffi_service_main, service_main);
 
 fn main() -> windows_service::Result<()> {
     if std::env::args().any(|a| a == "--cleanup") {
-        let ok = [dns::netcfg::cleanup(), wfp::manager::cleanup(), blockpage::tls::remove_ca_from_store(), inspect::stop_proxy(), lockdown::leave_safe_mode()];
+        let ok = [dns::netcfg::cleanup(), wfp::manager::cleanup(), blockpage::tls::remove_ca_from_store(), inspect::cleanup(), lockdown::leave_safe_mode()];
         std::process::exit(if ok.iter().all(|done| *done) { 0 } else { 1 });
     }
     // Run by the watchdog, which starts last: setup still needs access until then.

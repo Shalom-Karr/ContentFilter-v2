@@ -15,18 +15,18 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **WFP Network Blocking** — IPv4 AND IPv6 filters blocking VPN, Tor, DoH (21 provider IPs), DoT, SSH tunnels, SOCKS, HTTP/Squid proxies, Cloudflare WARP
 - **Browser Policy Enforcement** — Registry policies disable built-in DoH in Chrome, Edge, Firefox, Brave, Vivaldi, Opera, and Zen; re-enforced every 3 seconds
 - **Process Monitoring** — Closes VPN, Tor and proxy programs, and the apps blocked in the dashboard, within seconds. Recognises them by file name, the original name inside the file, the company that signed them, or install folder, so renaming is not enough
-- **Registry & Hosts Guard** — Reverts unauthorized changes to proxy config, and the hosts file within seconds
+- **Proxy Lock & Hosts Guard** — Windows ignores each user's own proxy settings, managed browsers cannot be given another proxy, and changes to the hosts file are reverted within seconds
 - **Block Page + PIN API** — Branded block page at `filter.shalomkarr.com` with PIN verification, temporary pause, and unblock request endpoints on 127.0.0.1:80
 - **TLS Block Page** — Self-signed CA with per-domain certificate generation; HTTPS-only blocked sites show a block page on 127.0.0.1:443 instead of "connection refused"
 - **PIN System** — Admin-set device PIN for temporary pause (DNS only — WFP security rules stay active); configurable max duration and permissions
 - **Tamper-Resistant Watchdog** — Separate binary that monitors the agent; mutual heartbeat restarts either if killed
 - **Encrypted Config** — AES-256-GCM encryption with hardware-fingerprint-derived key (PBKDF2, 600K rounds)
-- **Config Hot-Reload** — Config changes from dashboard take effect within 2 minutes without service restart; watch-channel broadcasts to all subsystems
+- **Config Hot-Reload** — Config changes from dashboard usually take effect within 30 seconds without service restart; watch-channel broadcasts to all subsystems
 - **Allowed Sites Only** — Optional mode that blocks all sites except those on the whitelist
 - **Safe Search** — On by default for Google, Bing, DuckDuckGo and YouTube (moderate), enforced through DNS
 - **No-Internet Hours** — Days and times without internet; whitelisted sites still open. Uses the manager's time zone, not the PC's
 - **Blocked Apps** — Programs named in the dashboard are closed whenever they are opened, without a restart
-- **Config Sync + Log Upload** — Pulls latest config from backend every 2 minutes; uploads activity logs every 15 minutes
+- **Config Sync + Log Upload** — Pulls the latest settings every 30 seconds and uploads activity logs every minute; keeps logs until the internet is back
 - **Web Page Checking** — Optional and off by default. Opens HTTPS pages in managed browsers so single pages and file types (video, audio, pictures, programs) can be blocked. Banking, government and other private sites are not read, and page content is not saved
 - **Signed Updates** — Checks every 6 hours or from the dashboard; installs only releases signed with our key, and puts the old version back if the new one cannot filter or reach the internet
 - **Status Page on the PC** — `http://127.0.0.1/`, also in the Start Menu and tray: filter status, device ID, whether web pages are checked, and pausing with the PIN
@@ -48,7 +48,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
               +---------------+---------------+
               |                               |
         Upstream DNS                    Allowed Traffic
-       (1.1.1.3 / 1.0.0.3)                   |
+       (1.1.1.3, spares)                     |
               ^                               |
               |                               v
   +-----------+-----------+       +-----------+-----------+
@@ -137,7 +137,7 @@ ContentFilter-v2/
 │       │   └── hasher.rs               # SHA-256 file hashing with cache
 │       ├── registry/
 │       │   ├── mod.rs                  # Registry guard entry point
-│       │   └── guard.rs                # DNS/proxy/hosts file protection
+│       │   └── guard.rs                # Browser DNS policies, hosts file protection
 │       ├── blockpage/
 │       │   ├── mod.rs                  # Block page server entry point
 │       │   ├── server.rs               # HTTP server on 127.0.0.1:80
@@ -152,7 +152,7 @@ ContentFilter-v2/
 │   └── src/
 │       ├── main.rs                     # Windows service entry + main loop
 │       ├── service_monitor.rs          # SCM queries, agent restart
-│       ├── registry_guard.rs           # DNS/proxy/hosts file guard
+│       ├── hosts_guard.rs              # Hosts file guard
 │       ├── file_integrity.rs           # SHA-256 binary verification
 │       └── heartbeat.rs               # Named-event heartbeat with agent
 ├── release/                            # Release signature check, shared by agent and setup; signing tool
