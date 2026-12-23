@@ -1,6 +1,18 @@
+function getCookie(name) {
+  const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+  return m ? decodeURIComponent(m[1]) : null;
+}
+function setCookie(name, value, days) {
+  const d = new Date(); d.setTime(d.getTime() + days * 86400000);
+  document.cookie = name + '=' + encodeURIComponent(value) + ';expires=' + d.toUTCString() + ';path=/;SameSite=Strict;Secure';
+}
+function deleteCookie(name) {
+  document.cookie = name + '=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/;SameSite=Strict;Secure';
+}
+
 const API = {
   base: '/api',
-  token: localStorage.getItem('sk_token'),
+  token: localStorage.getItem('sk_token') || getCookie('sk_token'),
   user: null,
 
   headers() {
@@ -30,6 +42,7 @@ const API = {
   setToken(token) {
     this.token = token;
     localStorage.setItem('sk_token', token);
+    setCookie('sk_token', token, 7);
   },
 
   logout() {
@@ -37,6 +50,8 @@ const API = {
     this.user = null;
     localStorage.removeItem('sk_token');
     localStorage.removeItem('sk_user');
+    deleteCookie('sk_token');
+    deleteCookie('sk_user');
     window.location.href = '/admin/login.html';
   },
 
@@ -56,12 +71,13 @@ const API = {
 
 // Auth guard
 function requireAuth() {
+  if (!API.token) API.token = localStorage.getItem('sk_token') || getCookie('sk_token');
   if (!API.token || API.isExpired()) {
     API.logout();
     return false;
   }
   try {
-    API.user = JSON.parse(localStorage.getItem('sk_user'));
+    API.user = JSON.parse(localStorage.getItem('sk_user') || getCookie('sk_user'));
   } catch { /* ignore */ }
   return true;
 }

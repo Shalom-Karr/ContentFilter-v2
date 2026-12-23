@@ -103,7 +103,7 @@ impl FilterConfig {
         Self {
             device_id: String::new(),
             account_id: String::new(),
-            api_endpoint: "https://api.contentfilter.example.com".into(),
+            api_endpoint: "https://filter.shalomkarr.com".into(),
             dns_upstream: "1.1.1.3".into(),
             categories: vec![
                 FilterCategory::Adult,

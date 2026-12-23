@@ -54,6 +54,9 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
     if (!res.ok) throw new Error(data.error || 'Login failed');
     localStorage.setItem('sk_token', data.token);
     localStorage.setItem('sk_user', JSON.stringify(data.account));
+    var exp = new Date(); exp.setTime(exp.getTime() + 7*86400000);
+    document.cookie = 'sk_token=' + encodeURIComponent(data.token) + ';expires=' + exp.toUTCString() + ';path=/;SameSite=Strict;Secure';
+    document.cookie = 'sk_user=' + encodeURIComponent(JSON.stringify(data.account)) + ';expires=' + exp.toUTCString() + ';path=/;SameSite=Strict;Secure';
     if (data.account.status === 'pending') {
       window.location.href = 'awaiting.html';
     } else {
