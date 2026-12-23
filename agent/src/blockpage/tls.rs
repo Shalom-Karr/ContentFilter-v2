@@ -21,10 +21,41 @@ const CA_KEY_PATH: &str = r"C:\ProgramData\ContentFilter\ca.key";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const CA_CN: &str = "ShalomKarr Filter CA";
 
-struct CaAuthority {
+pub struct CaAuthority {
     cert: rcgen::Certificate,
     cert_der: Vec<u8>,
     key_pair: KeyPair,
+}
+
+fn ca_params() -> CertificateParams {
+    let mut params = CertificateParams::default();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, CA_CN);
+    dn.push(DnType::OrganizationName, "ShalomKarr Filter");
+    params.distinguished_name = dn;
+    params
+}
+
+impl CaAuthority {
+    fn from_key(key_pair: KeyPair) -> Result<Self, rcgen::Error> {
+        let cert = ca_params().self_signed(&key_pair)?;
+        Ok(Self { cert_der: cert.der().to_vec(), cert, key_pair })
+    }
+
+    pub fn generate() -> Result<Self, rcgen::Error> {
+        Self::from_key(KeyPair::generate()?)
+    }
+
+    pub fn cert_der(&self) -> &[u8] {
+        &self.cert_der
+    }
+
+    /// A TLS server identity for `host`, signed by this authority.
+    pub fn server_config(&self, host: &str) -> Result<Arc<ServerConfig>, Box<dyn std::error::Error + Send + Sync>> {
+        let (cert, key) = generate_domain_cert(self, host).map_err(|e| format!("cert gen failed: {e}"))?;
+        build_tls_config(cert, key, &self.cert_der).map_err(|e| format!("TLS config failed: {e}").into())
+    }
 }
 
 fn load_or_create_ca() -> Result<CaAuthority, Box<dyn std::error::Error>> {
@@ -37,41 +68,21 @@ fn load_or_create_ca() -> Result<CaAuthority, Box<dyn std::error::Error>> {
 
         let key_pair = KeyPair::from_pem(&key_pem)?;
 
-        let mut params = CertificateParams::default();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let mut dn = DistinguishedName::new();
-        dn.push(DnType::CommonName, CA_CN);
-        dn.push(DnType::OrganizationName, "ShalomKarr Filter");
-        params.distinguished_name = dn;
-
-        let cert = params.self_signed(&key_pair)?;
-        let cert_der = cert.der().to_vec();
-
         info!("Loaded existing CA certificate");
-        return Ok(CaAuthority { cert, cert_der, key_pair });
+        return Ok(CaAuthority::from_key(key_pair)?);
     }
 
     info!("Generating new CA certificate");
-    let key_pair = KeyPair::generate()?;
-
-    let mut params = CertificateParams::default();
-    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, CA_CN);
-    dn.push(DnType::OrganizationName, "ShalomKarr Filter");
-    params.distinguished_name = dn;
-
-    let cert = params.self_signed(&key_pair)?;
-    let cert_der = cert.der().to_vec();
+    let ca = CaAuthority::generate()?;
 
     // Save CA cert and key
-    std::fs::write(ca_cert_path, cert.pem())?;
-    std::fs::write(ca_key_path, key_pair.serialize_pem())?;
+    std::fs::write(ca_cert_path, ca.cert.pem())?;
+    std::fs::write(ca_key_path, ca.key_pair.serialize_pem())?;
 
     // Install CA cert in Windows trusted root store
     install_ca_to_store(ca_cert_path);
 
-    Ok(CaAuthority { cert, cert_der, key_pair })
+    Ok(ca)
 }
 
 fn install_ca_to_store(cert_path: &Path) {
@@ -112,7 +123,7 @@ fn generate_domain_cert(
 }
 
 // Two providers are compiled in (reqwest brings its own), so rustls panics unless one is named.
-fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+pub fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
@@ -200,10 +211,7 @@ async fn handle_tls_connection<S: AsyncRead + AsyncWrite + Unpin>(
     .await??;
     let domain = handshake.client_hello().server_name().unwrap_or("blocked.local").to_string();
 
-    let (cert_der, key_der) = generate_domain_cert(ca, &domain)
-        .map_err(|e| format!("cert gen failed: {e}"))?;
-    let tls_config = build_tls_config(cert_der, key_der, &ca.cert_der)
-        .map_err(|e| format!("TLS config failed: {e}"))?;
+    let tls_config = ca.server_config(&domain)?;
 
     let tls_stream = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake.into_stream(tls_config)).await??;
     super::server::serve(tls_stream, config, pause, blocked_cache).await;
@@ -218,11 +226,7 @@ mod tests {
 
     #[tokio::test]
     async fn trusted_client_gets_the_block_page_over_https() {
-        let key_pair = KeyPair::generate().unwrap();
-        let mut params = CertificateParams::default();
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        let cert = params.self_signed(&key_pair).unwrap();
-        let ca = CaAuthority { cert_der: cert.der().to_vec(), cert, key_pair };
+        let ca = CaAuthority::generate().unwrap();
 
         let mut roots = rustls::RootCertStore::empty();
         roots.add(CertificateDer::from(ca.cert_der.clone())).unwrap();

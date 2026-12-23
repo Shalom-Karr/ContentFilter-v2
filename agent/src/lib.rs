@@ -5,6 +5,7 @@ pub mod process;
 pub mod registry;
 pub mod logging;
 pub mod heartbeat;
+pub mod inspect;
 pub mod lockdown;
 pub mod blockpage;
 pub mod pause;

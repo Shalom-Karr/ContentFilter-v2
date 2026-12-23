@@ -1,0 +1,349 @@
+//! A proxy on this PC that managed browsers use, so single pages and file types can be blocked.
+//!
+//! Page content is never stored or logged. Exempt sites, and sites whose certificate does not check
+//! out, are passed through untouched: the browser must see the real certificate and decide itself.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Empty, Full};
+use hyper::body::{Bytes, Incoming};
+use hyper::client::conn::http1::SendRequest;
+use hyper::header::{CONTENT_TYPE, HOST};
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ServerConfig};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tracing::debug;
+
+use crate::blockpage::tls::CaAuthority;
+use crate::dns::{matcher, normalize_domain};
+
+pub const PROXY_ADDR: &str = "127.0.0.1:17443";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
+type Body = BoxBody<Bytes, hyper::Error>;
+
+#[derive(Default)]
+pub struct Rules {
+    /// Lowercase `host/path` starts, for example `news.example/games`.
+    pub blocked_pages: Vec<String>,
+    /// Starts of content types, for example `video/`.
+    pub blocked_types: Vec<String>,
+    /// Banking, medical and similar sites, passed through unread.
+    pub exempt: std::collections::HashSet<String>,
+}
+
+impl Rules {
+    fn is_exempt(&self, host: &str) -> bool {
+        matcher::matches_any(host, |d| self.exempt.contains(d))
+    }
+
+    fn blocks_page(&self, host: &str, path: &str) -> bool {
+        let page = format!("{}{}", host.strip_prefix("www.").unwrap_or(host), decode_path(path));
+        self.blocked_pages.iter().any(|rule| {
+            page.strip_prefix(rule.as_str())
+                .is_some_and(|rest| rest.is_empty() || rule.ends_with('/') || rest.starts_with(['/', '?']))
+        })
+    }
+
+    fn blocks_type(&self, content_type: &str) -> bool {
+        let content_type = content_type.trim().to_ascii_lowercase();
+        self.blocked_types.iter().any(|start| content_type.starts_with(start.as_str()))
+    }
+}
+
+/// One spelling per page, so `/G%61mes` and `//games` cannot slip past a rule for `/games`.
+fn decode_path(path: &str) -> String {
+    let (path, query) = path.split_once('?').map_or((path, None), |(p, q)| (p, Some(q)));
+    let mut bytes = Vec::with_capacity(path.len());
+    let raw = path.as_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        let hex = raw.get(i + 1..i + 3).filter(|_| raw[i] == b'%').and_then(|h| std::str::from_utf8(h).ok());
+        if let Some(byte) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            bytes.push(byte);
+            i += 3;
+        } else {
+            bytes.push(raw[i]);
+            i += 1;
+        }
+    }
+    let decoded = String::from_utf8_lossy(&bytes).to_lowercase();
+    let mut parts: Vec<&str> = Vec::new();
+    for part in decoded.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()),
+            _ => parts.push(part),
+        }
+    }
+    let mut out = format!("/{}", parts.join("/"));
+    if let Some(query) = query {
+        out.push('?');
+        out.push_str(&query.to_lowercase());
+    }
+    out
+}
+
+pub struct Inspector {
+    ca: Arc<CaAuthority>,
+    upstream_tls: Arc<ClientConfig>,
+    rules: Mutex<Arc<Rules>>,
+    site_certs: Mutex<HashMap<String, Arc<ServerConfig>>>,
+}
+
+#[derive(Clone)]
+struct Site {
+    host: String,
+    port: u16,
+    tls: bool,
+}
+
+impl Inspector {
+    pub fn new(ca: Arc<CaAuthority>, upstream_tls: Arc<ClientConfig>, rules: Rules) -> Self {
+        Self { ca, upstream_tls, rules: Mutex::new(Arc::new(rules)), site_certs: Mutex::default() }
+    }
+
+    pub fn set_rules(&self, rules: Rules) {
+        *self.rules.lock().unwrap() = Arc::new(rules);
+    }
+
+    fn rules(&self) -> Arc<Rules> {
+        self.rules.lock().unwrap().clone()
+    }
+
+    pub async fn serve(self: Arc<Self>, listener: TcpListener) {
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    let inspector = self.clone();
+                    tokio::spawn(async move {
+                        let service = service_fn(move |req| inspector.clone().proxy_request(req));
+                        let served = hyper::server::conn::http1::Builder::new()
+                            .serve_connection(TokioIo::new(stream), service)
+                            .with_upgrades()
+                            .await;
+                        if let Err(e) = served {
+                            debug!("Proxy connection ended: {e}");
+                        }
+                    });
+                }
+                Err(e) => {
+                    debug!("Proxy accept failed: {e}");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        }
+    }
+
+    async fn proxy_request(self: Arc<Self>, req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
+        let is_connect = req.method() == Method::CONNECT;
+        let Some(host) = req.uri().host().map(normalize_domain) else {
+            return Ok(message(StatusCode::BAD_REQUEST, "This address only works as a proxy."));
+        };
+        let port = req.uri().port_u16().unwrap_or(if is_connect { 443 } else { 80 });
+        // Our own process may use DNS ports, so passing them on would get around the DNS filter.
+        if matches!(port, 53 | 853) {
+            return Ok(message(StatusCode::FORBIDDEN, "This port is not allowed."));
+        }
+        let site = Site { host, port, tls: is_connect };
+        if !is_connect {
+            return Ok(self.relay(req, &site, &mut None).await);
+        }
+        tokio::spawn(async move {
+            match hyper::upgrade::on(req).await {
+                Ok(client) => {
+                    if let Err(e) = self.tunnel(TokioIo::new(client), site).await {
+                        debug!("Tunnel ended: {e}");
+                    }
+                }
+                Err(e) => debug!("CONNECT failed: {e}"),
+            }
+        });
+        Ok(Response::new(empty()))
+    }
+
+    async fn tunnel<S>(self: Arc<Self>, mut client: S, site: Site) -> Result<(), Error>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        // Checked before answering the browser, so a bad certificate is never replaced by a good one.
+        let upstream = if site.port == 443 || cfg!(test) {
+            if self.rules().is_exempt(&site.host) { None } else { self.connect(&site).await.ok() }
+        } else {
+            None
+        };
+        let Some(upstream) = upstream else {
+            let mut raw = connect_tcp(&site).await?;
+            tokio::io::copy_bidirectional(&mut client, &mut raw).await?;
+            return Ok(());
+        };
+
+        let config = self.site_cert(&site.host)?;
+        let tls = tokio::time::timeout(CONNECT_TIMEOUT, TlsAcceptor::from(config).accept(client)).await??;
+        // One browser connection carries one request at a time, so it can keep one upstream connection.
+        let sender = Arc::new(tokio::sync::Mutex::new(Some(upstream)));
+        let service = service_fn(move |req| {
+            let (inspector, site, sender) = (self.clone(), site.clone(), sender.clone());
+            async move { Ok::<_, Infallible>(inspector.relay(req, &site, &mut *sender.lock().await).await) }
+        });
+        hyper::server::conn::http1::Builder::new()
+            .serve_connection(TokioIo::new(tls), service)
+            .with_upgrades()
+            .await?;
+        Ok(())
+    }
+
+    fn site_cert(&self, host: &str) -> Result<Arc<ServerConfig>, Error> {
+        let mut certs = self.site_certs.lock().unwrap();
+        if let Some(config) = certs.get(host) {
+            return Ok(config.clone());
+        }
+        let config = self.ca.server_config(host)?;
+        if certs.len() >= 1000 {
+            certs.clear();
+        }
+        certs.insert(host.to_string(), config.clone());
+        Ok(config)
+    }
+
+    async fn connect(&self, site: &Site) -> Result<SendRequest<Incoming>, Error> {
+        let tcp = connect_tcp(site).await?;
+        if !site.tls {
+            return handshake(tcp).await;
+        }
+        let name = ServerName::try_from(site.host.clone())?;
+        let connector = TlsConnector::from(self.upstream_tls.clone());
+        handshake(tokio::time::timeout(CONNECT_TIMEOUT, connector.connect(name, tcp)).await??).await
+    }
+
+    async fn relay(
+        &self,
+        mut req: Request<Incoming>,
+        site: &Site,
+        kept: &mut Option<SendRequest<Incoming>>,
+    ) -> Response<Body> {
+        // Otherwise a request for a blocked site could travel inside a connection to an allowed one.
+        let named = req.headers().get(HOST).and_then(|h| h.to_str().ok());
+        let named = named.map(|h| normalize_domain(h.rsplit_once(':').map_or(h, |(name, _)| name)));
+        if named.as_deref() != Some(site.host.as_str()) {
+            return message(StatusCode::MISDIRECTED_REQUEST, "The site name does not match this connection.");
+        }
+        let path = req.uri().path_and_query().map_or("/", |p| p.as_str()).to_string();
+        let rules = self.rules();
+        if rules.blocks_page(&site.host, &path) {
+            return message(StatusCode::FORBIDDEN, "This page is blocked by ShalomKarr Filter.");
+        }
+        let Ok(uri) = path.parse() else { return message(StatusCode::BAD_REQUEST, "Bad address.") };
+        *req.uri_mut() = uri;
+        req.headers_mut().remove("proxy-connection");
+        req.headers_mut().remove("proxy-authorization");
+
+        let browser_upgrade = req.headers().contains_key("upgrade").then(|| hyper::upgrade::on(&mut req));
+        let mut response = match self.send(req, site, kept).await {
+            Ok(response) => response,
+            Err(e) => {
+                debug!("Upstream request failed: {e}");
+                return message(StatusCode::BAD_GATEWAY, "The site could not be reached.");
+            }
+        };
+
+        if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+            let site_upgrade = hyper::upgrade::on(&mut response);
+            if let Some(browser_upgrade) = browser_upgrade {
+                tokio::spawn(async move {
+                    if let (Ok(browser), Ok(site)) = tokio::join!(browser_upgrade, site_upgrade) {
+                        let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(browser), &mut TokioIo::new(site)).await;
+                    }
+                });
+            }
+        } else if response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|t| t.to_str().ok())
+            .is_some_and(|t| rules.blocks_type(t))
+        {
+            return message(StatusCode::FORBIDDEN, "This type of file is blocked by ShalomKarr Filter.");
+        }
+        response.map(|body| body.boxed())
+    }
+
+    async fn send(
+        &self,
+        req: Request<Incoming>,
+        site: &Site,
+        kept: &mut Option<SendRequest<Incoming>>,
+    ) -> Result<Response<Incoming>, Error> {
+        let mut req = req;
+        if let Some(mut sender) = kept.take() {
+            if sender.ready().await.is_ok() {
+                match sender.try_send_request(req).await {
+                    Ok(response) => {
+                        *kept = Some(sender);
+                        return Ok(response);
+                    }
+                    // The site closed the idle connection before reading anything, so it is safe to resend.
+                    Err(mut e) => match e.take_message() {
+                        Some(unsent) => req = unsent,
+                        None => return Err(e.into_error().into()),
+                    },
+                }
+            }
+        }
+        let mut sender = self.connect(site).await?;
+        let response = sender.send_request(req).await?;
+        *kept = Some(sender);
+        Ok(response)
+    }
+}
+
+async fn handshake<S>(stream: S) -> Result<SendRequest<Incoming>, Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
+    tokio::spawn(async move {
+        let _ = connection.with_upgrades().await;
+    });
+    Ok(sender)
+}
+
+/// Looks the name up through the DNS filter, which answers with this PC's own address for blocked sites.
+async fn connect_tcp(site: &Site) -> Result<TcpStream, Error> {
+    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((site.host.as_str(), site.port)).await?.collect();
+    Ok(tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addresses.as_slice())).await??)
+}
+
+/// Checks certificates against the public roots only; anything else is passed through unread.
+pub fn upstream_tls(roots: rustls::RootCertStore) -> Result<Arc<ClientConfig>, rustls::Error> {
+    let mut config = ClientConfig::builder_with_provider(crate::blockpage::tls::crypto_provider())
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(config))
+}
+
+fn empty() -> Body {
+    Empty::new().map_err(|never| match never {}).boxed()
+}
+
+fn message(status: StatusCode, text: &'static str) -> Response<Body> {
+    let mut response = Response::new(Full::new(Bytes::from_static(text.as_bytes())).map_err(|never| match never {}).boxed());
+    *response.status_mut() = status;
+    response.headers_mut().insert(CONTENT_TYPE, "text/plain; charset=utf-8".parse().unwrap());
+    response
+}
+
+#[cfg(test)]
+mod tests;
