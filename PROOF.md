@@ -56,6 +56,7 @@ Points are taken from the phase headings of the build plan.
 - 2026-12-23: on a fresh Windows 11 VM the installer reported success but nothing was blocked. The watchdog and the registry guard recorded the PC's original DNS and restored it as soon as the filter changed it. One component now owns DNS. IPv6 DNS was never redirected either.
 - 2026-12-23: the firewall layer never started, because it was opened with an authentication mode Windows refuses. After the fix, 65 rules were present in the VM, and DNS lookups sent straight to outside servers failed.
 - 2026-12-23: blocked sites failed with "could not be resolved" instead of showing the block page, because IPv6 lookups were answered with an IPv4 record.
+- 2026-12-23: dashboard changes took up to 3 minutes to show, and some never did in that time, because Windows kept old DNS answers. Its cache is now cleared before the PC confirms a change. In the Windows 11 VM, block, allow, category, pause and resume changes took 22 to 33 seconds as seen by a non-admin user, against a local test server.
 - 2026-12-23: uninstall turned on WSL, Hyper-V and Windows Sandbox even on PCs that never had them.
 
 ## Corrections to the v0.3.0 test report (`screenshots/README.md`)

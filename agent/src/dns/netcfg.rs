@@ -81,6 +81,11 @@ pub fn restore_all_adapters() {
         }
     }
     let _ = std::fs::remove_file(BACKUP_PATH);
+    flush_cache();
+}
+
+/// Windows remembers answers for minutes, so it must forget them when the rules change.
+pub fn flush_cache() {
     let _ = Command::new("ipconfig").arg("/flushdns").output();
 }
 

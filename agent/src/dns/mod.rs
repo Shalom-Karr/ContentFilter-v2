@@ -88,12 +88,20 @@ pub async fn run(
         }
         _ = serve_v6 => {}
         _ = keep_adapters_redirected() => {}
+        _ = flush_on_pause_change(&pause) => {}
         _ = keep_policy_current(&shared, &blocklist) => {}
         _ = shutdown_rx.changed() => {}
     }
 
     info!("DNS filter stopping, restoring network DNS");
     netcfg::restore_all_adapters();
+}
+
+async fn flush_on_pause_change(pause: &PauseManager) {
+    loop {
+        pause.changed().await;
+        netcfg::flush_cache();
+    }
 }
 
 /// The only code that sets DNS. Also covers networks joined later and settings changed by hand.
@@ -118,6 +126,7 @@ async fn keep_policy_current(shared: &SharedConfig, blocklist: &BlocklistManager
     loop {
         let config = config_rx.borrow_and_update().clone();
         blocklist.replace_with(build_blocklist(&config));
+        netcfg::flush_cache();
         shared.mark_applied(&config.revision);
 
         tokio::select! {
