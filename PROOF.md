@@ -56,6 +56,16 @@ Pages were opened in the installed Edge by a standard user (`tests/vm/edge.ps1`)
 - Turning page checking off removed the browser settings. Uninstalling while it was on also removed them, and Edge opened sites normally afterwards. No firewall filter or other entry of ours was left.
 - Not run: Firefox, Chrome and the other browsers, and clicking through the tray menu.
 
+### Run E: updates (Windows 11, commit ca5509a, releases signed with a test key)
+A standard user opened a site about every second during both updates (`tests/vm/watch.ps1`).
+- **Good release 0.5.1:** installed by itself. The site opened 202 times and failed once. Settings, blocking and the PIN were kept.
+- **Broken release 0.5.2** (signed, but its agent does not filter): version 0.5.1 came back by itself and the dashboard showed why. The site opened 284 times and failed twice.
+- The blocked site never opened during either update.
+- **Wrong key:** refused, and shown on the dashboard. **Older release:** ignored.
+- **Not tested:** a release with a changed file. The script asked for it too early and the PC never looked at it.
+- **Found:** a second request during an update tried to delete the files being installed. Changed in 8552b7c, not yet re-run.
+- Uninstall afterwards removed everything.
+
 ## Gap list (code audit, 2026-12-23, commit 25ef245)
 
 ### 1. Install
@@ -76,7 +86,7 @@ Pages were opened in the installed Edge by a standard user (`tests/vm/edge.ps1`)
 - Uninstall needs the server. A PC whose device was deleted from the dashboard cannot be uninstalled with a code.
 
 ### 5. Self-update
-- Implemented and unit tested, not yet run in a VM. Category lists still come straight from their public sources, not through the signed channel.
+- Works on Windows 11 (run E). Category lists still come straight from their public sources, not through the signed channel.
 
 ### 6. Product
 - Icon-only buttons in the dashboard (theme toggle, remove domain) render without a visible icon.
