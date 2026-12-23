@@ -8,15 +8,26 @@ A complete technical reference for every component, protocol, and security layer
 
 ShalomKarr Filter is a multi-layer Windows content filter that blocks unwanted internet access at every level of the network stack, resists tampering, and is managed remotely via a web dashboard.
 
-It was built from scratch in Rust and Go, designed to avoid the weaknesses common in .NET-based content filters (trivially decompilable, LSP-dependent, heavy runtime).
+It was built from scratch in Rust and TypeScript, designed to avoid the weaknesses common in .NET-based content filters (trivially decompilable, LSP-dependent, heavy runtime).
 
-**Three binaries:**
+**Components:**
 
-| Binary | Language | Role |
-|--------|----------|------|
+| Component | Language | Role |
+|-----------|----------|------|
 | `content-filter-agent.exe` | Rust (async, tokio) | Main filtering engine — DNS, WFP, process monitor, block page, logging |
 | `content-filter-watchdog.exe` | Rust (std threads) | Guardian — monitors agent, protects registry, verifies binary integrity |
-| `server` (backend) | Go | Remote API — device management, config sync, blocklists, admin dashboard |
+| Cloudflare Worker | TypeScript | Remote API + dashboard at `filter.shalomkarr.com` — device management, config sync, blocklists, admin/account pages |
+| D1 Database | SQLite (Cloudflare) | Persistent storage for accounts, devices, blocklists, activity logs, OTPs, rate limits |
+
+**Security layers:**
+
+- **Email OTP 2FA** — login requires password + 6-digit email verification code
+- **Email verification** — new accounts must verify email before access
+- **Rate limiting** — 5 attempts per 15-min window, 30-min lockout (per IP+email)
+- **Row-level security** — users see only their own devices/logs; admins see all
+- **PBKDF2-SHA256** — 100K iterations for password hashing
+- **Encrypted config** — AES-256-GCM with hardware-fingerprint-derived key on device
+- **Email notifications** — account approval/denial, device enrollment, password reset via Resend
 
 ---
 

@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>My Account - ShalomKarr Filter</title>
+<link rel="stylesheet" href="style.css">
+<style>
+.acct-layout { display:flex; min-height:100vh; }
+.acct-sidebar { width:220px; background:var(--card); border-right:1px solid var(--border); padding:1rem 0; display:flex; flex-direction:column; position:fixed; top:0; left:0; bottom:0; z-index:40; }
+.acct-sidebar .brand { padding:1rem 1.25rem 1.5rem; border-bottom:1px solid var(--border); margin-bottom:.5rem; }
+.acct-sidebar nav { flex:1; padding:0 .5rem; }
+.acct-sidebar nav a { display:flex; align-items:center; gap:.625rem; padding:.625rem .75rem; border-radius:var(--radius); color:var(--text-muted); font-size:.875rem; transition:background .15s, color .15s; cursor:pointer; text-decoration:none; }
+.acct-sidebar nav a:hover { background:var(--accent-light); color:var(--text); }
+.acct-sidebar nav a.active { background:var(--accent-light); color:var(--accent); font-weight:600; }
+.acct-sidebar nav a svg { width:18px; height:18px; flex-shrink:0; }
+.acct-sidebar .sidebar-bottom { padding:1rem 1.25rem; border-top:1px solid var(--border); }
+.acct-main { margin-left:220px; flex:1; padding:2rem; max-width:860px; }
+.acct-section { display:none; }
+.acct-section.active { display:block; }
+.section-title { font-size:1.25rem; font-weight:700; margin-bottom:1.25rem; }
+.settings-card { background:var(--card); border:1px solid var(--border); border-radius:var(--radius-lg); padding:1.5rem; margin-bottom:1.25rem; }
+.settings-card h3 { font-size:.9375rem; font-weight:600; margin-bottom:1rem; padding-bottom:.75rem; border-bottom:1px solid var(--border); }
+.field-row { display:flex; align-items:flex-start; gap:1rem; margin-bottom:.75rem; }
+.field-label { width:120px; flex-shrink:0; font-size:.8125rem; color:var(--text-muted); padding-top:.5rem; }
+.field-value { flex:1; }
+.device-card { background:var(--card); border:1px solid var(--border); border-radius:var(--radius-lg); padding:1.25rem; margin-bottom:1rem; }
+.device-card h3 { margin-bottom:.5rem; display:flex; align-items:center; gap:.5rem; }
+.device-meta { font-size:.8rem; color:var(--text-muted); margin-bottom:.75rem; }
+.status-dot { display:inline-block; width:8px; height:8px; border-radius:50%; }
+.status-online { background:#22c55e; }
+.status-offline { background:#ef4444; }
+.log-filters { display:flex; gap:.75rem; margin-bottom:1rem; flex-wrap:wrap; align-items:flex-end; }
+.log-filters select, .log-filters input { background:var(--bg); border:1px solid var(--border); border-radius:var(--radius); color:var(--text); padding:.375rem .625rem; font-size:.8125rem; font-family:var(--font); }
+.mobile-menu { display:none; position:fixed; top:0; left:0; right:0; background:var(--card); border-bottom:1px solid var(--border); padding:.75rem 1rem; z-index:50; }
+.mobile-menu button { background:none; border:none; color:var(--text); cursor:pointer; padding:.25rem; }
+@media(max-width:768px) {
+  .acct-sidebar { transform:translateX(-100%); transition:transform .2s; }
+  .acct-sidebar.open { transform:translateX(0); }
+  .acct-main { margin-left:0; padding:1rem; padding-top:3.5rem; }
+  .mobile-menu { display:flex; align-items:center; justify-content:space-between; }
+  .field-row { flex-direction:column; gap:.25rem; }
+  .field-label { width:auto; padding-top:0; }
+}
+</style>
+</head>
+<body>
+
+<div class="mobile-menu" id="mobile-menu">
+  <button onclick="toggleSidebar()"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h18M3 6h18M3 18h18"/></svg></button>
+  <span class="brand" style="font-size:.875rem">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:20px;height:20px"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+    My Account
+  </span>
+  <button onclick="logout()" style="font-size:.75rem;color:var(--text-muted)">Sign out</button>
+</div>
+
+<div class="acct-layout">
+  <aside class="acct-sidebar" id="sidebar">
+    <div class="brand" style="padding:1rem 1.25rem 1.5rem;border-bottom:1px solid var(--border);margin-bottom:.5rem">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      ShalomKarr Filter
+    </div>
+    <nav>
+      <a data-section="settings" class="active" onclick="showSection('settings')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        Account Settings
+      </a>
+      <a data-section="devices" onclick="showSection('devices')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+        My Devices
+      </a>
+      <a data-section="activity" onclick="showSection('activity')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        Activity
+      </a>
+    </nav>
+    <div class="sidebar-bottom">
+      <a href="/admin/" style="font-size:.8125rem;color:var(--text-muted);display:block;margin-bottom:.75rem">Admin Dashboard</a>
+      <button class="btn btn-ghost btn-sm" onclick="logout()" style="width:100%;justify-content:flex-start;color:var(--text-muted)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+        Sign out
+      </button>
+    </div>
+  </aside>
+
+  <!-- Login -->
+  <div id="acct-login" style="display:none;width:100%">
+    <div class="auth-wrapper">
+      <div class="auth-card">
+        <div class="brand brand-lg" style="justify-content:center">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          ShalomKarr Filter
+        </div>
+        <h1 style="text-align:center">Sign in to your account</h1>
+        <p class="subtitle" style="text-align:center">Manage your settings and devices</p>
+        <form id="login-form">
+          <div class="form-group">
+            <label for="login-email">Email</label>
+            <input type="email" id="login-email" class="form-input" required placeholder="you@example.com">
+          </div>
+          <div class="form-group">
+            <label for="login-password">Password</label>
+            <input type="password" id="login-password" class="form-input" required placeholder="Enter password">
+          </div>
+          <div id="login-error" class="form-error" style="margin-bottom:.75rem;display:none"></div>
+          <button type="submit" class="btn btn-primary" style="width:100%" id="login-btn">Sign in</button>
+        </form>
+        <div style="text-align:center;margin-top:1rem;display:flex;justify-content:space-between">
+          <a href="#" onclick="showForgotPassword();return false" style="font-size:.8125rem">Forgot password?</a>
+          <a href="#" onclick="showRegister();return false" style="font-size:.8125rem">Create an account</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Register -->
+  <div id="acct-register" style="display:none;width:100%">
+    <div class="auth-wrapper">
+      <div class="auth-card">
+        <div class="brand brand-lg" style="justify-content:center">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          ShalomKarr Filter
+        </div>
+        <h1 style="text-align:center">Create your account</h1>
+        <p class="subtitle" style="text-align:center">Free content filtering for your devices</p>
+        <form id="register-form">
+          <div class="form-group">
+            <label for="reg-name">Full Name</label>
+            <input type="text" id="reg-name" class="form-input" required placeholder="Your name">
+          </div>
+          <div class="form-group">
+            <label for="reg-email">Email</label>
+            <input type="email" id="reg-email" class="form-input" required placeholder="you@example.com">
+          </div>
+          <div class="form-group">
+            <label for="reg-password">Password</label>
+            <input type="password" id="reg-password" class="form-input" required placeholder="Min 8 characters" minlength="8">
+          </div>
+          <div class="form-group">
+            <label for="reg-confirm">Confirm Password</label>
+            <input type="password" id="reg-confirm" class="form-input" required placeholder="Confirm password">
+          </div>
+          <div class="form-group">
+            <label for="reg-org">Organization <span style="color:var(--text-muted)">(optional)</span></label>
+            <input type="text" id="reg-org" class="form-input" placeholder="Company or org name">
+          </div>
+          <div id="register-error" class="form-error" style="margin-bottom:.75rem;display:none"></div>
+          <button type="submit" class="btn btn-primary" style="width:100%" id="register-btn">Create Account</button>
+        </form>
+        <div style="text-align:center;margin-top:1rem">
+          <a href="#" onclick="showLogin();return false" style="font-size:.8125rem">Already have an account? Sign in</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- OTP Verification (login 2FA or email verify) -->
+  <div id="acct-otp" style="display:none;width:100%">
+    <div class="auth-wrapper">
+      <div class="auth-card">
+        <h1 id="otp-title" style="text-align:center">Enter verification code</h1>
+        <p class="subtitle" style="text-align:center" id="otp-subtitle">We sent a 6-digit code to your email</p>
+        <form id="otp-form">
+          <div class="form-group">
+            <label for="otp-code">Verification Code</label>
+            <input type="text" id="otp-code" class="form-input" required placeholder="000000" maxlength="6" pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code" style="font-size:1.5rem;text-align:center;letter-spacing:8px">
+          </div>
+          <div id="otp-error" class="form-error" style="margin-bottom:.75rem;display:none"></div>
+          <button type="submit" class="btn btn-primary" style="width:100%" id="otp-btn">Verify</button>
+        </form>
+        <div style="text-align:center;margin-top:1rem;display:flex;justify-content:space-between">
+          <a href="#" onclick="showLogin();return false" style="font-size:.8125rem">Back to sign in</a>
+          <a href="#" onclick="handleResendOtp();return false" style="font-size:.8125rem" id="resend-link">Resend code</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Forgot Password -->
+  <div id="acct-forgot" style="display:none;width:100%">
+    <div class="auth-wrapper">
+      <div class="auth-card">
+        <h1>Reset Password</h1>
+        <p class="subtitle">We'll send a code to your email</p>
+        <form id="forgot-form">
+          <div class="form-group">
+            <label for="forgot-email">Email</label>
+            <input type="email" id="forgot-email" class="form-input" required placeholder="you@example.com">
+          </div>
+          <div id="forgot-msg" style="margin-bottom:.75rem;display:none;font-size:.8125rem"></div>
+          <button type="submit" class="btn btn-primary" style="width:100%">Send Reset Code</button>
+        </form>
+        <div style="text-align:center;margin-top:1rem">
+          <a href="#" onclick="showLogin();return false" style="font-size:.8125rem">Back to sign in</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main content -->
+  <main class="acct-main" id="acct-main" style="display:none">
+
+    <!-- Account Settings -->
+    <div class="acct-section active" id="section-settings">
+      <h1 class="section-title">Account Settings</h1>
+
+      <div class="settings-card">
+        <h3>Profile</h3>
+        <form id="profile-form">
+          <div class="field-row">
+            <span class="field-label">Email</span>
+            <div class="field-value">
+              <input type="email" id="prof-email" class="form-input" disabled style="opacity:.6">
+            </div>
+          </div>
+          <div class="field-row">
+            <span class="field-label">Name</span>
+            <div class="field-value">
+              <input type="text" id="prof-name" class="form-input" required>
+            </div>
+          </div>
+          <div class="field-row">
+            <span class="field-label">Organization</span>
+            <div class="field-value">
+              <input type="text" id="prof-org" class="form-input" placeholder="Optional">
+            </div>
+          </div>
+          <div class="field-row">
+            <span class="field-label">Role</span>
+            <div class="field-value">
+              <span id="prof-role" class="badge badge-blue"></span>
+            </div>
+          </div>
+          <div class="field-row">
+            <span class="field-label">Member since</span>
+            <div class="field-value">
+              <span id="prof-created" style="font-size:.875rem;color:var(--text-muted)"></span>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:.75rem">
+            <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
+          </div>
+          <div id="profile-msg" style="display:none;margin-top:.5rem;font-size:.8125rem"></div>
+        </form>
+      </div>
+
+      <div class="settings-card">
+        <h3>Change Password</h3>
+        <form id="password-form">
+          <div class="field-row">
+            <span class="field-label">Current</span>
+            <div class="field-value">
+              <input type="password" id="pw-current" class="form-input" required placeholder="Current password">
+            </div>
+          </div>
+          <div class="field-row">
+            <span class="field-label">New</span>
+            <div class="field-value">
+              <input type="password" id="pw-new" class="form-input" required placeholder="New password (min 8 chars)" minlength="8">
+            </div>
+          </div>
+          <div class="field-row">
+            <span class="field-label">Confirm</span>
+            <div class="field-value">
+              <input type="password" id="pw-confirm" class="form-input" required placeholder="Confirm new password">
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:.75rem">
+            <button type="submit" class="btn btn-primary btn-sm">Update Password</button>
+          </div>
+          <div id="password-msg" style="display:none;margin-top:.5rem;font-size:.8125rem"></div>
+        </form>
+      </div>
+    </div>
+
+    <!-- My Devices -->
+    <div class="acct-section" id="section-devices">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1.25rem">
+        <h1 class="section-title" style="margin-bottom:0">My Devices</h1>
+        <div style="display:flex;gap:.5rem;align-items:center">
+          <span id="device-count" class="badge badge-muted"></span>
+          <button class="btn btn-primary btn-sm" onclick="showAddDevice()">+ Add Device</button>
+        </div>
+      </div>
+
+      <div id="add-device-panel" class="settings-card" style="display:none">
+        <h3>Add a New Device</h3>
+        <form id="add-device-form">
+          <div class="field-row">
+            <span class="field-label">Device Name</span>
+            <div class="field-value">
+              <input type="text" id="new-device-name" class="form-input" required placeholder="e.g. Living Room PC">
+            </div>
+          </div>
+          <div id="add-device-msg" style="display:none;margin-bottom:.75rem;font-size:.8125rem"></div>
+          <div style="display:flex;gap:.5rem;justify-content:flex-end;margin-top:.75rem">
+            <button type="button" class="btn btn-ghost btn-sm" onclick="hideAddDevice()">Cancel</button>
+            <button type="submit" class="btn btn-primary btn-sm" id="add-device-btn">Register Device</button>
+          </div>
+        </form>
+        <div id="device-setup-result" style="display:none;margin-top:1rem">
+          <h3 style="border:0;padding:0;margin-bottom:.75rem">Setup Instructions</h3>
+          <p style="font-size:.8125rem;color:var(--text-muted);margin-bottom:.75rem">Run this command in PowerShell as Administrator on the target device:</p>
+          <div style="background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);padding:.75rem;position:relative">
+            <code id="install-cmd" style="font-size:.75rem;word-break:break-all;display:block;white-space:pre-wrap"></code>
+            <button onclick="copyInstallCmd()" class="btn btn-ghost btn-sm" style="position:absolute;top:.375rem;right:.375rem;font-size:.6875rem">Copy</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="devices-list">
+        <div style="text-align:center;padding:2rem"><span class="spinner"></span></div>
+      </div>
+    </div>
+
+    <!-- Activity -->
+    <div class="acct-section" id="section-activity">
+      <h1 class="section-title">Activity Log</h1>
+      <div class="log-filters">
+        <div>
+          <label style="font-size:.75rem;color:var(--text-muted);display:block;margin-bottom:.25rem">Device</label>
+          <select id="log-device"></select>
+        </div>
+        <div>
+          <label style="font-size:.75rem;color:var(--text-muted);display:block;margin-bottom:.25rem">Type</label>
+          <select id="log-type">
+            <option value="">All</option>
+            <option value="blocked">Blocked</option>
+            <option value="allowed">Allowed</option>
+            <option value="pause">Pause</option>
+          </select>
+        </div>
+      </div>
+      <div class="card">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Time</th><th>Device</th><th>Event</th><th>Details</th></tr>
+            </thead>
+            <tbody id="log-body">
+              <tr><td colspan="4" class="empty-state">Select a device to view activity</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+  </main>
+</div>
+
+<div class="toast-container" id="toasts"></div>
+
+<script>
+const API = '/api';
+let token = null;
+let user = null;
+let devices = [];
+
+function getCookie(name) {
+  const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+  return m ? decodeURIComponent(m[1]) : null;
+}
+function setCookie(name, val, days) {
+  const d = new Date(); d.setTime(d.getTime() + days*864e5);
+  document.cookie = name + '=' + encodeURIComponent(val) + ';expires=' + d.toUTCString() + ';path=/;SameSite=Strict;Secure';
+}
+function deleteCookie(name) {
+  document.cookie = name + '=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/;SameSite=Strict';
+}
+
+function headers() {
+  const h = { 'Content-Type': 'application/json' };
+  if (token) h['Authorization'] = 'Bearer ' + token;
+  return h;
+}
+
+async function api(method, path, body) {
+  const opts = { method, headers: headers() };
+  if (body) opts.body = JSON.stringify(body);
+  const res = await fetch(API + path, opts);
+  if (res.status === 401) { logout(); return null; }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+
+function esc(s) { const d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
+
+function timeAgo(ts) {
+  const s = Math.floor((Date.now() - new Date(ts).getTime()) / 1000);
+  if (s < 60) return s + 's ago';
+  if (s < 3600) return Math.floor(s/60) + 'm ago';
+  if (s < 86400) return Math.floor(s/3600) + 'h ago';
+  return Math.floor(s/86400) + 'd ago';
+}
+
+function formatDate(ts) {
+  return new Date(ts).toLocaleDateString('en-US', { year:'numeric', month:'long', day:'numeric' });
+}
+
+function toast(msg, type) {
+  const c = document.getElementById('toasts');
+  const el = document.createElement('div');
+  el.className = 'toast toast-' + (type || 'info');
+  el.textContent = msg;
+  c.appendChild(el);
+  setTimeout(() => el.remove(), 4000);
+}
+
+function showMsg(id, msg, ok) {
+  const el = document.getElementById(id);
+  el.style.display = 'block';
+  el.style.color = ok ? 'var(--success)' : 'var(--danger)';
+  el.textContent = msg;
+  setTimeout(() => el.style.display = 'none', 4000);
+}
+
+// --- Navigation ---
+
+function showSection(name) {
+  document.querySelectorAll('.acct-section').forEach(s => s.classList.remove('active'));
+  document.querySelectorAll('.acct-sidebar nav a').forEach(a => a.classList.remove('active'));
+  document.getElementById('section-' + name).classList.add('active');
+  document.querySelector('[data-section="' + name + '"]').classList.add('active');
+  if (name === 'devices') loadDevices();
+  if (name === 'activity') populateLogDevices();
+  // close mobile sidebar
+  document.getElementById('sidebar').classList.remove('open');
+}
+
+function toggleSidebar() {
+  document.getElementById('sidebar').classList.toggle('open');
+}
+
+// --- Auth ---
+
+let pendingEmail = '';
+let otpPurpose = '';
+
+function hideAllViews() {
+  ['acct-login','acct-register','acct-otp','acct-forgot','acct-main'].forEach(id => {
+    document.getElementById(id).style.display = 'none';
+  });
+}
+
+function showLogin() {
+  hideAllViews();
+  document.getElementById('acct-login').style.display = 'block';
+  document.getElementById('sidebar').style.display = 'none';
+  document.getElementById('mobile-menu').style.display = 'none';
+}
+
+function showRegister() {
+  hideAllViews();
+  document.getElementById('acct-register').style.display = 'block';
+  document.getElementById('sidebar').style.display = 'none';
+  document.getElementById('mobile-menu').style.display = 'none';
+}
+
+function showOtp(purpose, email, title, subtitle) {
+  hideAllViews();
+  otpPurpose = purpose;
+  pendingEmail = email;
+  document.getElementById('otp-title').textContent = title || 'Enter verification code';
+  document.getElementById('otp-subtitle').textContent = subtitle || 'We sent a 6-digit code to ' + email;
+  document.getElementById('otp-code').value = '';
+  document.getElementById('otp-error').style.display = 'none';
+  document.getElementById('acct-otp').style.display = 'block';
+  document.getElementById('sidebar').style.display = 'none';
+  document.getElementById('mobile-menu').style.display = 'none';
+  document.getElementById('otp-code').focus();
+}
+
+function showForgotPassword() {
+  hideAllViews();
+  document.getElementById('acct-forgot').style.display = 'block';
+}
+
+function showDashboard() {
+  hideAllViews();
+  document.getElementById('acct-main').style.display = 'block';
+  document.getElementById('sidebar').style.display = 'flex';
+  loadProfile();
+  loadDevices();
+}
+
+function logout() {
+  token = null; user = null;
+  localStorage.removeItem('sk_token');
+  deleteCookie('sk_token');
+  showLogin();
+}
+
+document.getElementById('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById('login-btn');
+  const err = document.getElementById('login-error');
+  err.style.display = 'none';
+  btn.disabled = true; btn.textContent = 'Signing in...';
+  try {
+    const email = document.getElementById('login-email').value;
+    const res = await fetch(API + '/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password: document.getElementById('login-password').value })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Login failed');
+
+    if (data.requires_verification) {
+      showOtp('verify_email', data.email, 'Verify your email', 'We sent a 6-digit code to ' + data.email);
+      return;
+    }
+    if (data.requires_otp) {
+      showOtp('login', data.email, 'Two-factor authentication', 'We sent a 6-digit code to ' + data.email);
+      return;
+    }
+
+    token = data.token;
+    user = data.account;
+    localStorage.setItem('sk_token', token);
+    setCookie('sk_token', token, 7);
+    showDashboard();
+  } catch (ex) {
+    err.textContent = ex.message;
+    err.style.display = 'block';
+  } finally {
+    btn.disabled = false; btn.textContent = 'Sign in';
+  }
+});
+
+document.getElementById('register-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById('register-btn');
+  const err = document.getElementById('register-error');
+  err.style.display = 'none';
+
+  const pw = document.getElementById('reg-password').value;
+  const confirm = document.getElementById('reg-confirm').value;
+  if (pw !== confirm) { err.textContent = 'Passwords do not match'; err.style.display = 'block'; return; }
+
+  btn.disabled = true; btn.textContent = 'Creating account...';
+  try {
+    const res = await fetch(API + '/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: document.getElementById('reg-name').value,
+        email: document.getElementById('reg-email').value,
+        password: pw,
+        organization: document.getElementById('reg-org').value || undefined
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Registration failed');
+
+    if (data.requires_verification) {
+      showOtp('verify_email', data.email, 'Verify your email', 'We sent a 6-digit code to ' + data.email);
+    } else {
+      toast('Account created! Please sign in.', 'success');
+      showLogin();
+    }
+  } catch (ex) {
+    err.textContent = ex.message;
+    err.style.display = 'block';
+  } finally {
+    btn.disabled = false; btn.textContent = 'Create Account';
+  }
+});
+
+document.getElementById('otp-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById('otp-btn');
+  const err = document.getElementById('otp-error');
+  err.style.display = 'none';
+  btn.disabled = true; btn.textContent = 'Verifying...';
+  try {
+    const code = document.getElementById('otp-code').value;
+    const endpoint = otpPurpose === 'verify_email' ? '/auth/verify-email' : '/auth/verify-login-otp';
+    const res = await fetch(API + endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: pendingEmail, code })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Verification failed');
+
+    token = data.token;
+    user = data.account;
+    localStorage.setItem('sk_token', token);
+    setCookie('sk_token', token, 7);
+    toast(otpPurpose === 'verify_email' ? 'Email verified!' : 'Signed in!', 'success');
+    showDashboard();
+  } catch (ex) {
+    err.textContent = ex.message;
+    err.style.display = 'block';
+  } finally {
+    btn.disabled = false; btn.textContent = 'Verify';
+  }
+});
+
+async function handleResendOtp() {
+  const link = document.getElementById('resend-link');
+  link.textContent = 'Sending...';
+  try {
+    await fetch(API + '/auth/resend-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: pendingEmail, purpose: otpPurpose })
+    });
+    link.textContent = 'Code sent!';
+    setTimeout(() => link.textContent = 'Resend code', 3000);
+  } catch {
+    link.textContent = 'Failed, try again';
+    setTimeout(() => link.textContent = 'Resend code', 3000);
+  }
+}
+
+document.getElementById('forgot-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById('forgot-msg');
+  try {
+    await fetch(API + '/auth/forgot-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: document.getElementById('forgot-email').value })
+    });
+    msg.style.display = 'block';
+    msg.style.color = 'var(--success)';
+    msg.textContent = 'If that email exists, a reset code has been sent.';
+  } catch {
+    msg.style.display = 'block';
+    msg.style.color = 'var(--danger)';
+    msg.textContent = 'Failed to send reset code.';
+  }
+});
+
+// --- Profile ---
+
+async function loadProfile() {
+  try {
+    const data = await api('GET', '/account/profile');
+    if (!data) return;
+    user = data;
+    document.getElementById('prof-email').value = data.email;
+    document.getElementById('prof-name').value = data.name;
+    document.getElementById('prof-org').value = data.organization || '';
+    const roleMap = { super_admin: 'Admin', it_partner: 'IT Partner', user: 'User' };
+    document.getElementById('prof-role').textContent = roleMap[data.role] || data.role;
+    document.getElementById('prof-created').textContent = formatDate(data.created_at);
+  } catch (e) {
+    toast('Failed to load profile: ' + e.message, 'error');
+  }
+}
+
+document.getElementById('profile-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await api('PUT', '/account/profile', {
+      name: document.getElementById('prof-name').value,
+      organization: document.getElementById('prof-org').value || null
+    });
+    showMsg('profile-msg', 'Profile updated', true);
+  } catch (e) {
+    showMsg('profile-msg', e.message, false);
+  }
+});
+
+document.getElementById('password-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const newPw = document.getElementById('pw-new').value;
+  const confirm = document.getElementById('pw-confirm').value;
+  if (newPw !== confirm) {
+    showMsg('password-msg', 'Passwords do not match', false);
+    return;
+  }
+  try {
+    await api('POST', '/account/change-password', {
+      current_password: document.getElementById('pw-current').value,
+      new_password: newPw
+    });
+    showMsg('password-msg', 'Password updated', true);
+    document.getElementById('password-form').reset();
+  } catch (e) {
+    showMsg('password-msg', e.message, false);
+  }
+});
+
+// --- Devices ---
+
+async function loadDevices() {
+  const list = document.getElementById('devices-list');
+  list.innerHTML = '<div style="text-align:center;padding:2rem"><span class="spinner"></span></div>';
+  try {
+    const data = await api('GET', '/devices');
+    devices = data.items || data || [];
+    document.getElementById('device-count').textContent = devices.length + ' device' + (devices.length !== 1 ? 's' : '');
+    if (!devices.length) {
+      list.innerHTML = '<div class="card"><div class="card-body" style="padding:2rem;text-align:center;color:var(--text-muted)">No devices enrolled yet. <a href="/portal">Add a device in the Portal</a>.</div></div>';
+      return;
+    }
+    list.innerHTML = devices.map(d => {
+      const online = d.last_heartbeat && (Date.now() - new Date(d.last_heartbeat).getTime() < 300000);
+      let settings = {};
+      try { settings = typeof d.settings === 'string' ? JSON.parse(d.settings) : (d.settings || {}); } catch {}
+      const cats = settings.categories || [];
+      return `
+      <div class="device-card">
+        <h3><span class="status-dot ${online ? 'status-online' : 'status-offline'}"></span> ${esc(d.name)}</h3>
+        <div class="device-meta">
+          <span>ID: <code style="user-select:all">${esc(d.device_id || d.id)}</code></span> &middot;
+          <span>Last seen: ${d.last_heartbeat ? timeAgo(d.last_heartbeat) : 'Never'}</span> &middot;
+          <span>Pause limit: ${d.max_pause_minutes || 0}m</span>
+        </div>
+        ${cats.length ? '<div style="display:flex;flex-wrap:wrap;gap:.375rem">' + cats.map(c => '<span class="badge badge-blue">' + esc(c) + '</span>').join('') + '</div>' : '<span style="font-size:.8rem;color:var(--text-muted)">Default filtering</span>'}
+      </div>`;
+    }).join('');
+  } catch (e) {
+    list.innerHTML = '<div class="card"><div class="card-body" style="padding:1.5rem;color:var(--text-muted)">Failed to load: ' + esc(e.message) + '</div></div>';
+  }
+}
+
+// --- Activity ---
+
+function populateLogDevices() {
+  const sel = document.getElementById('log-device');
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">Select device...</option>';
+  devices.forEach(d => {
+    const opt = document.createElement('option');
+    opt.value = d.device_id || d.id;
+    opt.textContent = d.name;
+    sel.appendChild(opt);
+  });
+  if (prev) sel.value = prev;
+}
+
+document.getElementById('log-device').addEventListener('change', loadLogs);
+document.getElementById('log-type').addEventListener('change', loadLogs);
+
+async function loadLogs() {
+  const deviceId = document.getElementById('log-device').value;
+  const typeFilter = document.getElementById('log-type').value;
+  const tbody = document.getElementById('log-body');
+
+  if (!deviceId) {
+    tbody.innerHTML = '<tr><td colspan="4" class="empty-state">Select a device to view activity</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = '<tr><td colspan="4" style="text-align:center;padding:2rem"><span class="spinner"></span></td></tr>';
+
+  try {
+    const data = await api('GET', '/devices/' + deviceId + '/logs');
+    let logs = data.items || data || [];
+
+    if (typeFilter) {
+      logs = logs.filter(l => l.event_type === typeFilter);
+    }
+
+    const deviceName = devices.find(d => (d.device_id || d.id) === deviceId)?.name || deviceId;
+
+    if (!logs.length) {
+      tbody.innerHTML = '<tr><td colspan="4" class="empty-state">No activity found</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = logs.slice(0, 100).map(l => {
+      let details = l.details || '';
+      try { const p = JSON.parse(details); details = p.domain || p.url || details; } catch {}
+      const badge = l.event_type === 'blocked' ? 'badge-red' : l.event_type === 'pause' ? 'badge-yellow' : 'badge-green';
+      return `<tr>
+        <td style="white-space:nowrap">${esc(timeAgo(l.created_at))}</td>
+        <td>${esc(deviceName)}</td>
+        <td><span class="badge ${badge}">${esc(l.event_type)}</span></td>
+        <td style="font-family:monospace;font-size:.8rem;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(details)}</td>
+      </tr>`;
+    }).join('');
+  } catch (e) {
+    tbody.innerHTML = '<tr><td colspan="4" class="empty-state">Failed: ' + esc(e.message) + '</td></tr>';
+  }
+}
+
+// --- Add Device ---
+
+function showAddDevice() {
+  document.getElementById('add-device-panel').style.display = 'block';
+  document.getElementById('device-setup-result').style.display = 'none';
+  document.getElementById('add-device-form').reset();
+  document.getElementById('new-device-name').focus();
+}
+
+function hideAddDevice() {
+  document.getElementById('add-device-panel').style.display = 'none';
+}
+
+function generateDeviceId() {
+  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  let id = 'dev-';
+  for (let i = 0; i < 12; i++) id += chars[Math.floor(Math.random() * chars.length)];
+  return id;
+}
+
+document.getElementById('add-device-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById('add-device-btn');
+  btn.disabled = true; btn.textContent = 'Registering...';
+  try {
+    const deviceId = generateDeviceId();
+    const name = document.getElementById('new-device-name').value;
+    await api('POST', '/devices', { device_id: deviceId, name });
+
+    const cmd = `irm https://filter.shalomkarr.com/install.ps1 | iex -DeviceID "${deviceId}"`;
+    document.getElementById('install-cmd').textContent = cmd;
+    document.getElementById('device-setup-result').style.display = 'block';
+    document.getElementById('add-device-form').style.display = 'none';
+
+    toast('Device registered!', 'success');
+    loadDevices();
+  } catch (ex) {
+    showMsg('add-device-msg', ex.message, false);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Register Device';
+  }
+});
+
+function copyInstallCmd() {
+  const cmd = document.getElementById('install-cmd').textContent;
+  navigator.clipboard.writeText(cmd).then(() => toast('Copied!', 'success'));
+}
+
+// --- Init ---
+
+(function init() {
+  try {
+    token = localStorage.getItem('sk_token') || getCookie('sk_token');
+    if (token) {
+      showDashboard();
+    } else {
+      showLogin();
+    }
+  } catch {
+    showLogin();
+  }
+})();
+</script>
+</body>
+</html>

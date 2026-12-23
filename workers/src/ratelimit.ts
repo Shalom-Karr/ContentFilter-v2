@@ -1,0 +1,125 @@
+import { Env } from './types';
+import { queryOne, execute } from './db';
+import { jsonResponse } from './middleware';
+
+const MAX_ATTEMPTS = 5;
+const WINDOW_SECONDS = 900; // 15 min
+const LOCKOUT_SECONDS = 1800; // 30 min
+
+interface RateEntry {
+  key: string;
+  attempts: number;
+  first_attempt: string;
+  last_attempt: string;
+  locked_until: string | null;
+}
+
+function getClientIp(request: Request): string {
+  return request.headers.get('CF-Connecting-IP') ??
+    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ??
+    'unknown';
+}
+
+export async function checkRateLimit(
+  request: Request,
+  env: Env,
+  action: string,
+  identifier?: string
+): Promise<Response | null> {
+  const ip = getClientIp(request);
+  const key = `${action}:${ip}${identifier ? ':' + identifier : ''}`;
+
+  const entry = await queryOne<RateEntry>(
+    env.DB, 'SELECT * FROM rate_limits WHERE key = ?', [key]
+  );
+
+  if (entry?.locked_until) {
+    const lockedUntil = new Date(entry.locked_until);
+    if (lockedUntil > new Date()) {
+      const retryAfter = Math.ceil((lockedUntil.getTime() - Date.now()) / 1000);
+      return jsonResponse(
+        { error: 'Too many attempts. Try again later.', retry_after: retryAfter },
+        429
+      );
+    }
+    await execute(env.DB, 'DELETE FROM rate_limits WHERE key = ?', [key]);
+  }
+
+  if (entry && !entry.locked_until) {
+    const windowStart = new Date(entry.first_attempt);
+    const windowEnd = new Date(windowStart.getTime() + WINDOW_SECONDS * 1000);
+    if (new Date() > windowEnd) {
+      await execute(env.DB, 'DELETE FROM rate_limits WHERE key = ?', [key]);
+    }
+  }
+
+  return null;
+}
+
+export async function recordFailedAttempt(
+  request: Request,
+  env: Env,
+  action: string,
+  identifier?: string
+): Promise<void> {
+  const ip = getClientIp(request);
+  const key = `${action}:${ip}${identifier ? ':' + identifier : ''}`;
+
+  const entry = await queryOne<RateEntry>(
+    env.DB, 'SELECT * FROM rate_limits WHERE key = ?', [key]
+  );
+
+  if (!entry) {
+    await execute(env.DB,
+      `INSERT INTO rate_limits (key, attempts, first_attempt, last_attempt) VALUES (?, 1, datetime('now'), datetime('now'))`,
+      [key]
+    );
+    return;
+  }
+
+  const windowStart = new Date(entry.first_attempt);
+  const windowEnd = new Date(windowStart.getTime() + WINDOW_SECONDS * 1000);
+
+  if (new Date() > windowEnd) {
+    await execute(env.DB,
+      `UPDATE rate_limits SET attempts = 1, first_attempt = datetime('now'), last_attempt = datetime('now'), locked_until = NULL WHERE key = ?`,
+      [key]
+    );
+    return;
+  }
+
+  const newAttempts = entry.attempts + 1;
+
+  if (newAttempts >= MAX_ATTEMPTS) {
+    const lockUntil = new Date(Date.now() + LOCKOUT_SECONDS * 1000).toISOString();
+    await execute(env.DB,
+      `UPDATE rate_limits SET attempts = ?, last_attempt = datetime('now'), locked_until = ? WHERE key = ?`,
+      [newAttempts, lockUntil, key]
+    );
+  } else {
+    await execute(env.DB,
+      `UPDATE rate_limits SET attempts = ?, last_attempt = datetime('now') WHERE key = ?`,
+      [newAttempts, key]
+    );
+  }
+}
+
+export async function clearRateLimit(
+  request: Request,
+  env: Env,
+  action: string,
+  identifier?: string
+): Promise<void> {
+  const ip = getClientIp(request);
+  const key = `${action}:${ip}${identifier ? ':' + identifier : ''}`;
+  await execute(env.DB, 'DELETE FROM rate_limits WHERE key = ?', [key]);
+}
+
+export async function cleanupExpiredEntries(env: Env): Promise<void> {
+  await execute(env.DB,
+    `DELETE FROM rate_limits WHERE locked_until IS NOT NULL AND locked_until < datetime('now')`
+  );
+  await execute(env.DB,
+    `DELETE FROM rate_limits WHERE locked_until IS NULL AND first_attempt < datetime('now', '-1 hour')`
+  );
+}

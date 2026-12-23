@@ -1,6 +1,7 @@
 import { Env, Account } from './types';
 import { queryOne, queryAll, execute } from './db';
 import { adminAuth, roleGuard, jsonResponse } from './middleware';
+import { sendEmail, accountApprovedEmail, accountDeniedEmail } from './email';
 
 export async function listPartners(request: Request, env: Env): Promise<Response> {
   const auth = await adminAuth(request, env);
@@ -48,6 +49,9 @@ export async function approvePartner(request: Request, env: Env, partnerId: stri
     [account.id, partnerId]
   );
 
+  const tmpl = accountApprovedEmail(partner.name);
+  await sendEmail(env, { ...tmpl, to: partner.email });
+
   return jsonResponse({ success: true, status: 'approved' });
 }
 
@@ -67,6 +71,9 @@ export async function denyPartner(request: Request, env: Env, partnerId: string)
     "UPDATE accounts SET status = 'denied', reviewed_at = datetime('now'), reviewed_by = ? WHERE id = ?",
     [account.id, partnerId]
   );
+
+  const tmpl = accountDeniedEmail(partner.name);
+  await sendEmail(env, { ...tmpl, to: partner.email });
 
   return jsonResponse({ success: true, status: 'denied' });
 }

@@ -1,6 +1,6 @@
 import { Env } from './types';
 import { jsonResponse, corsHeaders, handleCors } from './middleware';
-import { login, register } from './auth';
+import { login, register, verifyEmail, sendLoginOtp, verifyLoginOtp, resendOtp, forgotPassword, resetPassword, changePassword, getProfile, updateProfile } from './auth';
 import { listDevices, createDevice, getDevice, updateDevice, deleteDevice, heartbeat, syncConfig, uploadLogs, getDeviceLogs } from './devices';
 import { listPartners, approvePartner, denyPartner, suspendPartner, activatePartner } from './partners';
 import { setPin, verifyDevicePin, createPause, getPauseStatus } from './pin';
@@ -19,6 +19,17 @@ const routes: Route[] = [
   // Public auth
   { method: 'POST', pattern: /^\/api\/auth\/login$/, handler: login },
   { method: 'POST', pattern: /^\/api\/auth\/register$/, handler: register },
+  { method: 'POST', pattern: /^\/api\/auth\/verify-email$/, handler: verifyEmail },
+  { method: 'POST', pattern: /^\/api\/auth\/send-login-otp$/, handler: sendLoginOtp },
+  { method: 'POST', pattern: /^\/api\/auth\/verify-login-otp$/, handler: verifyLoginOtp },
+  { method: 'POST', pattern: /^\/api\/auth\/resend-otp$/, handler: resendOtp },
+  { method: 'POST', pattern: /^\/api\/auth\/forgot-password$/, handler: forgotPassword },
+  { method: 'POST', pattern: /^\/api\/auth\/reset-password$/, handler: resetPassword },
+
+  // Account profile (authenticated)
+  { method: 'GET', pattern: /^\/api\/account\/profile$/, handler: getProfile },
+  { method: 'PUT', pattern: /^\/api\/account\/profile$/, handler: updateProfile },
+  { method: 'POST', pattern: /^\/api\/account\/change-password$/, handler: changePassword },
 
   // Device auth endpoints
   { method: 'POST', pattern: /^\/api\/devices\/heartbeat$/, handler: heartbeat },
@@ -102,12 +113,12 @@ export default {
       return Response.redirect(new URL('/admin/login.html', request.url).toString(), 302);
     }
 
-    // Serve portal at /portal
-    if (path === '/portal' || path === '/portal/') {
+    // Serve account page at /account
+    if (path === '/account' || path === '/account/') {
       if (env.ASSETS) {
-        const portalUrl = new URL('/portal.html', request.url);
-        const portalResponse = await env.ASSETS.fetch(new Request(portalUrl.toString(), request));
-        if (portalResponse.status !== 404) return portalResponse;
+        const accountUrl = new URL('/account.html', request.url);
+        const accountResponse = await env.ASSETS.fetch(new Request(accountUrl.toString(), request));
+        if (accountResponse.status !== 404) return accountResponse;
       }
     }
 

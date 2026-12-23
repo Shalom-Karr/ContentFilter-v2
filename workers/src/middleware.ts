@@ -64,7 +64,7 @@ export async function adminAuth(request: Request, env: Env): Promise<{ account: 
   if (!account) {
     return jsonResponse({ error: 'Account not found' }, 401);
   }
-  if (account.status !== 'approved' && account.role !== 'super_admin') {
+  if (account.status !== 'approved') {
     return jsonResponse({ error: 'Account not active' }, 403);
   }
 

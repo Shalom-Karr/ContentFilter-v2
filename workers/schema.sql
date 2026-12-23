@@ -77,4 +77,33 @@ CREATE INDEX idx_devices_managed_by ON devices(managed_by);
 CREATE INDEX idx_pauses_device ON device_pauses(device_id);
 CREATE INDEX idx_unblock_device ON unblock_requests(device_id);
 CREATE INDEX idx_activity_device ON activity_log(device_id);
+CREATE TABLE password_resets (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  code TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE email_otps (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  code TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE rate_limits (
+  key TEXT PRIMARY KEY,
+  attempts INTEGER NOT NULL DEFAULT 1,
+  first_attempt TEXT NOT NULL DEFAULT (datetime('now')),
+  last_attempt TEXT NOT NULL DEFAULT (datetime('now')),
+  locked_until TEXT
+);
+
 CREATE INDEX idx_blocklist_category ON blocklist_entries(category);
+CREATE INDEX idx_password_resets_account ON password_resets(account_id);
+CREATE INDEX idx_rate_limits_locked ON rate_limits(locked_until);
