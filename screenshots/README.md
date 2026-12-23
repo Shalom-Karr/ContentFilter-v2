@@ -78,6 +78,7 @@
 ![After registration test](test01-register.png)
 
 ### Test 4: Installer
+![Installer GUI — activation key entry](installer-gui.png)
 ![UAC prompt for elevated install](uac-check.png)
 ![Admin PowerShell running](uac-accepted.png)
 ![Activation key in installer](key-pasted.png)
@@ -86,6 +87,7 @@
 ![Installation Complete screen](installing4.png)
 
 ### Test 6: DNS Filtering & Block Page
+![Block page — flashcasino.com blocked](block-page-flashcasino.png)
 ![Final VM state showing filter active](final-state.png)
 
 ### Test 11: Clean Uninstall
