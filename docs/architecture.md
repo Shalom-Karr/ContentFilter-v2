@@ -14,10 +14,12 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
 
 | Component | Language | Role |
 |-----------|----------|------|
-| `content-filter-agent.exe` | Rust (async, tokio) | Main filtering engine — DNS, WFP, process monitor, block page, logging |
-| `content-filter-watchdog.exe` | Rust (std threads) | Guardian — monitors agent, protects registry, verifies binary integrity |
+| `content-filter-agent.exe` | Rust (async, tokio) | Main filtering engine — DNS, WFP, process monitor, block page (HTTP + TLS), config hot-reload, logging |
+| `content-filter-watchdog.exe` | Rust (std threads) | Guardian — monitors agent, protects registry, verifies binary integrity, maintenance mode support |
+| `ShalomKarrFilterTray.exe` | Rust (Win32) | System tray app — status display, pause/resume toggle, dashboard shortcut |
 | Cloudflare Worker | TypeScript | Remote API + dashboard at `filter.shalomkarr.com` — device management, config sync, blocklists, admin/account pages |
-| `ShalomKarrFilterSetup.exe` | Rust (Win32 GUI) | Installer — activation key entry, downloads binaries, installs services, enrolls device |
+| `ShalomKarrFilterSetup.exe` | Rust (Win32 GUI) | Installer/uninstaller — activation key, service install, Add/Remove Programs, blocklist seeding |
+| Browser Extension | JavaScript (MV3) | Chrome/Edge extension — per-tab filter status, unblock request button |
 | D1 Database | SQLite (Cloudflare) | Persistent storage for accounts, devices, blocklists, activity logs, OTPs, rate limits |
 
 **Security layers:**
@@ -29,6 +31,8 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
 - **PBKDF2-SHA256** — 100K iterations for password hashing
 - **Encrypted config** — AES-256-GCM with hardware-fingerprint-derived key on device
 - **Email notifications** — account approval/denial, device enrollment, password reset via Resend
+- **Service ACL hardening** — SDDL restricts service stop/delete to SYSTEM and Administrators only
+- **Maintenance mode** — `maintenance.flag` lets uninstaller safely stop services without watchdog restarting them
 
 ---
 
@@ -89,7 +93,7 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
  |  named events     |          |  named events      |
  +--------+----------+          +-------------------+
           |
-          v (every 15 min)
+          v (every 2 min config / 15 min logs)
  +--------+----------+
  |   Backend API     |
  |   Config sync     |
@@ -142,7 +146,7 @@ Custom      → HashSet { ... }
 - **Steven Black hosts** — unified hosts, porn, gambling, social media variants
 - **OISD** — open-source security blocklist (small and nsfw tiers)
 
-Downloaded lists are cached for 24 hours in `C:\ProgramData\ContentFilter\blocklists\`.
+Downloaded lists are **merged** with existing curated entries (HashSet union) rather than overwriting, so manually added domains survive public list updates. Cached for 24 hours in `C:\ProgramData\ContentFilter\blocklists\`.
 
 **Loading:** Reads `.txt` files from `C:\ProgramData\ContentFilter\blocklists\`. Supports formats:
 - Bare domain: `example.com`
@@ -316,9 +320,24 @@ When a domain is blocked, the DNS resolver returns `127.0.0.1`. The browser then
 
 The HTML template is embedded in the Rust binary at compile time via `include_str!("page.html")`. No external files are needed at runtime.
 
+### Category labels
+
+The `BlockedDomainCache` (a TTL cache with 5-minute expiry) bridges the DNS layer and block page. When the DNS server blocks a domain, it records `(domain → category)` in the cache. When the block page serves a request, it looks up the real category from the cache instead of showing a generic "Restricted" label.
+
 ### Dark mode
 
 The page uses `@media (prefers-color-scheme: dark)` CSS to automatically switch between light and dark themes based on the user's system preference.
+
+### TLS Block Page
+
+HTTPS-only sites would show "connection refused" instead of a block page because the HTTP server on :80 can't serve HTTPS. The TLS block page solves this:
+
+1. **Self-signed CA** — On first run, generates a CA certificate ("ShalomKarr Filter CA") and installs it in the Windows Trusted Root store via `certutil -addstore Root`
+2. **Per-domain certs** — When a TLS connection arrives on 127.0.0.1:443, the server peeks at the ClientHello to extract the SNI (Server Name Indication) domain, then generates a certificate for that domain signed by the CA
+3. **Block page over HTTPS** — Serves the same styled block page with category label over the TLS connection
+4. **CA persistence** — CA cert and key are stored at `C:\ProgramData\ContentFilter\ca.crt` and `ca.key`, reused across service restarts
+
+This means `https://blocked-site.com` shows a proper block page with the correct domain and category, not a browser error.
 
 ---
 
@@ -373,9 +392,19 @@ Both the agent and watchdog independently monitor and revert DNS, proxy, and hos
 ### Service hardening
 
 - Both services run as `LocalSystem` (highest privilege)
+- **Service ACLs (SDDL)** — On startup, both agent and watchdog call `sc sdset` to apply a DACL: SYSTEM=full control, Administrators=full control, Authenticated Users=read+interrogate only. Non-admin users cannot stop, pause, or delete the services
 - Service binaries should have restricted ACLs (deny write for non-SYSTEM)
 - Service registry keys should deny delete for non-SYSTEM
 - Recovery policy: auto-restart with 0-second delay, 3 retries
+
+### Maintenance mode
+
+The uninstaller and updater need to stop services without the watchdog restarting them. This is handled by a flag file:
+
+- **Flag path:** `C:\ProgramData\ContentFilter\maintenance.flag`
+- **Behavior:** Before restarting the agent, the watchdog checks `is_maintenance_mode()`. If the flag exists, it skips the restart
+- **Flow:** Uninstaller creates the flag → stops agent → stops watchdog → deletes services → cleans up files → schedules self-delete
+- The flag is a simple file existence check — no parsing needed
 
 ---
 
@@ -426,16 +455,34 @@ This bridges the gap between installer (writes plaintext) and agent (reads encry
 
 If the config file is missing, corrupt, or cannot be decrypted, the agent falls back to safe defaults: **all categories blocked, no whitelist, all bypass tools blocked**. This prevents a "delete the config to disable filtering" attack.
 
+### Config hot-reload
+
+Dashboard config changes take effect within 2 minutes without restarting the service:
+
+1. **Config sync loop** — Every 2 minutes, the agent pulls the latest config from `GET /api/devices/{id}/settings`
+2. **SharedConfig** — A `tokio::sync::watch::channel<Arc<FilterConfig>>` broadcaster. When new config arrives, `shared.update(new_config)` sends it to all subscribers
+3. **DNS subsystem** — `dns::run_with_reload()` watches the `SharedConfig` receiver. On change, it calls `load_blocklists()` to reload category files, custom domains, and whitelist from the new config
+4. **Auto-whitelist** — The API endpoint domain (`filter.shalomkarr.com`) is automatically whitelisted so config sync always works, even in whitelist-only mode
+
+### Whitelist-only mode
+
+An optional per-device mode where **all** domains are blocked by default, and only explicitly whitelisted domains are accessible:
+
+- **Config field:** `FilterConfig.whitelist_only: bool` (serde default `false`)
+- **BlocklistManager** has `whitelist_only: RwLock<bool>`, updated via `set_whitelist_only()`
+- **Domain check order:** whitelist (allow) → whitelist-only mode (block all non-whitelisted) → blacklist → categories
+- Toggled per-device from the dashboard; synced via config hot-reload
+
 ---
 
 ## Installer & Activation Flow
 
 ### GUI installer (`ShalomKarrFilterSetup.exe`)
 
-Native Win32 GUI built in Rust using the `windows` crate (0.58). Three-screen flow:
+Native Win32 GUI built in Rust using the `windows` crate (0.58). Statically linked CRT (no VC++ runtime dependency). Three-screen flow:
 
-1. **Key entry screen** — user pastes a 32-character hex activation key
-2. **Progress screen** — validates key format, calls activation API, installs services
+1. **Key entry screen** — auto-focused text field for 32-character hex activation key; supports keyboard input and `/KEY=` command-line pre-fill
+2. **Progress screen** — validates key format, calls activation API, installs services, seeds blocklists
 3. **Done screen** — shows success with link to `filter.shalomkarr.com/account`
 
 ### Activation key flow
@@ -461,14 +508,32 @@ Admin Dashboard                     Installer on Device
 
 The activation key is single-use — once consumed, it's set to NULL in the database. This prevents key reuse across multiple machines.
 
-### What the installer does (steps 0-5)
+### What the installer does
 
 0. **Activate device** — POST to `/api/devices/activate`, get device_id + account_id
 1. **Create install directory** — `C:\Program Files\ShalomKarr Filter\`
 2. **Write config** — `config.json` with device_id, account_id, api_endpoint
-3. **Copy binaries** — agent and watchdog EXEs to install directory
-4. **Install services** — `sc.exe create` for both services as LocalSystem, auto-start
-5. **Start services** — `sc.exe start` for both
+3. **Copy binaries** — agent, watchdog, and tray EXEs to install directory
+4. **Seed blocklists** — Writes curated blocklist files (adult.txt, gambling.txt, malware.txt) from embedded data to `C:\ProgramData\ContentFilter\blocklists\`
+5. **Install services** — `sc.exe create` for both services as LocalSystem, auto-start
+6. **Start services** — `sc.exe start` for both
+7. **Register uninstaller** — Writes to `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter` for Add/Remove Programs
+8. **Create Start Menu shortcut** — Dashboard `.url` shortcut in Start Menu
+9. **Register tray app** — Adds `ShalomKarrFilterTray.exe` to `HKLM\...\Run` for auto-start at login
+
+### Uninstaller
+
+The same EXE handles uninstall when invoked with `/uninstall` or `--uninstall`:
+
+1. Creates `maintenance.flag` so watchdog stands down
+2. Stops and deletes both Windows services
+3. Kills `ShalomKarrFilterTray.exe` process
+4. Removes install directory (`C:\Program Files\ShalomKarr Filter`)
+5. Removes data directory (`C:\ProgramData\ContentFilter`)
+6. Cleans registry (uninstall key, tray Run key)
+7. Restores DNS to DHCP via `netsh`
+8. Shows completion dialog
+9. Schedules self-delete
 
 ---
 
@@ -577,6 +642,7 @@ A static password can be shared, written down, or guessed. The challenge/respons
 | `POST` | `/api/devices/verify-pin` | Device | Verify PIN → returns permissions |
 | `POST` | `/api/devices/pause` | Device | Create timed pause (requires PIN) |
 | `GET` | `/api/devices/pause` | Device | Get current pause status |
+| `GET` | `/api/devices/{id}/settings` | Device | Pull latest FilterConfig for config hot-reload |
 | `POST` | `/api/devices/{id}/challenge` | JWT | Generate uninstall challenge |
 | `POST` | `/api/devices/{id}/verify-challenge` | JWT | Verify uninstall response |
 | `GET` | `/api/partners` | JWT | List partner accounts (filterable by status) |
@@ -653,6 +719,32 @@ SQLite database at `C:\ProgramData\ContentFilter\logs.db` with five tables:
 ### Backend upload
 
 Every **15 minutes**, the agent compresses recent logs and uploads them to the backend via `POST /api/devices/{id}/logs`. The admin can view activity reports in the dashboard.
+
+---
+
+## System Tray App
+
+`ShalomKarrFilterTray.exe` is a lightweight Win32 app (no runtime) that sits in the system tray:
+
+- **Context menu:** Status (grayed info line), Open Dashboard, Pause/Resume Filtering, Exit
+- **Status dialog:** Shows filter state (active/paused), agent service status, watchdog service status (checked via `sc query`)
+- **Dashboard shortcut:** Opens `filter.shalomkarr.com/admin` in default browser
+- **Pause/Resume:** Toggles DNS filtering via the agent's local API; PIN required if set by admin
+- **Auto-start:** Registered in `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` by installer
+- **Tooltip:** Updates dynamically ("ShalomKarr Filter - Active" / "ShalomKarr Filter - Paused")
+
+---
+
+## Browser Extension
+
+Chrome/Edge MV3 extension for per-tab filter visibility:
+
+- **Manifest V3** — service worker (`background.js`) + popup UI (`popup.html`)
+- **Badge:** Updates based on pause status from `http://127.0.0.1/api/pause-status`
+- **Popup:** Shows current domain, filter status (active/paused), and block state
+- **Request Unblock:** Sends domain to `http://127.0.0.1/api/request-unblock`, which the agent forwards to the backend for admin review
+- **Host permissions:** `http://127.0.0.1/*` only (communicates with the local agent)
+- **Sideloading:** Currently loaded via developer mode; future: force-installed via Chrome/Edge registry policy
 
 ---
 
