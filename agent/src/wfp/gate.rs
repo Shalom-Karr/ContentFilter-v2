@@ -1,4 +1,4 @@
-//! Lets web traffic reach only addresses our DNS server handed out for allowed sites, so a program
+//! Lets programs reach only addresses our DNS server handed out for allowed sites, so a program
 //! that already knows a blocked site's address cannot use it.
 //!
 //! shortcut: an allowed site on the same address as a blocked one opens that address, because telling
@@ -75,10 +75,14 @@ fn install(engine: &WfpEngine, addresses: &mut HashMap<IpAddr, Address>) -> Resu
     for (ip, address) in addresses.iter_mut() {
         address.filter = Some(permit(engine, *ip, max_prefix(*ip))?);
     }
-    for (port, protocol) in [(80, 6), (443, 6), (443, 17)] {
-        let name = "Block address not from DNS";
-        engine.add_outbound_filter(name, FWP_ACTION_BLOCK, BLOCK, None, Some(port), Some(protocol), None, false)?;
-        engine.add_outbound_filter_v6(name, FWP_ACTION_BLOCK, BLOCK, None, Some(port), Some(protocol), None, false)?;
+    // Our own DNS server asks its upstream by address. The other firewall rules keep port 53 from everyone else.
+    let dns = ("Permit DNS over TCP", FWP_ACTION_PERMIT, PERMIT, Some(53), 6);
+    // All TCP, because Tor and similar programs use any port. UDP only on 443: calls use other ports by address.
+    let tcp = ("Block address not from DNS", FWP_ACTION_BLOCK, BLOCK, None, 6);
+    let quic = ("Block address not from DNS", FWP_ACTION_BLOCK, BLOCK, Some(443), 17);
+    for (name, action, weight, port, protocol) in [dns, tcp, quic] {
+        engine.add_outbound_filter(name, action, weight, None, port, Some(protocol), None, false)?;
+        engine.add_outbound_filter_v6(name, action, weight, None, port, Some(protocol), None, false)?;
         fixed += 2;
     }
     Ok(fixed)
@@ -133,7 +137,7 @@ pub fn ensure() {
         return;
     }
     match gate.open() {
-        Ok(()) => info!("Web traffic limited to addresses from DNS"),
+        Ok(()) => info!("Connections limited to addresses from DNS"),
         Err(e) => error!(%e, "Address filter is not in place, will retry"),
     }
 }

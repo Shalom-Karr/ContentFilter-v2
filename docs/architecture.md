@@ -251,9 +251,9 @@ Installed atomically in a WFP transaction on startup:
 | Block SOCKS | 1080 TCP | BLOCK | SOCKS proxy |
 | Block Tor | 9050 TCP | BLOCK | Tor SOCKS proxy |
 
-### Web traffic only to addresses from our DNS
+### Connections only to addresses from our DNS
 
-`agent/src/wfp/gate.rs` blocks TCP 80, TCP 443 and UDP 443 (QUIC) to every address, except:
+`agent/src/wfp/gate.rs` blocks all TCP and UDP 443 (QUIC) to every address, except:
 
 - the local network and this PC
 - addresses our DNS server returned for an allowed site. The permit is added before the DNS answer is sent
@@ -263,7 +263,8 @@ When a site becomes blocked or a pause ends, addresses used only by blocked site
 Limits:
 
 - A blocked site that shares an address with an allowed site in use can still be reached by a program that skips DNS. Separating them needs a signed kernel driver.
-- Programs that connect to built-in addresses on ports 80 or 443 without DNS stop working. Telegram Desktop is a likely example; not tested.
+- UDP on other ports is not limited, because calls in Zoom, Teams and browsers use it by address. A VPN that only uses UDP on an unusual port is not stopped by this.
+- Programs that connect to built-in addresses without DNS stop working. Telegram Desktop is a likely example; not tested.
 
 ### Persistence and auto-repair
 
@@ -745,6 +746,12 @@ SQLite database at `C:\ProgramData\ContentFilter\logs.db` with five tables:
 ### Backend upload
 
 Every **15 minutes**, the agent compresses recent logs and uploads them to the backend via `POST /api/devices/{id}/logs`. The admin can view activity reports in the dashboard.
+
+---
+
+## Safe Mode
+
+Windows starts only listed services in Safe Mode with Networking. The agent lists itself and the watchdog under `SafeBoot\Network` each time it starts, and uninstall removes both entries. Safe Mode without networking has no internet.
 
 ---
 

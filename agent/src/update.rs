@@ -22,12 +22,25 @@ const RESULT_FILE: &str = r"C:\ProgramData\ContentFilter\update-result.json";
 const FIRST_CHECK: Duration = Duration::from_secs(5 * 60);
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const INSTALL_TIME: Duration = Duration::from_secs(10 * 60);
 const RETRY_FAILED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Deserialize)]
 struct Outcome {
     version: String,
     error: Option<String>,
+}
+
+enum Problem {
+    /// Not ours, or changed on the way.
+    Refused(String),
+    Failed(String),
+}
+
+impl From<String> for Problem {
+    fn from(text: String) -> Self {
+        Problem::Failed(text)
+    }
 }
 
 fn report(kind: &str, text: &str) {
@@ -69,22 +82,23 @@ async fn download(client: &reqwest::Client, name: &str) -> Result<Vec<u8>, Strin
     fetch.await.map(|b| b.to_vec()).map_err(|e| format!("{name}: {e}"))
 }
 
-async fn fetch_release(client: &reqwest::Client) -> Result<Manifest, String> {
+async fn fetch_release(client: &reqwest::Client) -> Result<Manifest, Problem> {
     let manifest = download(client, MANIFEST).await?;
     let signature = download(client, SIGNATURE).await?;
-    filter_release::verify(&manifest, &signature).inspect_err(|e| report("update_rejected", e))
+    filter_release::verify(&manifest, &signature).map_err(Problem::Refused)
 }
 
-async fn check(client: &reqwest::Client, asked: bool) -> Result<(), String> {
+/// Returns true once an update is being installed.
+async fn check(client: &reqwest::Client, asked: bool) -> Result<bool, Problem> {
     let release = fetch_release(client).await?;
     if !is_newer(&release.version, VERSION) {
         if asked {
             report("update_check", &format!("Version {VERSION} is the newest"));
         }
-        return Ok(());
+        return Ok(false);
     }
     if !asked && failed_recently(&release.version) {
-        return Ok(());
+        return Ok(false);
     }
 
     let folder = Path::new(FOLDER);
@@ -92,7 +106,7 @@ async fn check(client: &reqwest::Client, asked: bool) -> Result<(), String> {
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     for name in FILES {
         let data = download(client, name).await?;
-        release.check_file(name, &data).inspect_err(|e| report("update_rejected", e))?;
+        release.check_file(name, &data).map_err(Problem::Refused)?;
         std::fs::write(folder.join(name), data).map_err(|e| format!("{name}: {e}"))?;
     }
     std::fs::write(folder.join("unreported"), &release.version).map_err(|e| e.to_string())?;
@@ -103,8 +117,8 @@ async fn check(client: &reqwest::Client, asked: bool) -> Result<(), String> {
     std::process::Command::new(folder.join("ShalomKarrFilterSetup.exe"))
         .args(["/apply-update", &release.version])
         .spawn()
-        .map(drop)
-        .map_err(|e| format!("The update could not start: {e}"))
+        .map(|_| true)
+        .map_err(|e| Problem::Failed(format!("The update could not start: {e}")))
 }
 
 pub async fn run(shared: Arc<SharedConfig>, shutdown_rx: &mut watch::Receiver<bool>) {
@@ -121,8 +135,7 @@ async fn follow(shared: &SharedConfig) {
     };
     let mut config_rx = shared.subscribe();
     let mut last_request = config_rx.borrow_and_update().update_requested.clone();
-    let mut wait = FIRST_CHECK;
-    let mut next = tokio::time::Instant::now() + wait;
+    let mut next = tokio::time::Instant::now() + FIRST_CHECK;
     // Setup is still watching this version, and writes its result within two minutes.
     tokio::time::sleep(Duration::from_secs(150)).await;
     report_last_outcome();
@@ -141,13 +154,14 @@ async fn follow(shared: &SharedConfig) {
                 true
             }
         };
-        if let Err(e) = check(&client, asked).await {
-            warn!("Update check failed: {e}");
-            if asked {
-                report("update_failed", &e);
-            }
+        match check(&client, asked).await {
+            // Another check now would delete the files setup is installing. It is about to stop this service.
+            Ok(true) => tokio::time::sleep(INSTALL_TIME).await,
+            Ok(false) => {}
+            Err(Problem::Refused(e)) => report("update_rejected", &e),
+            Err(Problem::Failed(e)) if asked => report("update_failed", &e),
+            Err(Problem::Failed(e)) => warn!("Update check failed: {e}"),
         }
-        wait = CHECK_INTERVAL;
-        next = tokio::time::Instant::now() + wait;
+        next = tokio::time::Instant::now() + CHECK_INTERVAL;
     }
 }

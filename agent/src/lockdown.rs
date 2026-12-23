@@ -3,7 +3,7 @@
 
 use tracing::error;
 use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::{LocalFree, BOOL, HLOCAL};
+use windows::Win32::Foundation::{LocalFree, BOOL, ERROR_FILE_NOT_FOUND, HLOCAL};
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
     SE_OBJECT_TYPE, SE_REGISTRY_KEY, SE_SERVICE,
@@ -12,7 +12,9 @@ use windows::Win32::Security::{
     GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
     PSECURITY_DESCRIPTOR, PSID,
 };
+use windows::Win32::System::Registry::{RegDeleteTreeW, RegSetKeyValueW, HKEY_LOCAL_MACHINE, REG_SZ};
 
+const SERVICES: [&str; 2] = ["ContentFilterAgent", "ContentFilterWatchdog"];
 const DATA_DIR: &str = r"C:\ProgramData\ContentFilter";
 const PROGRAM_DIR: &str = r"C:\Program Files\ShalomKarr Filter";
 
@@ -46,10 +48,35 @@ fn set_permissions(name: &str, kind: SE_OBJECT_TYPE, sddl: &str) -> bool {
     apply().inspect_err(|e: &windows::core::Error| error!(%e, name, "Could not set permissions")).is_ok()
 }
 
+/// Windows starts only listed services in Safe Mode, and there would be no filter without them.
+fn safe_mode_key(service: &str) -> HSTRING {
+    HSTRING::from(format!(r"SYSTEM\CurrentControlSet\Control\SafeBoot\Network\{service}"))
+}
+
+pub fn run_in_safe_mode() {
+    let kind: Vec<u8> = "Service\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for name in SERVICES {
+        let result = unsafe {
+            RegSetKeyValueW(HKEY_LOCAL_MACHINE, &safe_mode_key(name), None, REG_SZ.0, Some(kind.as_ptr().cast()), kind.len() as u32)
+        };
+        if result.is_err() {
+            error!(?result, name, "The filter will not run in Safe Mode");
+        }
+    }
+}
+
+/// Returns true if nothing of ours is left there.
+pub fn leave_safe_mode() -> bool {
+    SERVICES.iter().all(|name| {
+        let result = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, &safe_mode_key(name)) };
+        result.is_ok() || result == ERROR_FILE_NOT_FOUND
+    })
+}
+
 fn set_all(data: &str, program: &str, service: &str) -> bool {
     let mut ok = set_permissions(DATA_DIR, SE_FILE_OBJECT, data);
     ok &= set_permissions(PROGRAM_DIR, SE_FILE_OBJECT, program);
-    for name in ["ContentFilterAgent", "ContentFilterWatchdog"] {
+    for name in SERVICES {
         ok &= set_permissions(name, SE_SERVICE, service);
     }
     ok
@@ -57,7 +84,7 @@ fn set_all(data: &str, program: &str, service: &str) -> bool {
 
 pub fn lock() -> bool {
     let mut ok = set_all(DATA_LOCKED, PROGRAM_LOCKED, SERVICE_LOCKED);
-    for name in ["ContentFilterAgent", "ContentFilterWatchdog"] {
+    for name in SERVICES {
         let key = format!(r"MACHINE\SYSTEM\CurrentControlSet\Services\{name}");
         ok &= set_permissions(&key, SE_REGISTRY_KEY, SERVICE_KEY);
     }
