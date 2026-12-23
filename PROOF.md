@@ -38,11 +38,23 @@ Changes were sent through the API the dashboard uses, not by clicking. Not run: 
 ### Run C: address filter, SYSTEM lock, new controls, offline, uninstall (Windows 11, commit 2797c6b)
 - **Administrator attempts** (`tests/vm/admin.ps1`): 12 of 13 were refused, including opening the data folder, granting access, deleting the program, and stopping, disabling or deleting the services. Ending the agent process worked; it was running again when checked 20 seconds later.
 - **Address filter** (`tests/vm/gate.ps1`): 14 ordinary sites answered. A blocked site's real address and an unknown address could not be reached. The local network could.
-- **Safe search:** Google, Bing, DuckDuckGo and YouTube resolved to their safe addresses. Turning it off had no effect on Google because the upstream DNS forced it; changed in d31b95f, not yet re-run.
+- **Safe search:** Google, Bing, DuckDuckGo and YouTube resolved to their safe addresses. Turning it off had no effect on Google because the upstream DNS forced it; fixed in d31b95f and confirmed in run D.
 - **No-internet hours, allowed sites only, five new categories, blocked apps:** all worked. A blocked app was closed, and closed again when reopened.
 - **Offline change:** a site blocked while the PC had no network was not reported as applied, then was blocked 20 s after the network returned and confirmed on the dashboard at 22 s. It stayed blocked after a reboot.
 - **Uninstall:** a wrong code was refused, the dashboard code removed everything. The before and after comparison shows public root certificates, Windows tasks and empty Microsoft policy keys, none with our name. A control run without the filter has not been done.
 - An administrator can still take the files by other means, such as starting from other media. The person being filtered needs a standard account.
+
+### Run D: web page checking, PIN pause, DNS settings, uninstall (Windows 11, commit 18ae80b)
+Pages were opened in the installed Edge by a standard user (`tests/vm/edge.ps1`).
+- **Single page:** `en.wikipedia.org/wiki/Poker` was blocked, also when written `/wiki/P%6Fker`. `/wiki/Chess` and other sites opened.
+- **File types:** an `.mp4` and an `.exe` download were blocked.
+- **Not read:** Chase, irs.gov, a site added as private, and a site with an expired certificate each showed their own certificate (`tests/vm/issuer.ps1`). Other sites showed the filter's.
+- A blocked site still showed the block page. The proxy refused a connection to a DNS port.
+- A pause lifted the page rule and resuming put it back. A standard user could not delete the browser policy.
+- **PIN:** a wrong PIN was refused, the right one paused the filter, and "turn back on" worked. After five wrong tries the right PIN was refused too.
+- **Safe search off** now gives ordinary Google, Bing and DuckDuckGo addresses; on gives the safe ones.
+- Turning page checking off removed the browser settings. Uninstalling while it was on also removed them, and Edge opened sites normally afterwards. No firewall filter or other entry of ours was left.
+- Not run: Firefox, Chrome and the other browsers, and clicking through the tray menu.
 
 ## Gap list (code audit, 2026-12-23, commit 25ef245)
 
