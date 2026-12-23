@@ -1,6 +1,7 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 use windows::core::{Error, GUID, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Foundation::HANDLE;
+use windows::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 
 pub const CONTENT_FILTER_SUBLAYER_KEY: GUID = GUID::from_values(
@@ -35,7 +36,7 @@ impl WfpEngine {
         unsafe {
             win32_ok(FwpmEngineOpen0(
                 PCWSTR::null(),
-                0, // RPC_C_AUTHN_WINNT = 10, or 0 for default
+                RPC_C_AUTHN_WINNT, // 0 means no authentication, which Windows refuses here
                 None,
                 None,
                 &mut handle,
@@ -80,8 +81,8 @@ impl WfpEngine {
         unsafe { win32_ok(FwpmFilterDeleteById0(self.handle, id)) }
     }
 
-    /// Deletes every filter in our sublayer, including ones left by a crashed run.
-    pub fn delete_all_filters(&self) -> Result<usize, Error> {
+    /// Every filter in our sublayer, including ones left by a crashed run.
+    pub fn our_filters(&self) -> Result<Vec<u64>, Error> {
         const BATCH: u32 = 512;
         let mut ids = Vec::new();
         unsafe {
@@ -108,10 +109,11 @@ impl WfpEngine {
             let _ = win32_ok(FwpmFilterDestroyEnumHandle0(self.handle, enum_handle));
             result?;
         }
-        for id in &ids {
-            self.delete_filter(*id)?;
-        }
-        Ok(ids.len())
+        Ok(ids)
+    }
+
+    pub fn delete_all_filters(&self) -> Result<(), Error> {
+        self.our_filters()?.into_iter().try_for_each(|id| self.delete_filter(id))
     }
 
     pub fn get_app_id(&self, path: &str) -> Result<*mut FWP_BYTE_BLOB, Error> {

@@ -110,7 +110,7 @@ The first and most important layer. Every website visit starts with a DNS lookup
 
 ### How it works
 
-1. **On startup, all network adapters' DNS is set to 127.0.0.1** via `netsh`. Original settings are backed up and restored on shutdown. Additionally, **WFP blocks all outbound DNS** (port 53 UDP/TCP) except queries from our own process (which are permitted at a higher weight so the agent can forward to upstream). This double layer means apps that hardcode DNS servers still can't bypass the filter.
+1. **On startup, all network adapters' DNS is set to 127.0.0.1** (and `::1` for IPv6) via `netsh`. Original settings are backed up and restored on shutdown. Additionally, **WFP blocks all outbound DNS** (port 53 UDP/TCP) except queries from our own process (which are permitted at a higher weight so the agent can forward to upstream). This double layer means apps that hardcode DNS servers still can't bypass the filter.
 
 2. **Local DNS resolver** binds to `127.0.0.1:53` and handles both UDP and TCP.
 
@@ -118,7 +118,7 @@ The first and most important layer. Every website visit starts with a DNS lookup
    - Parses the DNS wire format (12-byte header + question section)
    - Extracts the queried domain name from the question section
    - Checks the domain against the blocklist manager
-   - **If blocked:** builds a DNS response with an A record pointing to `127.0.0.1` (the block page)
+   - **If blocked:** IPv4 lookups are answered with `127.0.0.1` (the block page); other record types get an empty answer
    - **If allowed:** forwards the query to upstream DNS and relays the response back
 
 ### DNS protocol parsing
@@ -196,6 +196,7 @@ Installed atomically in a WFP transaction on startup:
 
 | Rule | Port/Protocol | Action | Purpose |
 |------|---------------|--------|---------|
+| Permit DNS to the filter | 53 UDP/TCP, loopback | **PERMIT** (weight 15) | Let programs reach our resolver |
 | Permit own process DNS | 53 UDP/TCP | **PERMIT** (weight 15) | Let our agent forward DNS queries |
 | Block all DNS | 53 UDP/TCP | BLOCK | Prevent direct DNS to external resolvers |
 | Block DoH (8.8.8.8) | 443 TCP | BLOCK | Google DNS over HTTPS |
@@ -273,7 +274,6 @@ Prevents bypassing the filter by changing system network settings.
 
 | Setting | Registry Location | Attack it prevents |
 |---------|-------------------|--------------------|
-| DNS servers | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\*\NameServer` | Pointing DNS to an unfiltered resolver |
 | Proxy enable | `HKU\<user-SID>\...\Internet Settings\ProxyEnable` | Enabling a web proxy to bypass DNS |
 | Proxy server | `HKU\<user-SID>\...\Internet Settings\ProxyServer` | Setting a proxy address |
 | Hosts file | `C:\Windows\System32\drivers\etc\hosts` | Mapping blocked domains to real IPs |
@@ -292,9 +292,9 @@ Both the agent and watchdog run independent registry guards — even if one is k
 
 The agent's `dns::netcfg` module handles Windows adapter DNS:
 
-1. **On startup:** enumerates all active network adapters via `netsh`, saves their current DNS settings to `C:\ProgramData\ContentFilter\dns_backup.json`, then sets all adapters to `127.0.0.1`
-2. **On shutdown:** restores original DNS from the backup file (DHCP or static)
-3. **Failsafe:** if no backup exists on restore, adapters are reset to DHCP
+1. **Every 3 seconds** it checks that every connected adapter uses the filter for IPv4 and IPv6, and corrects any that does not. This covers networks joined later and settings changed by hand. No other component sets DNS.
+2. **Before the first change** to an adapter, its original setting is saved to `C:\ProgramData\ContentFilter\dns_backup.json`
+3. **On shutdown and uninstall:** every adapter that points at the filter gets its original setting back, or automatic DNS if none was saved. Adapters that are unplugged are restored too.
 
 ---
 

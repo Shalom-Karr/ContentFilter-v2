@@ -1,226 +1,246 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::process::Command;
-use std::sync::Mutex;
 
 use tracing::{error, info, warn};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+use windows::Win32::NetworkManagement::IpHelper::*;
+use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+use windows::Win32::System::Registry::*;
 
 const BACKUP_PATH: &str = r"C:\ProgramData\ContentFilter\dns_backup.json";
-const LOCAL_DNS: &str = "127.0.0.1";
+const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
 
-static ORIGINAL_DNS: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+/// Original `NameServer` values, keyed by family and adapter id. Empty means automatic (DHCP).
+type Backup = BTreeMap<String, String>;
 
-pub fn redirect_all_adapters() {
-    let adapters = get_active_adapters();
-    if adapters.is_empty() {
-        warn!("No active network adapters found");
-        return;
-    }
-
-    // After a crash the adapters still point at us, so the original servers exist only in the saved file.
-    let mut backup = saved_backup().unwrap_or_default();
-
-    for adapter in &adapters {
-        match get_adapter_dns(adapter) {
-            Ok(servers) if servers.is_empty() => {
-                backup.entry(adapter.clone()).or_insert_with(|| vec!["dhcp".into()]);
-            }
-            Ok(servers) => {
-                info!(adapter = %adapter, dns = ?servers, "Saving original DNS");
-                backup.insert(adapter.clone(), servers);
-            }
-            Err(e) => {
-                warn!(adapter = %adapter, error = %e, "Failed to read DNS, using DHCP fallback");
-                backup.insert(adapter.clone(), vec!["dhcp".into()]);
-            }
-        }
-
-        if let Err(e) = set_adapter_dns(adapter, LOCAL_DNS) {
-            error!(adapter = %adapter, error = %e, "Failed to redirect DNS");
-        } else {
-            info!(adapter = %adapter, "DNS redirected to {LOCAL_DNS}");
-        }
-    }
-
-    if let Ok(json) = serde_json::to_string_pretty(&backup) {
-        let _ = std::fs::write(BACKUP_PATH, &json);
-    }
-
-    *ORIGINAL_DNS.lock().unwrap() = Some(backup);
+struct Family {
+    name: &'static str,
+    local: &'static str,
+    key: &'static str,
 }
 
-fn saved_backup() -> Option<HashMap<String, Vec<String>>> {
-    serde_json::from_str(&std::fs::read_to_string(BACKUP_PATH).ok()?).ok()
+const FAMILIES: [Family; 2] = [
+    Family { name: "ipv4", local: "127.0.0.1", key: r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces" },
+    Family { name: "ipv6", local: "::1", key: r"SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces" },
+];
+
+struct Adapter {
+    id: String,
+    /// Interface index per entry of FAMILIES; 0 means that protocol is off for this adapter.
+    index: [u32; 2],
+}
+
+/// Points every connected adapter at the filter. Cheap when nothing changed. Returns what it had to change.
+pub fn redirect_all_adapters() -> Vec<String> {
+    let mut changes = Vec::new();
+    for adapter in connected_adapters() {
+        for (family, index) in FAMILIES.iter().zip(adapter.index) {
+            let current = name_server(family, &adapter.id).unwrap_or_default();
+            if index == 0 || current == family.local {
+                continue;
+            }
+            // The saved file must hold the original before it is overwritten, in case we crash.
+            let mut backup = saved_backup();
+            let key = format!("{}/{}", family.name, adapter.id);
+            if !backup.contains_key(&key) {
+                backup.insert(key, current.clone());
+                if let Err(e) = save_backup(&backup) {
+                    error!(error = %e, "Failed to save original DNS");
+                }
+            }
+            match set_dns(family, index, &[family.local]) {
+                Ok(()) => changes.push(format!("adapter={} {} was={current:?}", adapter.id, family.name)),
+                Err(e) => error!(adapter = %adapter.id, family = family.name, error = %e, "Failed to redirect DNS"),
+            }
+        }
+    }
+    if !changes.is_empty() {
+        info!(?changes, "DNS pointed at the filter");
+    }
+    changes
+}
+
+pub fn restore_all_adapters() {
+    let backup = saved_backup();
+    let adapters = connected_adapters();
+    for (n, family) in FAMILIES.iter().enumerate() {
+        for id in adapter_ids(family) {
+            if name_server(family, &id).as_deref() != Some(family.local) {
+                continue;
+            }
+            let original = backup.get(&format!("{}/{id}", family.name)).map(String::as_str).unwrap_or("");
+            // Covers adapters that are unplugged right now, which netsh cannot change.
+            write_name_server(family, &id, original);
+            let index = adapters.iter().find(|a| a.id.eq_ignore_ascii_case(&id)).map_or(0, |a| a.index[n]);
+            if index != 0 {
+                if let Err(e) = set_dns(family, index, &split_servers(original)) {
+                    error!(adapter = %id, family = family.name, error = %e, "Failed to restore DNS");
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_file(BACKUP_PATH);
+    let _ = Command::new("ipconfig").arg("/flushdns").output();
 }
 
 /// Used by uninstall, after the service has stopped. Returns true if no adapter still points at us.
 pub fn cleanup() -> bool {
-    let points_at_us = |adapter: &String| matches!(get_adapter_dns(adapter), Ok(s) if s.is_empty());
-    // A clean stop has already restored DNS and removed the backup; restoring again would undo static DNS.
-    if saved_backup().is_some() || get_active_adapters().iter().any(points_at_us) {
-        restore_all_adapters();
-    }
-    let _ = Command::new("ipconfig").arg("/flushdns").output();
-    !get_active_adapters().iter().any(points_at_us)
+    restore_all_adapters();
+    !FAMILIES
+        .iter()
+        .any(|f| adapter_ids(f).iter().any(|id| name_server(f, id).as_deref() == Some(f.local)))
 }
 
-pub fn restore_all_adapters() {
-    let backup = ORIGINAL_DNS.lock().unwrap().take().or_else(saved_backup);
+fn saved_backup() -> Backup {
+    std::fs::read_to_string(BACKUP_PATH).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
 
-    let Some(backup) = backup else {
-        warn!("No DNS backup found, resetting adapters to DHCP");
-        for adapter in &get_active_adapters() {
-            let _ = set_adapter_dhcp(adapter);
-        }
-        return;
+fn save_backup(backup: &Backup) -> std::io::Result<()> {
+    std::fs::write(BACKUP_PATH, serde_json::to_string_pretty(backup)?)
+}
+
+/// Windows stores several servers separated by commas or spaces.
+fn split_servers(value: &str) -> Vec<&str> {
+    value.split([',', ' ']).filter(|s| !s.is_empty()).collect()
+}
+
+/// An empty list returns the adapter to automatic DNS.
+fn set_dns(family: &Family, index: u32, servers: &[&str]) -> Result<(), String> {
+    let name = format!("name={index}");
+    let Some((first, rest)) = servers.split_first() else {
+        return netsh(&["interface", family.name, "set", "dnsservers", &name, "source=dhcp"]);
     };
-
-    for (adapter, servers) in &backup {
-        if servers.is_empty() || servers.first().map(|s| s.as_str()) == Some("dhcp") {
-            if let Err(e) = set_adapter_dhcp(adapter) {
-                error!(adapter = %adapter, error = %e, "Failed to restore DHCP");
-            } else {
-                info!(adapter = %adapter, "Restored DNS to DHCP");
-            }
-        } else {
-            if let Err(e) = set_adapter_static_dns(adapter, servers) {
-                error!(adapter = %adapter, error = %e, "Failed to restore static DNS");
-                let _ = set_adapter_dhcp(adapter);
-            } else {
-                info!(adapter = %adapter, dns = ?servers, "Restored original DNS");
-            }
+    let first = format!("address={first}");
+    netsh(&["interface", family.name, "set", "dnsservers", &name, "source=static", &first, "validate=no"])?;
+    for server in rest {
+        let server = format!("address={server}");
+        if let Err(e) = netsh(&["interface", family.name, "add", "dnsservers", &name, &server, "validate=no"]) {
+            warn!(index, %server, error = %e, "Failed to add secondary DNS");
         }
     }
-
-    let _ = std::fs::remove_file(BACKUP_PATH);
+    Ok(())
 }
 
-fn get_active_adapters() -> Vec<String> {
-    let output = Command::new("netsh")
-        .args(["interface", "show", "interface"])
-        .output();
-
-    let Ok(output) = output else { return Vec::new() };
-    let text = String::from_utf8_lossy(&output.stdout);
-
-    text.lines()
-        .filter(|line| line.contains("Connected"))
-        .filter_map(|line| {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 4 {
-                Some(parts[3..].join(" "))
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
-/// Empty means the adapter points only at the filter.
-fn get_adapter_dns(adapter: &str) -> Result<Vec<String>, String> {
-    let output = Command::new("netsh")
-        .args(["interface", "ipv4", "show", "dnsservers", adapter])
-        .output()
-        .map_err(|e| e.to_string())?;
-
-    let text = String::from_utf8_lossy(&output.stdout);
-
-    if text.contains("DHCP") || text.contains("dhcp") {
-        return Ok(vec!["dhcp".into()]);
-    }
-
-    parse_static_dns(&text)
-}
-
-fn parse_static_dns(text: &str) -> Result<Vec<String>, String> {
-    let mut points_at_us = false;
-    let servers: Vec<String> = text
-        .lines()
-        .filter_map(|line| {
-            // The first server follows the label on the same line; the rest are on their own lines.
-            let ip = line.split_whitespace().find(|w| w.parse::<std::net::Ipv4Addr>().is_ok())?;
-            if ip == LOCAL_DNS {
-                points_at_us = true;
-                return None;
-            }
-            Some(ip.to_string())
-        })
-        .collect();
-
-    if servers.is_empty() && !points_at_us {
-        Ok(vec!["dhcp".into()])
+fn netsh(args: &[&str]) -> Result<(), String> {
+    let output = Command::new("netsh").args(args).output().map_err(|e| e.to_string())?;
+    if output.status.success() {
+        Ok(())
     } else {
-        Ok(servers)
+        // netsh reports its errors on stdout.
+        Err(String::from_utf8_lossy(&output.stdout).trim().to_string())
     }
 }
 
-fn set_adapter_dns(adapter: &str, dns: &str) -> Result<(), String> {
-    let status = Command::new("netsh")
-        .args([
-            "interface", "ipv4", "set", "dnsservers",
-            adapter, "static", dns, "primary", "validate=no",
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
-
-    if !status.status.success() {
-        return Err(String::from_utf8_lossy(&status.stderr).to_string());
-    }
-    Ok(())
-}
-
-fn set_adapter_dhcp(adapter: &str) -> Result<(), String> {
-    let status = Command::new("netsh")
-        .args([
-            "interface", "ipv4", "set", "dnsservers",
-            adapter, "dhcp",
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
-
-    if !status.status.success() {
-        return Err(String::from_utf8_lossy(&status.stderr).to_string());
-    }
-    Ok(())
-}
-
-fn set_adapter_static_dns(adapter: &str, servers: &[String]) -> Result<(), String> {
-    if servers.is_empty() {
-        return set_adapter_dhcp(adapter);
-    }
-
-    set_adapter_dns(adapter, &servers[0])?;
-
-    for server in &servers[1..] {
-        let status = Command::new("netsh")
-            .args([
-                "interface", "ipv4", "add", "dnsservers",
-                adapter, server, "validate=no",
-            ])
-            .output()
-            .map_err(|e| e.to_string())?;
-
-        if !status.status.success() {
-            warn!(adapter = %adapter, dns = %server, "Failed to add secondary DNS");
+fn connected_adapters() -> Vec<Adapter> {
+    let mut size = 32 * 1024u32;
+    let mut adapters = Vec::new();
+    unsafe {
+        // The list can grow between calls, so retry with the size Windows asks for.
+        for _ in 0..4 {
+            let mut buffer = vec![0u64; size.div_ceil(8) as usize];
+            let first = buffer.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
+            let result = GetAdaptersAddresses(0, GAA_FLAG_SKIP_UNICAST, None, Some(first), &mut size);
+            if result == ERROR_BUFFER_OVERFLOW.0 {
+                continue;
+            }
+            if result != ERROR_SUCCESS.0 {
+                break;
+            }
+            let mut next = first;
+            while let Some(a) = next.as_ref() {
+                if a.OperStatus == IfOperStatusUp && a.IfType != IF_TYPE_SOFTWARE_LOOPBACK {
+                    adapters.push(Adapter {
+                        id: a.AdapterName.to_string().unwrap_or_default(),
+                        index: [a.Anonymous1.Anonymous.IfIndex, a.Ipv6IfIndex],
+                    });
+                }
+                next = a.Next;
+            }
+            break;
         }
     }
-    Ok(())
+    adapters
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn adapter_ids(family: &Family) -> Vec<String> {
+    let mut ids = Vec::new();
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(wide(family.key).as_ptr()), 0, KEY_READ, &mut key).is_err() {
+            return ids;
+        }
+        loop {
+            let mut name = [0u16; 256];
+            let mut len = name.len() as u32;
+            let name_ptr = windows::core::PWSTR(name.as_mut_ptr());
+            if RegEnumKeyExW(key, ids.len() as u32, name_ptr, &mut len, None, windows::core::PWSTR::null(), None, None).is_err() {
+                break;
+            }
+            ids.push(String::from_utf16_lossy(&name[..len as usize]));
+        }
+        let _ = RegCloseKey(key);
+    }
+    ids
+}
+
+fn name_server(family: &Family, id: &str) -> Option<String> {
+    let key = wide(&format!(r"{}\{id}", family.key));
+    let mut data = [0u16; 1024];
+    let mut size = std::mem::size_of_val(&data) as u32;
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(wide("NameServer").as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(data.as_mut_ptr() as *mut _),
+            Some(&mut size),
+        )
+    };
+    let end = data.iter().position(|c| *c == 0).unwrap_or(data.len());
+    result.is_ok().then(|| String::from_utf16_lossy(&data[..end]))
+}
+
+fn write_name_server(family: &Family, id: &str, value: &str) {
+    let key = wide(&format!(r"{}\{id}", family.key));
+    let data = wide(value);
+    let result = unsafe {
+        RegSetKeyValueW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(wide("NameServer").as_ptr()),
+            REG_SZ.0,
+            Some(data.as_ptr() as *const _),
+            (data.len() * 2) as u32,
+        )
+    };
+    if result.is_err() {
+        error!(adapter = %id, family = family.name, code = result.0, "Failed to write DNS setting");
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn parse(servers: &str) -> Vec<String> {
-        parse_static_dns(&format!(
-            "\nConfiguration for interface \"Ethernet\"\n    Statically Configured DNS Servers:    {servers}\n    Register with which suffix:           Primary only\n"
-        ))
-        .unwrap()
+    #[test]
+    fn splits_every_stored_format() {
+        assert_eq!(split_servers("9.9.9.9,8.8.8.8"), ["9.9.9.9", "8.8.8.8"]);
+        assert_eq!(split_servers("9.9.9.9 8.8.8.8"), ["9.9.9.9", "8.8.8.8"]);
+        assert!(split_servers("").is_empty());
     }
 
     #[test]
-    fn reads_every_static_server_and_ignores_our_own() {
-        assert_eq!(parse("9.9.9.9\n                                          8.8.8.8"), ["9.9.9.9", "8.8.8.8"]);
-        assert!(parse("127.0.0.1").is_empty());
-        assert_eq!(parse("None"), ["dhcp"]);
+    fn reads_adapters_that_windows_knows() {
+        let known = adapter_ids(&FAMILIES[0]);
+        for adapter in connected_adapters() {
+            assert!(known.iter().any(|id| id.eq_ignore_ascii_case(&adapter.id)), "{} not in registry", adapter.id);
+        }
     }
 }

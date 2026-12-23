@@ -112,6 +112,18 @@ pub fn default_rules() -> Vec<WfpRule> {
             .weight(15),
     );
 
+    // Connections to our own resolver pass the same firewall layer, so they need a permit too
+    for protocol in [WfpProtocol::Udp, WfpProtocol::Tcp] {
+        rules.push(
+            WfpRule::block(&format!("Permit DNS to the filter ({protocol:?})"))
+                .permit()
+                .ip(Ipv4Addr::LOCALHOST)
+                .port(53)
+                .protocol(protocol)
+                .weight(15),
+        );
+    }
+
     // Block all outbound DNS
     rules.push(
         WfpRule::block("Block outbound DNS (UDP)")

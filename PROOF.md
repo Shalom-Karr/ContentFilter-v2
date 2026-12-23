@@ -53,6 +53,9 @@ Points are taken from the phase headings of the build plan.
 - 2026-12-23: uninstall challenges stayed valid until midnight UTC instead of one hour.
 - 2026-12-23: the agent never stopped when asked, because the pause watcher ignored the stop signal. Every stop hung until the process was killed, which also left DNS pointing at the filter.
 - 2026-12-23: after a crash, firewall rules were added a second time and the first set could never be removed. A PC's own static DNS servers were also forgotten.
+- 2026-12-23: on a fresh Windows 11 VM the installer reported success but nothing was blocked. The watchdog and the registry guard recorded the PC's original DNS and restored it as soon as the filter changed it. One component now owns DNS. IPv6 DNS was never redirected either.
+- 2026-12-23: the firewall layer never started, because it was opened with an authentication mode Windows refuses. After the fix, 65 rules were present in the VM, and DNS lookups sent straight to outside servers failed.
+- 2026-12-23: blocked sites failed with "could not be resolved" instead of showing the block page, because IPv6 lookups were answered with an IPv4 record.
 - 2026-12-23: uninstall turned on WSL, Hyper-V and Windows Sandbox even on PCs that never had them.
 
 ## Corrections to the v0.3.0 test report (`screenshots/README.md`)

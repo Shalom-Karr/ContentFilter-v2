@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::watch;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::config::FilterConfig;
 use crate::pause::PauseManager;
@@ -22,6 +22,7 @@ pub use blocklist::BlockedDomainCache;
 pub use matcher::normalize_domain;
 
 const LISTS_DIR: &str = r"C:\ProgramData\ContentFilter\blocklists";
+const ADAPTER_CHECK_INTERVAL: Duration = Duration::from_secs(3);
 const LIST_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 fn build_blocklist(config: &FilterConfig) -> BlocklistManager {
@@ -66,17 +67,18 @@ pub async fn run(
 
     // Lists cached on disk are enough to start; waiting for downloads would leave the PC without DNS.
     let blocklist = Arc::new(build_blocklist(&config));
-    netcfg::redirect_all_adapters();
-
-    let bind_addr: SocketAddr = "127.0.0.1:53".parse().unwrap();
-    let server = DnsServer::with_cache(
-        bind_addr,
-        &config.dns_upstream,
-        blocklist.clone(),
-        blocked_cache,
-        pause,
-        shutdown_rx.clone(),
-    );
+    let server = |addr: &str| {
+        let addr: SocketAddr = addr.parse().unwrap();
+        let (lists, cache, pause) = (blocklist.clone(), blocked_cache.clone(), pause.clone());
+        DnsServer::with_cache(addr, &config.dns_upstream, lists, cache, pause, shutdown_rx.clone())
+    };
+    let (server, server_v6) = (server("127.0.0.1:53"), server("[::1]:53"));
+    let serve_v6 = async {
+        if let Err(e) = server_v6.run().await {
+            warn!(error = %e, "IPv6 DNS server failed");
+        }
+        std::future::pending::<()>().await
+    };
 
     tokio::select! {
         result = server.run() => {
@@ -84,12 +86,31 @@ pub async fn run(
                 error!(error = %e, "DNS server failed");
             }
         }
+        _ = serve_v6 => {}
+        _ = keep_adapters_redirected() => {}
         _ = keep_policy_current(&shared, &blocklist) => {}
         _ = shutdown_rx.changed() => {}
     }
 
     info!("DNS filter stopping, restoring network DNS");
     netcfg::restore_all_adapters();
+}
+
+/// The only code that sets DNS. Also covers networks joined later and settings changed by hand.
+async fn keep_adapters_redirected() {
+    let mut first = true;
+    loop {
+        let changes = netcfg::redirect_all_adapters();
+        if !first {
+            for change in changes {
+                if let Some(logger) = crate::logging::logger() {
+                    logger.log_bypass_attempt("dns_changed", &change, true);
+                }
+            }
+        }
+        first = false;
+        tokio::time::sleep(ADAPTER_CHECK_INTERVAL).await;
+    }
 }
 
 async fn keep_policy_current(shared: &SharedConfig, blocklist: &BlocklistManager) {

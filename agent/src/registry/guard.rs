@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -9,14 +8,12 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, WIN32_ERROR};
+use windows::Win32::Foundation::{ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Registry::*;
 
 const HOSTS_PATH: &str = r"C:\Windows\System32\drivers\etc\hosts";
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 
-const TCPIP_INTERFACES_PATH: &str =
-    r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces";
 const INTERNET_SETTINGS_PATH: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
@@ -32,18 +29,12 @@ impl fmt::Display for RegError {
 impl std::error::Error for RegError {}
 
 #[derive(Clone, Debug)]
-struct DnsBaseline {
-    nameservers: HashMap<String, String>,
-}
-
-#[derive(Clone, Debug)]
 struct ProxyBaseline {
     proxy_enable: u32,
     proxy_server: String,
 }
 
 pub struct RegistryGuard {
-    dns_baseline: DnsBaseline,
     proxy_baseline: ProxyBaseline,
     hosts_hash: String,
     hosts_backup: Vec<u8>,
@@ -59,7 +50,6 @@ fn win32_ok(err: WIN32_ERROR) -> Result<(), RegError> {
 
 impl RegistryGuard {
     pub fn capture_baseline() -> Result<Self, Box<dyn std::error::Error>> {
-        let dns_baseline = capture_dns_baseline()?;
         let proxy_baseline = capture_proxy_baseline()?;
 
         let hosts_data = fs::read(HOSTS_PATH).unwrap_or_default();
@@ -68,14 +58,12 @@ impl RegistryGuard {
         enforce_browser_policies();
 
         info!(
-            "Registry baseline captured: {} DNS interfaces, proxy_enable={}, hosts_hash={}",
-            dns_baseline.nameservers.len(),
+            "Registry baseline captured: proxy_enable={}, hosts_hash={}",
             proxy_baseline.proxy_enable,
             &hosts_hash[..16],
         );
 
         Ok(Self {
-            dns_baseline,
             proxy_baseline,
             hosts_hash,
             hosts_backup: hosts_data,
@@ -88,7 +76,6 @@ impl RegistryGuard {
         loop {
             tokio::select! {
                 _ = interval.tick() => {
-                    self.check_dns();
                     self.check_proxy();
                     self.check_hosts();
                     enforce_browser_policies();
@@ -97,32 +84,6 @@ impl RegistryGuard {
                     info!("Registry guard shutting down");
                     return;
                 }
-            }
-        }
-    }
-
-    fn check_dns(&self) {
-        let current = match capture_dns_baseline() {
-            Ok(b) => b,
-            Err(e) => {
-                warn!("Failed to read DNS registry: {e}");
-                return;
-            }
-        };
-
-        for (iface, expected_value) in &self.dns_baseline.nameservers {
-            let current_value = current.nameservers.get(iface);
-            if current_value.map(|v| v.as_str()) != Some(expected_value.as_str()) {
-                warn!(
-                    "DNS tamper detected on interface {iface}: {:?} -> {:?}, reverting",
-                    expected_value, current_value,
-                );
-                if let Err(e) = set_interface_nameserver(iface, expected_value) {
-                    error!("Failed to revert DNS for {iface}: {e}");
-                } else {
-                    info!("Reverted DNS for interface {iface}");
-                }
-                log_bypass("dns_registry_tamper", &format!("interface={iface}"));
             }
         }
     }
@@ -187,69 +148,6 @@ impl RegistryGuard {
             log_bypass("hosts_file_tamper", &format!("new_hash={}", &hash[..16]));
         }
     }
-}
-
-// --- DNS registry helpers ---
-
-fn capture_dns_baseline() -> Result<DnsBaseline, Box<dyn std::error::Error>> {
-    let mut nameservers = HashMap::new();
-
-    unsafe {
-        let mut interfaces_key = HKEY::default();
-        let subkey_wide = to_wide(TCPIP_INTERFACES_PATH);
-        win32_ok(RegOpenKeyExW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR::from_raw(subkey_wide.as_ptr()),
-            0,
-            KEY_READ,
-            &mut interfaces_key,
-        ))?;
-
-        let mut index = 0u32;
-        loop {
-            let mut name_buf = vec![0u16; 256];
-            let mut name_len = name_buf.len() as u32;
-
-            let result = RegEnumKeyExW(
-                interfaces_key,
-                index,
-                windows::core::PWSTR(name_buf.as_mut_ptr()),
-                &mut name_len,
-                None,
-                windows::core::PWSTR::null(),
-                None,
-                None,
-            );
-
-            if result == ERROR_NO_MORE_ITEMS {
-                break;
-            }
-            if result != ERROR_SUCCESS {
-                index += 1;
-                continue;
-            }
-
-            let iface_name = wide_to_string(&name_buf[..name_len as usize]);
-
-            let subkey_path = format!("{TCPIP_INTERFACES_PATH}\\{iface_name}");
-            if let Ok(value) = read_reg_string(HKEY_LOCAL_MACHINE, &subkey_path, "NameServer") {
-                if !value.is_empty() {
-                    nameservers.insert(iface_name, value);
-                }
-            }
-
-            index += 1;
-        }
-
-        let _ = RegCloseKey(interfaces_key);
-    }
-
-    Ok(DnsBaseline { nameservers })
-}
-
-fn set_interface_nameserver(iface: &str, value: &str) -> Result<(), RegError> {
-    let subkey = format!("{TCPIP_INTERFACES_PATH}\\{iface}");
-    write_reg_string(HKEY_LOCAL_MACHINE, &subkey, "NameServer", value)
 }
 
 // --- Proxy registry helpers ---
