@@ -6,7 +6,6 @@ obj/
 *.pdb
 *.o
 *.a
-Cargo.lock
 go.sum
 .vs/
 *.user
