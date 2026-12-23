@@ -27,8 +27,15 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const INSTALL_DIR: &str = r"C:\Program Files\ShalomKarr Filter";
 const DATA_DIR: &str = r"C:\ProgramData\ContentFilter";
 const BLOCKLISTS_DIR: &str = r"C:\ProgramData\ContentFilter\blocklists";
-const DOWNLOAD_BASE: &str =
-    "https://github.com/Shalom-Karr/ContentFilter-v2/releases/latest/download";
+// Test builds set these variables at compile time to use a local server.
+const SERVER: &str = match option_env!("FILTER_SERVER") {
+    Some(url) => url,
+    None => "https://filter.shalomkarr.com",
+};
+const DOWNLOAD_BASE: &str = match option_env!("FILTER_DOWNLOADS") {
+    Some(url) => url,
+    None => "https://github.com/Shalom-Karr/ContentFilter-v2/releases/latest/download",
+};
 
 // Control IDs
 const ID_EDIT_KEY: i32 = 101;
@@ -184,7 +191,7 @@ fn activate_key(key: &str) -> Result<ActivateResponse, String> {
     });
 
     let resp = client
-        .post("https://filter.shalomkarr.com/api/devices/activate")
+        .post(format!("{SERVER}/api/devices/activate"))
         .json(&body)
         .send()
         .map_err(|e| format!("Failed to reach server:\n{}", e))?;
@@ -628,12 +635,15 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
 
 /// Only SYSTEM and administrators may open the folder: it holds the device token and the certificate key.
 fn protect_data_dir() -> Result<(), String> {
-    let commands: [&[&str]; 2] = [
-        &["/setowner", "*S-1-5-32-544", "/T", "/C"],
-        &["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"],
+    let contents = format!(r"{DATA_DIR}\*");
+    let commands: [&[&str]; 3] = [
+        &[DATA_DIR, "/setowner", "*S-1-5-32-544", "/T"],
+        &[DATA_DIR, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"],
+        // Files someone placed here earlier would otherwise keep their own permissions.
+        &[&contents, "/reset", "/T"],
     ];
     for args in commands {
-        let out = Command::new("icacls").arg(DATA_DIR).args(args).creation_flags(CREATE_NO_WINDOW).output();
+        let out = Command::new("icacls").args(args).creation_flags(CREATE_NO_WINDOW).output();
         if !out.is_ok_and(|o| o.status.success()) {
             return Err(format!("Failed to protect {DATA_DIR}"));
         }
@@ -670,7 +680,7 @@ fn write_config(activation: &ActivateResponse) -> Result<(), String> {
         "device_id": activation.device_id,
         "account_id": activation.account_id,
         "device_token": activation.device_token,
-        "api_endpoint": "https://filter.shalomkarr.com",
+        "api_endpoint": SERVER,
         "dns_upstream": "1.1.1.3",
         "categories": ["Adult", "Gambling", "Malware", "Drugs", "Proxy"],
         "whitelisted_domains": [],

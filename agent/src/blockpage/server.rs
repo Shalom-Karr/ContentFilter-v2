@@ -108,6 +108,10 @@ async fn respond(
     let raw_path = parts.next().unwrap_or("/");
     let path = raw_path.split('?').next().unwrap_or(raw_path);
 
+    if method == "POST" && !is_same_site_json(request) {
+        return json_response(403, r#"{"error":"cross-site request refused"}"#);
+    }
+
     match (method, path) {
         ("POST", "/api/verify-pin") => handle_verify_pin(request, config),
         ("POST", "/api/pause") => handle_pause(request, config, pause).await,
@@ -276,6 +280,31 @@ async fn handle_request_unblock(request: &str, config: &FilterConfig) -> String 
     }
 }
 
+/// Any website can send requests to 127.0.0.1. Requiring JSON forces a CORS preflight, which this
+/// server never approves, and web origins must also match the page being served.
+fn is_same_site_json(request: &str) -> bool {
+    if !header(request, "content-type").is_some_and(|v| v.to_ascii_lowercase().starts_with("application/json")) {
+        return false;
+    }
+    match header(request, "origin") {
+        None => true,
+        Some(origin) if origin.starts_with("chrome-extension://") || origin.starts_with("moz-extension://") => true,
+        Some(origin) => origin
+            .split_once("://")
+            .is_some_and(|(_, host)| header(request, "host").is_some_and(|h| h.eq_ignore_ascii_case(host))),
+    }
+}
+
+fn header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
+    request
+        .lines()
+        .skip(1)
+        .take_while(|l| !l.is_empty())
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.trim())
+}
+
 /// The uninstaller asks here because only the agent can read the device token.
 async fn handle_uninstall(request: &str, config: &FilterConfig) -> String {
     #[derive(Deserialize)]
@@ -371,6 +400,19 @@ fn escape_js(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::config::FilterCategory;
+
+    #[test]
+    fn only_our_own_pages_may_post() {
+        let post = |headers: &str| is_same_site_json(&format!("POST /api/pause HTTP/1.1\r\nHost: bet.example\r\n{headers}\r\n{{}}"));
+        let json = "Content-Type: application/json\r\n";
+        assert!(post(json));
+        assert!(post(&format!("{json}Origin: https://bet.example\r\n")));
+        assert!(post(&format!("{json}Origin: chrome-extension://abc\r\n")));
+        assert!(!post(&format!("{json}Origin: https://evil.example\r\n")));
+        assert!(!post(&format!("{json}Origin: null\r\n")));
+        assert!(!post("Content-Type: text/plain\r\n"));
+        assert!(!post(""));
+    }
 
     #[tokio::test]
     async fn serves_the_block_page_when_headers_exceed_one_read() {
