@@ -144,6 +144,23 @@ export default {
       }
     }
 
+    // Serve extension CRX and update manifest
+    if (path === '/updates.xml' || path === '/shalomkarr-filter.crx') {
+      if (env.ASSETS) {
+        const assetUrl = new URL(path, request.url);
+        const assetResponse = await env.ASSETS.fetch(new Request(assetUrl.toString(), request));
+        if (assetResponse.status !== 404) {
+          const headers = new Headers(assetResponse.headers);
+          if (path.endsWith('.crx')) {
+            headers.set('Content-Type', 'application/x-chrome-extension');
+          } else if (path.endsWith('.xml')) {
+            headers.set('Content-Type', 'application/xml');
+          }
+          return new Response(assetResponse.body, { status: assetResponse.status, headers });
+        }
+      }
+    }
+
     // Everything else (including root /) shows the block page
     if (env.ASSETS) {
       const blockUrl = new URL('/index-block.html', request.url);

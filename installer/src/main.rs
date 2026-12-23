@@ -583,6 +583,9 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
     create_start_menu_shortcut().unwrap_or_else(|e| {
         tracing_note(&format!("Warning: failed to create Start Menu entry: {e}"));
     });
+    install_extension_policy().unwrap_or_else(|e| {
+        tracing_note(&format!("Warning: failed to set extension policy: {e}"));
+    });
     post_step(hwnd_raw, WM_STEP_DONE, 6);
 
     Ok(())
@@ -733,6 +736,10 @@ fn run_uninstall() {
     let start_menu = format!(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\ShalomKarr Filter");
     let _ = std::fs::remove_dir_all(&start_menu);
 
+    // Remove extension force-install policies
+    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist", "/f"]).output();
+    let _ = Command::new("reg").args(["delete", r"HKLM\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist", "/f"]).output();
+
     // Restore DNS settings
     let _ = Command::new("netsh").args(["interface", "ip", "set", "dns", "name=Ethernet", "source=dhcp"]).output();
     let _ = Command::new("netsh").args(["interface", "ip", "set", "dns", "name=Wi-Fi", "source=dhcp"]).output();
@@ -754,6 +761,28 @@ fn run_uninstall() {
 
 fn tracing_note(_msg: &str) {
     // Logging stub — messages are ignored in the GUI installer
+}
+
+fn install_extension_policy() -> Result<(), String> {
+    let ext_id = "oeimefkgdpkbmfmfdemdcdlbmhmlbjob";
+    let update_url = "https://filter.shalomkarr.com/updates.xml";
+    let force_install_value = format!("{ext_id};{update_url}");
+
+    // Chrome: force-install extension via ExtensionInstallForcelist
+    let _ = Command::new("reg").args([
+        "add", r"HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist",
+        "/v", "1",
+        "/t", "REG_SZ", "/d", &force_install_value, "/f",
+    ]).output();
+
+    // Edge: same policy
+    let _ = Command::new("reg").args([
+        "add", r"HKLM\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist",
+        "/v", "1",
+        "/t", "REG_SZ", "/d", &force_install_value, "/f",
+    ]).output();
+
+    Ok(())
 }
 
 fn create_start_menu_shortcut() -> Result<(), String> {

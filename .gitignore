@@ -22,3 +22,6 @@ dist/
 !.dev.vars.example
 .env*
 !.env.example
+
+# Extension CRX signing key (private — do not commit)
+extension/key.pem
