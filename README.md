@@ -22,7 +22,10 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Tamper-Resistant Watchdog** — Separate binary that monitors the agent; mutual heartbeat restarts either if killed
 - **Encrypted Config** — AES-256-GCM encryption with hardware-fingerprint-derived key (PBKDF2, 600K rounds)
 - **Config Hot-Reload** — Config changes from dashboard take effect within 2 minutes without service restart; watch-channel broadcasts to all subsystems
-- **Whitelist-Only Mode** — Optional mode that blocks all sites except those explicitly whitelisted
+- **Allowed Sites Only** — Optional mode that blocks all sites except those on the whitelist
+- **Safe Search** — On by default for Google, Bing, DuckDuckGo and YouTube (moderate), enforced through DNS
+- **No-Internet Hours** — Days and times without internet; whitelisted sites still open. Uses the manager's time zone, not the PC's
+- **Blocked Apps** — Programs named in the dashboard are closed whenever they are opened, without a restart
 - **Config Sync + Log Upload** — Pulls latest config from backend every 2 minutes; uploads activity logs every 15 minutes
 - **System Tray App** — Shows filter status, pause/resume toggle, dashboard shortcut; starts at login
 - **Browser Extension** — MV3 extension force-installed via enterprise policy on Chrome, Edge, Brave, Vivaldi, Opera (CRX), Firefox, and Zen (XPI); shows per-tab filter status with one-click unblock requests

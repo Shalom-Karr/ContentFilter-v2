@@ -5,7 +5,7 @@ use serde::Deserialize;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 
-use crate::config::{FilterCategory, FilterConfig};
+use crate::config::{FilterCategory, FilterConfig, Schedule};
 use crate::logging;
 use crate::pause::PauseManager;
 use crate::shared_config::SharedConfig;
@@ -29,6 +29,11 @@ struct Policy {
     blacklisted_domains: Vec<String>,
     blocked_apps: Vec<String>,
     whitelist_only: bool,
+    #[serde(default)]
+    schedules: Vec<Schedule>,
+    #[serde(default)]
+    utc_offset_minutes: i32,
+    safe_search: Option<bool>,
     pin_hash: Option<String>,
     max_pause_minutes: u32,
     pin_permissions: Vec<String>,
@@ -48,6 +53,9 @@ fn merge(current: &FilterConfig, revision: String, policy: Policy) -> FilterConf
         blacklisted_domains: policy.blacklisted_domains,
         blocked_apps: policy.blocked_apps,
         whitelist_only: policy.whitelist_only,
+        schedules: policy.schedules,
+        utc_offset_minutes: policy.utc_offset_minutes,
+        safe_search: policy.safe_search.unwrap_or(true),
         pin_hash: policy.pin_hash,
         max_pause_minutes: policy.max_pause_minutes,
         pin_permissions: policy.pin_permissions,
@@ -189,6 +197,9 @@ mod tests {
             "blacklisted_domains": ["github.com"],
             "blocked_apps": [],
             "whitelist_only": false,
+            "schedules": [{ "days": [5], "start": 1320, "end": 360 }],
+            "utc_offset_minutes": -300,
+            "safe_search": false,
             "pin_hash": "salt:hash",
             "max_pause_minutes": 30,
             "pin_permissions": ["pause"]
@@ -211,5 +222,6 @@ mod tests {
         assert_eq!(merged.blacklisted_domains, ["github.com"]);
         assert_eq!(merged.categories, [FilterCategory::Adult, FilterCategory::SocialMedia]);
         assert_eq!(merged.max_pause_minutes, 30);
+        assert_eq!((merged.schedules[0].start, merged.utc_offset_minutes, merged.safe_search), (1320, -300, false));
     }
 }

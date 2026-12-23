@@ -5,6 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Devices - ShalomKarr Filter</title>
 <link rel="stylesheet" href="style.css">
+<style>
+.hint{font-size:.875rem;color:var(--text-muted);margin-bottom:.5rem}
+.rule{display:flex;align-items:flex-start;gap:.75rem;min-height:44px;padding:.375rem 0}
+.rule .toggle-track{position:relative}
+.rule small{display:block;color:var(--text-muted);font-size:.8125rem}
+.schedule-add{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.75rem;margin-top:.75rem;font-size:.875rem}
+.schedule-add fieldset{border:0;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:.25rem .75rem;width:100%}
+.schedule-add fieldset label{display:inline-flex;align-items:center;gap:.375rem;min-height:44px}
+.schedule-add .form-input{width:auto}
+.domain-row .text{flex:1}
+</style>
 </head>
 <body>
 <div class="layout">
@@ -63,8 +74,38 @@
         </div>
 
         <div class="detail-section">
-          <h3>Filtering Categories</h3>
+          <h3>Blocked categories</h3>
           <div class="cat-grid" id="cat-grid"></div>
+        </div>
+
+        <div class="detail-section">
+          <h3>Browsing rules</h3>
+          <label class="toggle rule"><input type="checkbox" id="safe-search" onchange="saveSettings({ safe_search: this.checked })"><span class="toggle-track"></span>
+            <span><strong>Safe search</strong><small>Hides explicit results on Google, Bing, DuckDuckGo and YouTube.</small></span></label>
+          <label class="toggle rule"><input type="checkbox" id="whitelist-only" onchange="saveSettings({ whitelist_only: this.checked })"><span class="toggle-track"></span>
+            <span><strong>Allowed sites only</strong><small>Blocks every site that is not on the Whitelist below.</small></span></label>
+        </div>
+
+        <div class="detail-section">
+          <h3>No-internet hours</h3>
+          <p class="hint">Sites on the Whitelist still open during these hours. Times use your time zone: <span id="time-zone"></span>.</p>
+          <div class="domain-list" id="schedules"></div>
+          <form class="schedule-add" onsubmit="addSchedule(event)">
+            <fieldset id="schedule-days"><legend>Starting on</legend></fieldset>
+            <label>From <input type="time" class="form-input" id="schedule-start" value="22:00" required></label>
+            <label>Until <input type="time" class="form-input" id="schedule-end" value="06:00" required></label>
+            <button class="btn btn-primary btn-sm">Add hours</button>
+          </form>
+        </div>
+
+        <div class="detail-section">
+          <h3>Blocked apps</h3>
+          <p class="hint">Enter the program's file name, for example discord.exe. It is closed whenever someone opens it.</p>
+          <div class="domain-list" id="blocked-apps"></div>
+          <form class="domain-add" onsubmit="addApp(event)">
+            <input type="text" class="form-input" id="app-input" placeholder="discord.exe" aria-label="Program file name" required>
+            <button class="btn btn-primary btn-sm">Block app</button>
+          </form>
         </div>
 
         <div class="detail-section">
@@ -171,7 +212,12 @@
 </div>
 
 <script>
-const CATEGORIES = ['Adult', 'Gambling', 'Malware', 'SocialMedia', 'Drugs', 'Proxy'];
+const CATEGORIES = {
+  Adult: 'Adult', Gambling: 'Gambling', Malware: 'Malware', Drugs: 'Drugs', Proxy: 'VPNs and proxies', SocialMedia: 'Social media',
+  Streaming: 'Video and music', Gaming: 'Games', Dating: 'Dating', Chat: 'Chat', Violence: 'Violence',
+};
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MY_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 let currentDevice = null;
 
 (async () => {
@@ -278,10 +324,10 @@ async function selectDevice(id) {
     renderDeviceState(d);
     const enabledCats = settings.categories || [];
     const catGrid = document.getElementById('cat-grid');
-    catGrid.innerHTML = CATEGORIES.map(c => {
+    catGrid.innerHTML = Object.entries(CATEGORIES).map(([c, name]) => {
       const enabled = enabledCats.includes(c);
       return `<div class="cat-item">
-        <span>${c}</span>
+        <span>${name}</span>
         <label class="toggle"><input type="checkbox" ${enabled ? 'checked' : ''} onchange="toggleCategory('${c}', this.checked)"><span class="toggle-track"></span></label>
       </div>`;
     }).join('');
@@ -291,6 +337,13 @@ async function selectDevice(id) {
     document.getElementById('perm-whitelist').checked = perms.includes('whitelist');
     document.getElementById('perm-uninstall').checked = perms.includes('uninstall');
 
+    document.getElementById('safe-search').checked = settings.safe_search !== false;
+    document.getElementById('whitelist-only').checked = settings.whitelist_only === true;
+    document.getElementById('time-zone').textContent = (settings.timezone || MY_TIME_ZONE).replace(/_/g, ' ');
+    document.getElementById('schedule-days').innerHTML = '<legend>Starting on</legend>' +
+      DAYS.map((name, day) => `<label><input type="checkbox" value="${day}" checked> ${name}</label>`).join('');
+    renderSchedules(settings.schedules || []);
+    renderApps(settings.blocked_apps || []);
     renderDomainList('whitelist', settings.whitelisted_domains || []);
     renderDomainList('blacklist', settings.blacklisted_domains || []);
 
@@ -304,6 +357,80 @@ async function selectDevice(id) {
 function closeDetail() {
   document.getElementById('device-detail').style.display = 'none';
   currentDevice = null;
+}
+
+async function saveSettings(changes) {
+  if (!currentDevice) return false;
+  const device = currentDevice;
+  const settings = { ...parseSettings(device), ...changes };
+  try {
+    await API.put(`/devices/${device.id}`, { settings });
+    device.settings = settings;
+    refreshDeviceState();
+    return true;
+  } catch (e) {
+    ToastManager.error(e.message);
+    if (currentDevice === device) selectDevice(device.id);
+    return false;
+  }
+}
+
+function clock(minutes) {
+  return new Date(2000, 0, 1, 0, minutes).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+function renderRows(id, rows, empty, remove) {
+  document.getElementById(id).innerHTML = rows.map((text, i) =>
+    `<div class="domain-row"><span class="text">${escapeHtml(text)}</span><button class="btn btn-outline btn-sm" onclick="${remove}(${i})">Remove</button></div>`
+  ).join('') || `<div class="empty-state">${empty}</div>`;
+}
+
+function renderSchedules(list) {
+  renderRows('schedules', list.map(s => {
+    const days = s.days.length === 7 ? 'Every day' : s.days.map(d => DAYS[d]).join(', ');
+    return `${days}: ${clock(s.start)} until ${clock(s.end)}${s.end < s.start ? ' the next morning' : ''}`;
+  }), 'No hours set. The internet is on all day.', 'removeSchedule');
+}
+
+async function addSchedule(event) {
+  event.preventDefault();
+  const days = [...document.querySelectorAll('#schedule-days input:checked')].map(box => Number(box.value));
+  const [start, end] = ['schedule-start', 'schedule-end'].map(id => {
+    const [hours, minutes] = document.getElementById(id).value.split(':').map(Number);
+    return hours * 60 + minutes;
+  });
+  if (!days.length) return ToastManager.error('Pick at least one day.');
+  if (start === end) return ToastManager.error('The two times must be different.');
+  const settings = parseSettings(currentDevice);
+  const schedules = [...(settings.schedules || []), { days, start, end }];
+  if (await saveSettings({ schedules, timezone: settings.timezone || MY_TIME_ZONE })) renderSchedules(schedules);
+}
+
+async function removeSchedule(index) {
+  const schedules = (parseSettings(currentDevice).schedules || []).filter((_, i) => i !== index);
+  if (await saveSettings({ schedules })) renderSchedules(schedules);
+}
+
+function renderApps(list) {
+  renderRows('blocked-apps', list, 'No apps blocked.', 'removeApp');
+}
+
+async function addApp(event) {
+  event.preventDefault();
+  const input = document.getElementById('app-input');
+  const name = input.value.trim().toLowerCase().replace(/^.*[\\/]/, '');
+  if (!name) return;
+  const app = name.endsWith('.exe') ? name : `${name}.exe`;
+  const apps = [...new Set([...(parseSettings(currentDevice).blocked_apps || []), app])];
+  if (await saveSettings({ blocked_apps: apps })) {
+    input.value = '';
+    renderApps(apps);
+  }
+}
+
+async function removeApp(index) {
+  const apps = (parseSettings(currentDevice).blocked_apps || []).filter((_, i) => i !== index);
+  if (await saveSettings({ blocked_apps: apps })) renderApps(apps);
 }
 
 function renderDomainList(type, domains) {

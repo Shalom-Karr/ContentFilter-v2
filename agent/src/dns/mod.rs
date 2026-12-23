@@ -2,6 +2,7 @@ pub mod server;
 pub mod blocklist;
 pub mod matcher;
 pub mod netcfg;
+pub mod safesearch;
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -24,12 +25,15 @@ pub use matcher::normalize_domain;
 
 const LISTS_DIR: &str = r"C:\ProgramData\ContentFilter\blocklists";
 const ADAPTER_CHECK_INTERVAL: Duration = Duration::from_secs(3);
+const SCHEDULE_CHECK_INTERVAL: Duration = Duration::from_secs(10);
 const SERVER_RETRY_DELAY: Duration = Duration::from_secs(5);
 const LIST_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 fn build_blocklist(config: &FilterConfig) -> BlocklistManager {
     let blocklist = BlocklistManager::new();
     blocklist.set_whitelist_only(config.whitelist_only);
+    blocklist.set_safe_search(config.safe_search);
+    blocklist.set_off_hours(config.is_off_hours(chrono::Utc::now()));
 
     // Always whitelist the API endpoint so config sync works
     if !config.api_endpoint.is_empty() {
@@ -91,6 +95,7 @@ pub async fn run(
         _ = keep_adapters_redirected() => {}
         _ = follow_pause(&pause, &blocklist) => {}
         _ = keep_policy_current(&shared, &blocklist, &pause) => {}
+        _ = follow_schedules(&shared, &blocklist, &pause) => {}
         _ = shutdown_rx.changed() => {}
     }
 
@@ -102,7 +107,8 @@ pub async fn run(
 /// Drops what Windows and the firewall remember from before a policy or pause change.
 async fn forget_old_answers(pause: &PauseManager, blocklist: &BlocklistManager) {
     if !pause.is_paused().await {
-        gate::recheck(|domain| blocklist.is_blocked(domain).is_some());
+        // Safe answers are recorded under the safe name, so this drops the normal search addresses.
+        gate::recheck(|domain| blocklist.is_blocked(domain).is_some() || blocklist.safe_host(domain).is_some());
     }
     netcfg::flush_cache();
 }
@@ -111,6 +117,17 @@ async fn follow_pause(pause: &PauseManager, blocklist: &BlocklistManager) {
     loop {
         pause.changed().await;
         forget_old_answers(pause, blocklist).await;
+    }
+}
+
+async fn follow_schedules(shared: &SharedConfig, blocklist: &BlocklistManager, pause: &PauseManager) {
+    loop {
+        tokio::time::sleep(SCHEDULE_CHECK_INTERVAL).await;
+        let off = shared.current().is_off_hours(chrono::Utc::now());
+        if blocklist.set_off_hours(off) {
+            info!(off, "No-internet hours changed");
+            forget_old_answers(pause, blocklist).await;
+        }
     }
 }
 

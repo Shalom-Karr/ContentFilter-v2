@@ -7,7 +7,7 @@ use std::time::Instant;
 use tracing::{info, warn};
 
 use crate::config::FilterCategory;
-use crate::dns::matcher;
+use crate::dns::{matcher, safesearch};
 
 pub struct BlockedDomainCache {
     entries: RwLock<HashMap<String, (FilterCategory, Instant)>>,
@@ -42,6 +42,8 @@ pub struct BlocklistManager {
     whitelist: RwLock<HashSet<String>>,
     blacklist: RwLock<HashSet<String>>,
     whitelist_only: RwLock<bool>,
+    off_hours: RwLock<bool>,
+    safe_search: RwLock<bool>,
 }
 
 /// Encrypted DNS lets a browser skip the filter, so these are blocked whatever the categories are.
@@ -78,6 +80,8 @@ impl BlocklistManager {
             whitelist: RwLock::new(HashSet::new()),
             blacklist: RwLock::new(HashSet::new()),
             whitelist_only: RwLock::new(false),
+            off_hours: RwLock::new(false),
+            safe_search: RwLock::new(false),
         }
     }
 
@@ -135,10 +139,25 @@ impl BlocklistManager {
         *whitelist = next.whitelist.into_inner().unwrap();
         *blacklist = next.blacklist.into_inner().unwrap();
         *whitelist_only = next.whitelist_only.into_inner().unwrap();
+        *self.off_hours.write().unwrap() = next.off_hours.into_inner().unwrap();
+        *self.safe_search.write().unwrap() = next.safe_search.into_inner().unwrap();
     }
 
     pub fn set_whitelist_only(&self, enabled: bool) {
         *self.whitelist_only.write().unwrap() = enabled;
+    }
+
+    /// Returns true if this changed anything.
+    pub fn set_off_hours(&self, off: bool) -> bool {
+        std::mem::replace(&mut *self.off_hours.write().unwrap(), off) != off
+    }
+
+    pub fn set_safe_search(&self, enabled: bool) {
+        *self.safe_search.write().unwrap() = enabled;
+    }
+
+    pub fn safe_host(&self, domain: &str) -> Option<&'static str> {
+        if *self.safe_search.read().unwrap() { safesearch::safe_host(domain) } else { None }
     }
 
     pub fn add_whitelist(&self, domain: &str) {
@@ -170,7 +189,10 @@ impl BlocklistManager {
 
         // In whitelist-only mode, block everything not whitelisted
         if *self.whitelist_only.read().unwrap() {
-            return Some(FilterCategory::Adult);
+            return Some(FilterCategory::NotListed);
+        }
+        if *self.off_hours.read().unwrap() {
+            return Some(FilterCategory::OffHours);
         }
 
         let blacklist = self.blacklist.read().unwrap();
@@ -214,6 +236,9 @@ fn category_filename(cat: FilterCategory) -> &'static str {
         FilterCategory::Drugs => "drugs.txt",
         FilterCategory::Violence => "violence.txt",
         FilterCategory::Proxy => "proxy.txt",
+        FilterCategory::Dating => "dating.txt",
+        FilterCategory::Chat => "chat.txt",
+        FilterCategory::OffHours | FilterCategory::NotListed => "",
     }
 }
 
@@ -236,12 +261,15 @@ fn public_blocklist_urls(cat: FilterCategory) -> Vec<&'static str> {
         FilterCategory::Drugs => vec![
             "https://raw.githubusercontent.com/blocklistproject/Lists/master/drugs.txt",
         ],
-        FilterCategory::Streaming => vec![],
-        FilterCategory::Gaming => vec![],
-        FilterCategory::Violence => vec![],
+        FilterCategory::Streaming => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/audio-video/domains"],
+        FilterCategory::Gaming => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/games/domains"],
+        FilterCategory::Violence => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/agressif/domains"],
         FilterCategory::Proxy => vec![
             "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/doh-vpn-proxy-bypass-onlydomains.txt",
         ],
+        FilterCategory::Dating => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/dating/domains"],
+        FilterCategory::Chat => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/chat/domains"],
+        FilterCategory::OffHours | FilterCategory::NotListed => vec![],
     }
 }
 

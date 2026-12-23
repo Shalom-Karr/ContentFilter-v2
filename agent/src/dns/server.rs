@@ -14,6 +14,7 @@ const MAX_DNS_PACKET: usize = 4096;
 
 const DNS_HEADER_LEN: usize = 12;
 const DNS_TYPE_A: u16 = 1;
+const DNS_TYPE_AAAA: u16 = 28;
 const DNS_CLASS_IN: u16 = 1;
 
 pub struct DnsServer {
@@ -248,6 +249,16 @@ async fn handle_query(
             }
             return Ok(build_blocked_response(packet, id, question_end));
         }
+        if let Some(host) = blocklist.safe_host(&domain) {
+            let mut answer = build_empty_response(packet, id, question_end);
+            if qtype == DNS_TYPE_A || qtype == DNS_TYPE_AAAA {
+                let reply = forward_upstream(&build_query(id, host, qtype), primary, secondary).await?;
+                let addresses = answer_addresses(&reply);
+                crate::wfp::gate::allow(host, &addresses);
+                addresses.into_iter().for_each(|ip| add_address(&mut answer, ip));
+            }
+            return Ok(answer);
+        }
     }
 
     debug!(domain = %domain, "Forwarding upstream");
@@ -326,7 +337,6 @@ fn read_domain_name(
     Ok((domain, end_pos.unwrap_or(pos)))
 }
 
-#[allow(dead_code)]
 fn encode_domain_name(domain: &str) -> Vec<u8> {
     let mut out = Vec::new();
     for label in domain.split('.') {
@@ -373,6 +383,30 @@ fn build_empty_response(query: &[u8], id: u16, question_end: usize) -> Vec<u8> {
     resp
 }
 
+fn build_query(id: u16, domain: &str, qtype: u16) -> Vec<u8> {
+    let mut query = id.to_be_bytes().to_vec();
+    query.extend_from_slice(&[0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]);
+    query.extend_from_slice(&encode_domain_name(domain));
+    query.extend_from_slice(&qtype.to_be_bytes());
+    query.extend_from_slice(&DNS_CLASS_IN.to_be_bytes());
+    query
+}
+
+/// Appends an answer for the name in the question.
+fn add_address(resp: &mut Vec<u8>, ip: IpAddr) {
+    let (kind, data) = match ip {
+        IpAddr::V4(ip) => (DNS_TYPE_A, ip.octets().to_vec()),
+        IpAddr::V6(ip) => (DNS_TYPE_AAAA, ip.octets().to_vec()),
+    };
+    resp[7] += 1; // ANCOUNT
+    resp.extend_from_slice(&[0xC0, DNS_HEADER_LEN as u8]);
+    resp.extend_from_slice(&kind.to_be_bytes());
+    resp.extend_from_slice(&DNS_CLASS_IN.to_be_bytes());
+    resp.extend_from_slice(&60u32.to_be_bytes()); // TTL
+    resp.extend_from_slice(&(data.len() as u16).to_be_bytes());
+    resp.extend_from_slice(&data);
+}
+
 /// Sends IPv4 lookups to the block page. Other types get a valid empty answer: Windows treats an
 /// IPv4 record in reply to an IPv6 question as a failed lookup, and the block page never opens.
 fn build_blocked_response(query: &[u8], id: u16, question_end: usize) -> Vec<u8> {
@@ -380,16 +414,7 @@ fn build_blocked_response(query: &[u8], id: u16, question_end: usize) -> Vec<u8>
     if query[question_end - 4..question_end - 2] != DNS_TYPE_A.to_be_bytes() {
         return resp;
     }
-    resp[7] = 1; // ANCOUNT
-
-    // Answer: compression pointer to name at offset 12
-    resp.extend_from_slice(&[0xC0, 0x0C]);
-    resp.extend_from_slice(&DNS_TYPE_A.to_be_bytes());
-    resp.extend_from_slice(&DNS_CLASS_IN.to_be_bytes());
-    resp.extend_from_slice(&60u32.to_be_bytes()); // TTL 60s
-    resp.extend_from_slice(&4u16.to_be_bytes()); // RDLENGTH
-    resp.extend_from_slice(&[127, 0, 0, 1]); // block page IP
-
+    add_address(&mut resp, std::net::Ipv4Addr::LOCALHOST.into());
     resp
 }
 
@@ -482,6 +507,17 @@ mod tests {
     fn test_encode_domain_name() {
         let encoded = encode_domain_name("example.com");
         assert_eq!(encoded, vec![7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0]);
+    }
+
+    #[test]
+    fn safe_search_query_and_answer_are_well_formed() {
+        let query = build_query(7, "forcesafesearch.google.com", DNS_TYPE_AAAA);
+        assert_eq!(parse_question(&query).unwrap().0, "forcesafesearch.google.com");
+        let question = build_query(7, "www.google.com", DNS_TYPE_AAAA);
+        let mut answer = build_empty_response(&question, 7, question.len());
+        let ip: IpAddr = "2001:db8::7".parse().unwrap();
+        add_address(&mut answer, ip);
+        assert_eq!(answer_addresses(&answer), [ip]);
     }
 
     #[test]

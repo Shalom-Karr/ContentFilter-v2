@@ -43,6 +43,11 @@ pub struct FilterConfig {
     pub pin_hash: Option<String>,
     pub max_pause_minutes: u32,
     pub pin_permissions: Vec<String>,
+    /// The manager's time zone: any user can change the PC's own.
+    #[serde(default)]
+    pub utc_offset_minutes: i32,
+    #[serde(default = "on")]
+    pub safe_search: bool,
     #[serde(default)]
     pub whitelist_only: bool,
     #[serde(default)]
@@ -57,40 +62,24 @@ pub struct PauseState {
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// Hours without internet.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Schedule {
-    pub label: String,
-    pub days: Vec<u8>,       // 0=Sun .. 6=Sat
-    pub start_hour: u8,
-    pub start_minute: u8,
-    pub end_hour: u8,
-    pub end_minute: u8,
-    pub categories: Vec<FilterCategory>,
+    /// 0=Sun .. 6=Sat, the day the hours start on.
+    pub days: Vec<u8>,
+    /// Minutes after midnight. An end before the start means the next morning.
+    pub start: u16,
+    pub end: u16,
 }
 
 impl Schedule {
-    pub fn is_active_now(&self) -> bool {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        let secs = now.as_secs();
-
-        // Days since epoch (Thu=4). Weekday: 0=Sun..6=Sat
-        let day_of_week = ((secs / 86400 + 4) % 7) as u8;
-        if !self.days.contains(&day_of_week) {
-            return false;
+    fn covers(&self, day: u8, minute: u16) -> bool {
+        if self.start < self.end {
+            return self.days.contains(&day) && (self.start..self.end).contains(&minute);
         }
-
-        let time_of_day = secs % 86400;
-        let start = self.start_hour as u64 * 3600 + self.start_minute as u64 * 60;
-        let end = self.end_hour as u64 * 3600 + self.end_minute as u64 * 60;
-
-        if start <= end {
-            time_of_day >= start && time_of_day < end
-        } else {
-            // Wraps past midnight
-            time_of_day >= start || time_of_day < end
-        }
+        let started_today = self.days.contains(&day) && minute >= self.start;
+        let started_yesterday = self.days.contains(&((day + 6) % 7)) && minute < self.end;
+        started_today || started_yesterday
     }
 }
 
@@ -105,6 +94,16 @@ pub enum FilterCategory {
     Drugs,
     Violence,
     Proxy,
+    Dating,
+    Chat,
+    /// Blocked because it is a no-internet hour, not because of a list.
+    OffHours,
+    /// Blocked because only listed sites are allowed.
+    NotListed,
+}
+
+fn on() -> bool {
+    true
 }
 
 impl FilterConfig {
@@ -128,10 +127,20 @@ impl FilterConfig {
             pin_hash: None,
             max_pause_minutes: 0,
             pin_permissions: Vec::new(),
+            utc_offset_minutes: 0,
+            safe_search: true,
             whitelist_only: false,
             device_token: String::new(),
             revision: String::new(),
         }
+    }
+
+    pub fn is_off_hours(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        use chrono::{Datelike, Timelike};
+        let local = now + chrono::Duration::minutes(self.utc_offset_minutes as i64);
+        let day = local.weekday().num_days_from_sunday() as u8;
+        let minute = (local.hour() * 60 + local.minute()) as u16;
+        self.schedules.iter().any(|s| s.covers(day, minute))
     }
 
     pub fn config_path() -> PathBuf {
@@ -411,6 +420,21 @@ unsafe fn wmi_query_first(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overnight_hours_belong_to_the_day_they_start() {
+        let mut config = FilterConfig::safe_defaults();
+        config.utc_offset_minutes = -300;
+        config.schedules = vec![Schedule { days: vec![1], start: 22 * 60, end: 6 * 60 }];
+        let at = |time: &str| config.is_off_hours(time.parse().unwrap());
+        // 2026-12-21 is a Monday; times below are UTC, five hours ahead of the PC.
+        assert!(!at("2026-12-22T02:59:00Z"));
+        assert!(at("2026-12-22T03:00:00Z"));
+        assert!(at("2026-12-22T10:59:00Z"));
+        assert!(!at("2026-12-22T11:00:00Z"));
+        assert!(!at("2026-12-23T03:00:00Z"));
+        assert!(!at("2026-12-21T06:00:00Z"));
+    }
 
     #[test]
     fn key_derivation_is_repeatable_within_one_process() {

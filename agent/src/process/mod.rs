@@ -8,13 +8,18 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use tracing::info;
 
-use crate::config::FilterConfig;
+use crate::shared_config::SharedConfig;
 
-pub async fn run(config: Arc<FilterConfig>, shutdown_rx: &mut watch::Receiver<bool>) {
-    info!("Process monitor starting ({} blocked apps from config)", config.blocked_apps.len());
-
-    let monitor = ProcessMonitor::new(&config);
-
-    monitor.run(shutdown_rx).await;
-    info!("Process monitor stopped");
+pub async fn run(shared: Arc<SharedConfig>, shutdown_rx: &mut watch::Receiver<bool>) {
+    let mut config_rx = shared.subscribe();
+    loop {
+        let config = config_rx.borrow_and_update().clone();
+        info!("Process monitor watching for {} blocked apps", config.blocked_apps.len());
+        // A new monitor looks at every running program again, so a newly blocked one is closed too.
+        let monitor = ProcessMonitor::new(&config);
+        tokio::select! {
+            _ = monitor.run(shutdown_rx) => return,
+            _ = config_rx.changed() => {}
+        }
+    }
 }

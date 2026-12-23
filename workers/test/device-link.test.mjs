@@ -92,6 +92,30 @@ test('a dashboard change reaches the device and is confirmed back', async () => 
   assert.equal(seen.pin_hash, undefined);
 });
 
+test('safe search, schedules and apps reach the device in a usable form', async () => {
+  const d = await newDevice('controls');
+  const fresh = (await sync(d.token)).body.policy;
+  assert.equal(fresh.safe_search, true);
+  assert.deepEqual([fresh.schedules, fresh.utc_offset_minutes], [[], 0]);
+
+  await call('PUT', `/devices/${d.id}`, jwt('owner'), {
+    settings: {
+      safe_search: false, timezone: 'Asia/Kolkata', categories: ['Dating', 'OffHours'],
+      schedules: [{ days: [0, 6, 9], start: 1320, end: 360 }, { days: [1], start: 60, end: 60 }, { days: [1], start: -1, end: 5000 }, null],
+      blocked_apps: [' Discord ', 'C:\\Games\\Steam.EXE', 'steam.exe', ''],
+    },
+  });
+  const { policy } = (await sync(d.token)).body;
+  assert.equal(policy.safe_search, false);
+  assert.equal(policy.utc_offset_minutes, 330);
+  assert.deepEqual(policy.categories, ['Dating']);
+  assert.deepEqual(policy.schedules, [{ days: [0, 6], start: 1320, end: 360 }]);
+  assert.deepEqual(policy.blocked_apps, ['discord.exe', 'steam.exe']);
+
+  await call('PUT', `/devices/${d.id}`, jwt('owner'), { settings: { timezone: 'Not/AZone' } });
+  assert.equal((await sync(d.token)).body.policy.utc_offset_minutes, 0);
+});
+
 test('pause and resume reach the device as distinct commands', async () => {
   const d = await newDevice('pause');
   assert.equal((await sync(d.token)).body.pause, null);

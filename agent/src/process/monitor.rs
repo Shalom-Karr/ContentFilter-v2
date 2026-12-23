@@ -36,6 +36,14 @@ const DEFAULT_BLOCKED_EXES: &[&str] = &[
     "cloudflared.exe",
 ];
 
+/// Closing one of these stops Windows itself, or the filter.
+const NEVER_CLOSE: &[&str] = &[
+    "system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe",
+    "svchost.exe", "dwm.exe", "explorer.exe", "fontdrvhost.exe", "sihost.exe", "logonui.exe", "userinit.exe",
+    "content-filter-agent.exe", "content-filter-watchdog.exe", "shalomkarrfiltertray.exe",
+    "shalomkarrfiltersetup.exe",
+];
+
 pub struct ProcessMonitor {
     blocked_exes: RwLock<HashSet<String>>,
     blocked_paths: RwLock<Vec<String>>,
@@ -50,9 +58,8 @@ impl ProcessMonitor {
         for name in DEFAULT_BLOCKED_EXES {
             exes.insert(name.to_lowercase());
         }
-        for app in &config.blocked_apps {
-            exes.insert(app.to_lowercase());
-        }
+        exes.extend(config.blocked_apps.iter().map(|app| app.to_lowercase()));
+        exes.retain(|exe| !NEVER_CLOSE.contains(&exe.as_str()));
 
         let blocked_paths = vec![
             r"c:\program files\openvpn".to_string(),

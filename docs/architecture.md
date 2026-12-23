@@ -181,6 +181,27 @@ Allowed queries are forwarded to Cloudflare Family DNS:
 
 ---
 
+### Safe search
+
+`agent/src/dns/safesearch.rs` answers lookups for Google (all country sites), Bing, DuckDuckGo and YouTube with the address of their own safe version, for example `forcesafesearch.google.com`. YouTube uses the moderate setting. Other search engines are not covered.
+
+### No-internet hours
+
+The dashboard stores days, a start and an end, plus the manager's time zone. The server turns the time zone into `utc_offset_minutes` on every sync, because any Windows user can change the PC's own time zone. During these hours every site is blocked except whitelisted ones. The agent checks every 10 seconds, and open connections are ended.
+
+### Category lists
+
+| Category | Source |
+|---|---|
+| Adult, Gambling, Malware, Social media | StevenBlack hosts, OISD |
+| Drugs | The Block List Project |
+| VPNs and proxies | HaGeZi |
+| Video and music, Games, Dating, Chat, Violence | UT1 blacklists, Université Toulouse Capitole, CC BY-SA 4.0 |
+
+The Chat (268 sites) and Violence (360 sites) lists are small.
+
+---
+
 ## Layer 2: WFP Network Blocking
 
 WFP (Windows Filtering Platform) is a kernel-integrated firewall framework built into Windows. It operates at a lower level than application firewalls and cannot be bypassed by user-mode applications.
