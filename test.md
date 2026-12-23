@@ -367,25 +367,38 @@ This tests that dashboard changes take effect on the device without restarting t
 
 ---
 
-## Test 18: Browser Extension
+## Test 18: Browser Extension (Force-Installed)
 
-> Note: The extension needs to be sideloaded via `chrome://extensions` (or `edge://extensions`) → Developer mode → Load unpacked → select the `extension/` folder from the repo.
+The installer sets Chrome/Edge `ExtensionInstallForcelist` registry policy to auto-install the extension from `filter.shalomkarr.com`.
 
-1. Load the extension in Edge/Chrome
-2. **Screenshot** the extension in the extensions list → `18a-extension-loaded.png`
-3. Visit a blocked site (e.g., `http://pornhub.com`)
-4. Click the extension icon in the toolbar
-5. **Screenshot** the popup showing block status → `18b-extension-blocked.png`
-6. Visit an allowed site (e.g., `https://google.com`)
-7. Click the extension icon
-8. **Screenshot** the popup → `18c-extension-allowed.png`
-9. On a blocked page, click **Request Unblock** in the extension popup
-10. **Screenshot** → `18d-extension-unblock-request.png`
+1. Open Chrome or Edge — the extension should already be installed (force-install via policy)
+2. **Screenshot** the extension in the extensions list (`chrome://extensions` or `edge://extensions`) → `18a-extension-installed.png`
+3. Verify the extension shows the shield/lock icon (blue shield with white lock)
+4. **Screenshot** → `18b-extension-icon.png`
+5. Visit a blocked site (e.g., `http://pornhub.com`)
+6. Click the extension icon in the toolbar
+7. **Screenshot** the popup showing block status → `18c-extension-blocked.png`
+8. Visit an allowed site (e.g., `https://google.com`)
+9. Click the extension icon
+10. **Screenshot** the popup → `18d-extension-allowed.png`
+11. On a blocked page, click **Request Unblock** in the extension popup
+12. **Screenshot** → `18e-extension-unblock-request.png`
+13. Verify the force-install registry policy:
+    ```powershell
+    reg query "HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist" 2>$null
+    reg query "HKLM\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist" 2>$null
+    ```
+    **Screenshot** → `18f-extension-policy.png`
 
 **Expected**:
-- Extension popup shows current domain and filter status
+- Extension is automatically installed without user action (force-install policy)
+- Extension cannot be uninstalled by the user (managed by policy)
+- Popup shows current domain and filter status with shield icon
 - Badge updates based on block/allow state
 - Request Unblock sends a request (check dashboard unblock-requests page)
+- Registry policy shows extension ID `oeimefkgdpkbmfmfdemdcdlbmhmlbjob` with update URL
+
+> **Fallback**: If force-install doesn't work (e.g., Chrome not picking up policy after install), verify the registry key exists and restart Chrome. If still not working, sideload manually: `chrome://extensions` → Developer mode → Load unpacked → select `C:\Program Files\ShalomKarr Filter\extension\`
 
 ---
 
@@ -505,6 +518,10 @@ This tests that dashboard changes take effect on the device without restarting t
    Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter"
    Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -Name "ShalomKarrFilterTray" -ErrorAction SilentlyContinue
 
+   # Extension policy removed
+   reg query "HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist" 2>$null
+   reg query "HKLM\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist" 2>$null
+
    # DNS restored
    nslookup google.com
    ```
@@ -521,7 +538,7 @@ This tests that dashboard changes take effect on the device without restarting t
 - Services stopped and deleted
 - `C:\Program Files\ShalomKarr Filter` removed
 - `C:\ProgramData\ContentFilter` removed
-- Registry entries cleaned (uninstall key + tray Run key)
+- Registry entries cleaned (uninstall key + tray Run key + extension force-install policy)
 - DNS reverts to normal (internet works)
 - Previously blocked sites load normally
 - Tray app killed and removed

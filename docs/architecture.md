@@ -737,14 +737,26 @@ Every **15 minutes**, the agent compresses recent logs and uploads them to the b
 
 ## Browser Extension
 
-Chrome/Edge MV3 extension for per-tab filter visibility:
+Chrome/Edge MV3 extension for per-tab filter visibility, force-installed via enterprise policy:
 
 - **Manifest V3** — service worker (`background.js`) + popup UI (`popup.html`)
 - **Badge:** Updates based on pause status from `http://127.0.0.1/api/pause-status`
 - **Popup:** Shows current domain, filter status (active/paused), and block state
 - **Request Unblock:** Sends domain to `http://127.0.0.1/api/request-unblock`, which the agent forwards to the backend for admin review
 - **Host permissions:** `http://127.0.0.1/*` only (communicates with the local agent)
-- **Sideloading:** Currently loaded via developer mode; future: force-installed via Chrome/Edge registry policy
+- **Icons:** Blue shield with white lock (16, 48, 128px PNGs)
+
+### Force-Install via Enterprise Policy
+
+The extension is packed as a CRX2 file, signed with a persistent RSA key, and hosted on the backend:
+
+1. **Build:** `node extension/build-crx.js` generates `key.pem` (first run), packs `dashboard/shalomkarr-filter.crx`, writes `dashboard/updates.xml`, and outputs the extension ID
+2. **Hosting:** Worker serves `/shalomkarr-filter.crx` (Content-Type: `application/x-chrome-extension`) and `/updates.xml` (Content-Type: `application/xml`)
+3. **Policy:** Installer writes `ExtensionInstallForcelist` registry key for both Chrome and Edge:
+   - `HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist\1` = `<extension-id>;https://filter.shalomkarr.com/updates.xml`
+   - `HKLM\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist\1` = same
+4. **Result:** Chrome/Edge auto-install the extension on next launch; user cannot uninstall it (managed by policy)
+5. **Uninstall:** The uninstaller removes the `ExtensionInstallForcelist` registry keys
 
 ---
 

@@ -25,7 +25,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Whitelist-Only Mode** — Optional mode that blocks all sites except those explicitly whitelisted
 - **Config Sync + Log Upload** — Pulls latest config from backend every 2 minutes; uploads activity logs every 15 minutes
 - **System Tray App** — Shows filter status, pause/resume toggle, dashboard shortcut; starts at login
-- **Browser Extension** — Chrome/Edge MV3 extension showing per-tab filter status with one-click unblock requests
+- **Browser Extension** — Chrome/Edge MV3 extension force-installed via enterprise policy (CRX signed + hosted); shows per-tab filter status with one-click unblock requests
 - **Admin Dashboard** — Web UI at filter.shalomkarr.com/admin with device management, PIN config, activity logs, unblock request review
 - **Role-Based Access** — Super Admin + IT Partners (manually approved sub-admins who manage their own devices)
 - **Uninstall Protection** — Challenge/response codes (HMAC-SHA256, 8-digit, 1-hour expiry); PIN allows temporary pause but cannot uninstall
