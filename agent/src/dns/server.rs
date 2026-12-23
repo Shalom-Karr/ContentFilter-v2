@@ -1,20 +1,32 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
 
 use crate::dns::blocklist::{BlockedDomainCache, BlocklistManager};
+use crate::dns::netcfg;
 use crate::pause::PauseManager;
 
-const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
-/// Answers without any filtering of its own, unlike the family service.
-const PLAIN_UPSTREAM: [SocketAddr; 2] = [
-    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53),
-    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 0, 0, 1)), 53),
-];
+const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(4);
+/// How long to wait before also asking the next server.
+const PATIENCE: Duration = Duration::from_millis(700);
+const AVOID_SILENT: Duration = Duration::from_secs(30);
+const RCODE_SERVFAIL: u8 = 2;
+const RCODE_REFUSED: u8 = 5;
+
+const fn server(a: u8, b: u8, c: u8, d: u8) -> SocketAddr {
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(a, b, c, d)), 53)
+}
+
+/// OpenDNS FamilyShield: another company, for when the usual family service cannot be reached.
+const FAMILY_SPARE: SocketAddr = server(208, 67, 222, 123);
+/// Answer without any filtering of their own, unlike the family services.
+const PLAIN_UPSTREAM: [SocketAddr; 4] = [server(1, 1, 1, 1), server(1, 0, 0, 1), server(9, 9, 9, 10), server(8, 8, 8, 8)];
+
+static SILENT: Mutex<Vec<(SocketAddr, Instant)>> = Mutex::new(Vec::new());
 const MAX_DNS_PACKET: usize = 4096;
 
 const DNS_HEADER_LEN: usize = 12;
@@ -245,8 +257,13 @@ async fn handle_query(
     }
 
     let paused = pause.is_paused().await;
-    let [primary, secondary] =
-        if !paused && blocklist.wants_family_dns(&domain) { [primary, secondary] } else { PLAIN_UPSTREAM };
+    let mut upstream = if !paused && blocklist.wants_family_dns(&domain) {
+        vec![primary, secondary, FAMILY_SPARE]
+    } else {
+        PLAIN_UPSTREAM.to_vec()
+    };
+    // Some hotels, schools and sign-in pages allow only their own server. Our lists still apply to its answers.
+    upstream.extend(netcfg::network_servers().iter().map(|ip| SocketAddr::new((*ip).into(), 53)));
     if !paused {
         if let Some(category) = blocklist.is_blocked(&domain) {
             info!(domain = %domain, category = ?category, "Blocked");
@@ -260,7 +277,8 @@ async fn handle_query(
         if let Some(host) = blocklist.safe_host(&domain) {
             let mut answer = build_empty_response(packet, id, question_end);
             if qtype == DNS_TYPE_A || qtype == DNS_TYPE_AAAA {
-                let reply = forward_upstream(&build_query(id, host, qtype), primary, secondary).await?;
+                let reply = forward_upstream(&build_query(id, host, qtype), &upstream).await;
+                answer[3] |= reply[3] & RCODE_SERVFAIL;
                 let addresses = answer_addresses(&reply);
                 crate::wfp::gate::allow(host, &addresses);
                 addresses.into_iter().for_each(|ip| add_address(&mut answer, ip));
@@ -270,7 +288,7 @@ async fn handle_query(
     }
 
     debug!(domain = %domain, "Forwarding upstream");
-    let response = forward_upstream(packet, primary, secondary).await?;
+    let response = forward_upstream(packet, &upstream).await;
     crate::wfp::gate::allow(&domain, &answer_addresses(&response));
     Ok(response)
 }
@@ -426,35 +444,80 @@ fn build_blocked_response(query: &[u8], id: u16, question_end: usize) -> Vec<u8>
     resp
 }
 
-async fn forward_upstream(
-    query: &[u8],
-    primary: SocketAddr,
-    secondary: SocketAddr,
-) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
-    match forward_to(query, primary).await {
-        Ok(resp) => Ok(resp),
-        Err(e) => {
-            warn!(
-                primary = %primary,
-                error = %e,
-                "Primary upstream failed, trying secondary"
-            );
-            forward_to(query, secondary).await
+/// Asks one server after another until one answers, and never fails: programs get an error reply
+/// at once instead of waiting for an answer that is not coming.
+async fn forward_upstream(query: &[u8], servers: &[SocketAddr]) -> Vec<u8> {
+    match ask_in_turn(query, by_recent_health(servers)).await {
+        Some(reply) => reply,
+        None => {
+            warn!("No DNS server answered");
+            let id = u16::from_be_bytes([query[0], query[1]]);
+            let end = parse_question(query).map_or(query.len(), |(_, _, _, end)| end);
+            let mut reply = build_empty_response(query, id, end);
+            reply[3] |= RCODE_SERVFAIL;
+            reply
         }
     }
 }
 
-async fn forward_to(
-    query: &[u8],
-    upstream: SocketAddr,
-) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
-    let sock = UdpSocket::bind("0.0.0.0:0").await?;
-    sock.send_to(query, upstream).await?;
+/// Servers that recently stayed silent go last, so one that is down does not slow every lookup.
+fn by_recent_health(servers: &[SocketAddr]) -> Vec<SocketAddr> {
+    let silent = SILENT.lock().unwrap();
+    let mut servers = servers.to_vec();
+    servers.sort_by_key(|s| silent.iter().any(|(server, since)| server == s && since.elapsed() < AVOID_SILENT));
+    servers
+}
 
+async fn ask_in_turn(query: &[u8], servers: Vec<SocketAddr>) -> Option<Vec<u8>> {
+    let mut asked: Vec<SocketAddr> = Vec::new();
+    let mut asks = tokio::task::JoinSet::new();
+    let mut next_at = Instant::now();
+    loop {
+        let more = asked.len() < servers.len();
+        tokio::select! {
+            _ = tokio::time::sleep_until(next_at.into()), if more => {
+                let server = servers[asked.len()];
+                asked.push(server);
+                let query = query.to_vec();
+                asks.spawn(async move { (server, ask(&query, server).await) });
+                next_at = Instant::now() + PATIENCE;
+            }
+            Some(done) = asks.join_next(), if !asks.is_empty() => match done {
+                Ok((server, Ok(reply))) => {
+                    let mut silent = SILENT.lock().unwrap();
+                    silent.retain(|(s, since)| *s != server && !asked.contains(s) && since.elapsed() < AVOID_SILENT);
+                    silent.extend(asked.iter().take_while(|s| **s != server).map(|s| (*s, Instant::now())));
+                    return Some(reply);
+                }
+                Ok((server, Err(e))) => {
+                    debug!(%server, error = %e, "DNS server did not help");
+                    next_at = Instant::now();
+                }
+                Err(_) => next_at = Instant::now(),
+            },
+            else => return None,
+        }
+    }
+}
+
+async fn ask(query: &[u8], server: SocketAddr) -> std::io::Result<Vec<u8>> {
+    let socket = UdpSocket::bind("0.0.0.0:0").await?;
+    // Connected, so Windows drops replies from anyone else.
+    socket.connect(server).await?;
+    socket.send(query).await?;
     let mut buf = vec![0u8; MAX_DNS_PACKET];
-    let len = tokio::time::timeout(UPSTREAM_TIMEOUT, sock.recv(&mut buf)).await??;
-    buf.truncate(len);
-    Ok(buf)
+    let deadline = tokio::time::Instant::now() + UPSTREAM_TIMEOUT;
+    loop {
+        let len = tokio::time::timeout_at(deadline, socket.recv(&mut buf)).await??;
+        if len < DNS_HEADER_LEN || buf[..2] != query[..2] || buf[2] & 0x80 == 0 {
+            continue;
+        }
+        if matches!(buf[3] & 0x0F, RCODE_SERVFAIL | RCODE_REFUSED) {
+            return Err(std::io::Error::other("the server could not look it up"));
+        }
+        buf.truncate(len);
+        return Ok(buf);
+    }
 }
 
 #[cfg(test)]
@@ -526,6 +589,43 @@ mod tests {
         let ip: IpAddr = "2001:db8::7".parse().unwrap();
         add_address(&mut answer, ip);
         assert_eq!(answer_addresses(&answer), [ip]);
+    }
+
+    #[tokio::test]
+    async fn a_silent_or_lying_server_does_not_cost_the_answer() {
+        async fn fake(reply: impl Fn(&mut Vec<u8>) -> bool + Send + 'static) -> SocketAddr {
+            let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let address = socket.local_addr().unwrap();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 512];
+                while let Ok((len, from)) = socket.recv_from(&mut buf).await {
+                    let mut answer = buf[..len].to_vec();
+                    answer[2] |= 0x80;
+                    if reply(&mut answer) {
+                        let _ = socket.send_to(&answer, from).await;
+                    }
+                }
+            });
+            address
+        }
+        let query = build_test_query("example.com");
+        let silent = fake(|_| false).await;
+        let wrong_id = fake(|a| { a[0] ^= 1; true }).await;
+        let refuses = fake(|a| { a[3] |= RCODE_REFUSED; true }).await;
+        let good = fake(|_| true).await;
+
+        let started = Instant::now();
+        let reply = forward_upstream(&query, &[silent, wrong_id, refuses, good]).await;
+        assert_eq!((&reply[..2], reply[3] & 0x0F), (&query[..2], 0));
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        // The silent ones are now asked last.
+        let started = Instant::now();
+        forward_upstream(&query, &[silent, wrong_id, good]).await;
+        assert!(started.elapsed() < PATIENCE);
+
+        let failed = forward_upstream(&query, &[refuses]).await;
+        assert_eq!((&failed[..2], failed[3] & 0x0F), (&query[..2], RCODE_SERVFAIL));
     }
 
     #[test]

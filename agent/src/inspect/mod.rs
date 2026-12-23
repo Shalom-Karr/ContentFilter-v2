@@ -41,8 +41,9 @@ pub const PROXY_ADDR: &str = "127.0.0.1:17443";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const CHECK_INTERVAL: Duration = Duration::from_secs(10);
 const LIST_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
-const BANKS_FILE: &str = r"C:\ProgramData\ContentFilter\blocklists\banks.txt";
-const BANKS_URL: &str = "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/bank/domains";
+const LISTS_DIR: &str = r"C:\ProgramData\ContentFilter\blocklists";
+pub const BANKS: &str = "banks.txt";
+pub const BANKS_URL: &str = "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/bank/domains";
 /// Never read, on top of the downloaded list of banks. Whole endings such as `gov` count too.
 const PRIVATE_SITES: [&str; 26] = [
     "gov", "mil", "bank", "health", "nhs.uk", "paypal.com", "venmo.com", "stripe.com", "intuit.com", "plaid.com",
@@ -157,7 +158,10 @@ fn decode_path(path: &str) -> String {
 
 /// The list of banks, refreshed daily. None until there is one: without it nothing may be inspected.
 async fn bank_list() -> Option<Vec<String>> {
-    let path = Path::new(BANKS_FILE);
+    let path = &Path::new(LISTS_DIR).join(BANKS);
+    if crate::lists::refresh(Path::new(LISTS_DIR), &[BANKS], false).await.is_some() {
+        return blocklist::parse_domain_file(path).ok().filter(|banks| !banks.is_empty());
+    }
     let age = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok());
     if age.is_none_or(|age| age > LIST_MAX_AGE) {
         let download = async { crate::sync::http_client().get(BANKS_URL).send().await?.error_for_status()?.text().await };

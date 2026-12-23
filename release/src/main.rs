@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use filter_release::{sha384, Manifest, FILES, MANIFEST, SIGNATURE, VERSION};
+use filter_release::{sha384, Manifest, FILES, LISTS, LISTS_SIGNATURE, MANIFEST, SIGNATURE, VERSION};
 use ring::rand::SystemRandom;
 use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P384_SHA384_ASN1_SIGNING as ALGORITHM};
 
@@ -14,7 +14,8 @@ fn main() -> Result<()> {
         ["new-key", key_file] => new_key(Path::new(key_file)),
         ["sign", key_file, folder] => sign(Path::new(key_file), Path::new(folder), VERSION),
         ["sign", key_file, folder, version] => sign(Path::new(key_file), Path::new(folder), version),
-        _ => Err("usage: release-sign new-key <key file> | sign <key file> <folder> [version]".into()),
+        ["lists", key_file, folder, version] => sign_lists(Path::new(key_file), Path::new(folder), version),
+        _ => Err("usage: release-sign new-key <key file> | sign <key file> <folder> [version] | lists <key file> <folder> <year.month.day>".into()),
     }
 }
 
@@ -40,16 +41,29 @@ fn load(key_file: &Path, rng: &SystemRandom) -> Result<EcdsaKeyPair> {
 }
 
 fn sign(key_file: &Path, folder: &Path, version: &str) -> Result<()> {
+    sign_files(key_file, folder, version, FILES.map(String::from).to_vec(), [MANIFEST, SIGNATURE])
+}
+
+fn sign_lists(key_file: &Path, folder: &Path, version: &str) -> Result<()> {
+    let mut names = Vec::new();
+    for file in std::fs::read_dir(folder)? {
+        names.extend(file?.file_name().into_string().ok().filter(|name| name.ends_with(".txt")));
+    }
+    sign_files(key_file, folder, version, names, [LISTS, LISTS_SIGNATURE])
+}
+
+fn sign_files(key_file: &Path, folder: &Path, version: &str, names: Vec<String>, [list, signature_file]: [&str; 2]) -> Result<()> {
     let rng = SystemRandom::new();
     let key = load(key_file, &rng)?;
     let mut files = std::collections::BTreeMap::new();
-    for name in FILES {
-        files.insert(name.to_string(), sha384(&std::fs::read(folder.join(name)).map_err(|e| format!("{name}: {e}"))?));
+    for name in names {
+        let data = std::fs::read(folder.join(&name)).map_err(|e| format!("{name}: {e}"))?;
+        files.insert(name, sha384(&data));
     }
     let json = serde_json::to_vec_pretty(&Manifest { version: version.into(), files })?;
     let signature = key.sign(&rng, &json).map_err(|_| "could not sign")?;
-    std::fs::write(folder.join(MANIFEST), &json)?;
-    std::fs::write(folder.join(SIGNATURE), signature.as_ref())?;
+    std::fs::write(folder.join(list), &json)?;
+    std::fs::write(folder.join(signature_file), signature.as_ref())?;
     println!("signed version {version}");
     Ok(())
 }

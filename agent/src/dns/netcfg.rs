@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 use std::process::Command;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use tracing::{error, info, warn};
 use windows::core::PCWSTR;
@@ -193,7 +196,29 @@ fn adapter_ids(family: &Family) -> Vec<String> {
     ids
 }
 
+/// The servers the connected networks gave out by themselves (DHCP). Reread every few seconds.
+pub fn network_servers() -> Vec<Ipv4Addr> {
+    static KNOWN: Mutex<Option<(Instant, Vec<Ipv4Addr>)>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap();
+    if let Some((read, servers)) = known.as_ref() {
+        if read.elapsed() < Duration::from_secs(5) {
+            return servers.clone();
+        }
+    }
+    let mut servers: Vec<Ipv4Addr> = Vec::new();
+    for adapter in connected_adapters() {
+        let value = adapter_value(&FAMILIES[0], &adapter.id, "DhcpNameServer").unwrap_or_default();
+        servers.extend(split_servers(&value).iter().filter_map(|s| s.parse::<Ipv4Addr>().ok()).filter(|ip| !ip.is_loopback()));
+    }
+    *known = Some((Instant::now(), servers.clone()));
+    servers
+}
+
 fn name_server(family: &Family, id: &str) -> Option<String> {
+    adapter_value(family, id, "NameServer")
+}
+
+fn adapter_value(family: &Family, id: &str, value: &str) -> Option<String> {
     let key = wide(&format!(r"{}\{id}", family.key));
     let mut data = [0u16; 1024];
     let mut size = std::mem::size_of_val(&data) as u32;
@@ -201,7 +226,7 @@ fn name_server(family: &Family, id: &str) -> Option<String> {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
             PCWSTR(key.as_ptr()),
-            PCWSTR(wide("NameServer").as_ptr()),
+            PCWSTR(wide(value).as_ptr()),
             RRF_RT_REG_SZ,
             None,
             Some(data.as_mut_ptr() as *mut _),

@@ -238,7 +238,7 @@ impl BlocklistManager {
     }
 }
 
-fn category_filename(cat: FilterCategory) -> &'static str {
+pub fn category_filename(cat: FilterCategory) -> &'static str {
     match cat {
         FilterCategory::Adult => "adult.txt",
         FilterCategory::Gambling => "gambling.txt",

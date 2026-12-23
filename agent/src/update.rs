@@ -21,7 +21,7 @@ const FOLDER: &str = r"C:\ProgramData\ContentFilter\update";
 const RESULT_FILE: &str = r"C:\ProgramData\ContentFilter\update-result.json";
 const FIRST_CHECK: Duration = Duration::from_secs(5 * 60);
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+pub(crate) const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const INSTALL_TIME: Duration = Duration::from_secs(10 * 60);
 const RETRY_FAILED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -43,7 +43,7 @@ impl From<String> for Problem {
     }
 }
 
-fn report(kind: &str, text: &str) {
+pub(crate) fn report(kind: &str, text: &str) {
     info!("{kind}: {text}");
     if let Some(logger) = crate::logging::logger() {
         logger.log_service_event(kind, text);
@@ -77,7 +77,7 @@ fn failed_recently(version: &str) -> bool {
         && last_outcome().is_some_and(|o| o.error.is_some() && o.version == version)
 }
 
-async fn download(client: &reqwest::Client, name: &str) -> Result<Vec<u8>, String> {
+pub(crate) async fn download(client: &reqwest::Client, name: &str) -> Result<Vec<u8>, String> {
     let fetch = async { client.get(format!("{DOWNLOAD_BASE}/{name}")).send().await?.error_for_status()?.bytes().await };
     fetch.await.map(|b| b.to_vec()).map_err(|e| format!("{name}: {e}"))
 }

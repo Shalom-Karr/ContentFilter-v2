@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
-use windows::Win32::Foundation::{CloseHandle, MAX_PATH};
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -17,6 +17,7 @@ use windows::Win32::System::Threading::{
 };
 
 use super::hasher::FileHasher;
+use super::identity;
 use crate::config::FilterConfig;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -29,11 +30,21 @@ const DEFAULT_BLOCKED_EXES: &[&str] = &[
     "expressvpn.exe",
     "proxifier.exe",
     "psiphon.exe",
+    "psiphon3.exe",
+    "psiphon-tunnel-core.exe",
+    "lyrebird.exe",
     "ultrasurf.exe",
     "lantern.exe",
     "dnscrypt-proxy.exe",
     "stubby.exe",
     "cloudflared.exe",
+];
+
+/// Part of the company name in the signature. These programs reach the internet through addresses shared
+/// with ordinary sites, so the firewall cannot tell them apart, and their files are easily renamed.
+const BLOCKED_SIGNERS: &[&str] = &[
+    "psiphon", "ultrareach", "tor project", "nordvpn", "expressvpn", "mullvad", "surfshark", "openvpn", "wireguard",
+    "windscribe", "private internet access", "cyberghost", "tunnelbear", "ipvanish", "anchorfree",
 ];
 
 /// Closing one of these stops Windows itself, or the filter.
@@ -193,6 +204,22 @@ impl ProcessMonitor {
             }
         }
 
+        if let Some(name) = identity::original_name(&full_path) {
+            if self.blocked_exes.read().is_ok_and(|exes| exes.contains(&name)) {
+                info!("Blocked renamed process: {exe_name} is {name} (PID {pid})");
+                self.kill_process(pid, &exe_name, &format!("renamed {name}"));
+                return;
+            }
+        }
+
+        if let Some(company) = identity::signer(&full_path) {
+            if BLOCKED_SIGNERS.iter().any(|blocked| company.to_lowercase().contains(blocked)) {
+                info!("Blocked process by maker: {exe_name} from {company} (PID {pid})");
+                self.kill_process(pid, &exe_name, &format!("made by {company}"));
+                return;
+            }
+        }
+
         // Check SHA-256 hash
         if let Ok(hashes) = self.blocked_hashes.read() {
             if !hashes.is_empty() {
@@ -237,7 +264,8 @@ impl ProcessMonitor {
 fn get_process_path(pid: u32) -> Option<PathBuf> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_INFORMATION, false, pid).ok()?;
-        let mut buffer = vec![0u16; MAX_PATH as usize];
+        // Longer than MAX_PATH, or a program in a deep folder would escape every check.
+        let mut buffer = vec![0u16; 32 * 1024];
         let mut size = buffer.len() as u32;
         let result = QueryFullProcessImageNameW(
             handle,

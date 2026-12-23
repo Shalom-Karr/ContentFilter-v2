@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MANIFEST: &str = "update.json";
 pub const SIGNATURE: &str = "update.json.sig";
+/// Category lists are signed on their own, so they can change without a new program version.
+pub const LISTS: &str = "lists.json";
+pub const LISTS_SIGNATURE: &str = "lists.json.sig";
 pub const FILES: [&str; 4] =
     ["content-filter-agent.exe", "content-filter-watchdog.exe", "ShalomKarrFilterTray.exe", "ShalomKarrFilterSetup.exe"];
 
@@ -40,16 +43,41 @@ pub fn sha384(data: &[u8]) -> String {
 }
 
 pub fn verify(manifest: &[u8], signature: &[u8]) -> Result<Manifest, String> {
-    let key = hex::decode(PUBLIC_KEY.trim()).map_err(|_| "This build has no valid update key")?;
-    verify_with(&key, manifest, signature)
+    verify_with(&public_key()?, manifest, signature)
+}
+
+pub fn verify_lists(manifest: &[u8], signature: &[u8]) -> Result<Manifest, String> {
+    verify_lists_with(&public_key()?, manifest, signature)
+}
+
+fn public_key() -> Result<Vec<u8>, String> {
+    hex::decode(PUBLIC_KEY.trim()).map_err(|_| "This build has no valid update key".into())
 }
 
 fn verify_with(key: &[u8], manifest: &[u8], signature: &[u8]) -> Result<Manifest, String> {
+    let manifest = signed(key, manifest, signature)?;
+    if !FILES.iter().all(|f| manifest.files.contains_key(*f)) {
+        return Err("The release list is incomplete".into());
+    }
+    Ok(manifest)
+}
+
+fn verify_lists_with(key: &[u8], manifest: &[u8], signature: &[u8]) -> Result<Manifest, String> {
+    let manifest = signed(key, manifest, signature)?;
+    // The names become files on the PC, and a signed program release is not a set of lists.
+    let is_list = |name: &str| name.strip_suffix(".txt").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_lowercase()));
+    if manifest.files.is_empty() || !manifest.files.keys().all(|name| is_list(name)) {
+        return Err("These are not category lists".into());
+    }
+    Ok(manifest)
+}
+
+fn signed(key: &[u8], manifest: &[u8], signature: &[u8]) -> Result<Manifest, String> {
     UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, key)
         .verify(manifest, signature)
         .map_err(|_| "The release is not signed by ShalomKarr Filter")?;
     let manifest: Manifest = serde_json::from_slice(manifest).map_err(|e| format!("The release list is not readable: {e}"))?;
-    if parse(&manifest.version).is_none() || !FILES.iter().all(|f| manifest.files.contains_key(*f)) {
+    if parse(&manifest.version).is_none() {
         return Err("The release list is incomplete".into());
     }
     Ok(manifest)
@@ -93,6 +121,15 @@ mod tests {
         assert!(verify_with(public, tampered.as_bytes(), signature.as_ref()).is_err());
         assert!(verify_with(other.public_key().as_ref(), &json, signature.as_ref()).is_err());
         assert!(verify_with(public, &json, b"").is_err());
+
+        let lists = |name: &str| {
+            let files = [(name.to_string(), sha384(b"a.example"))].into();
+            let json = serde_json::to_vec(&Manifest { version: "2026.12.23".into(), files }).unwrap();
+            verify_lists_with(public, &json, key.sign(&rng, &json).unwrap().as_ref())
+        };
+        assert!(lists("adult.txt").is_ok());
+        assert!(lists("../adult.txt").is_err() && lists("adult.exe").is_err());
+        assert!(verify_lists_with(public, &json, signature.as_ref()).is_err());
     }
 
     #[test]
@@ -103,6 +140,7 @@ mod tests {
     #[test]
     fn only_a_higher_version_is_newer() {
         assert!(is_newer("0.10.0", "0.9.9"));
+        assert!(is_newer("2026.12.23", "2026.9.30"));
         assert!(!is_newer("0.5.0", "0.5.0") && !is_newer("0.4.9", "0.5.0") && !is_newer("junk", "0.5.0"));
     }
 }

@@ -14,7 +14,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **DNS Filtering** — Local resolver on 127.0.0.1:53 and [::1]:53, enforced on every connected network, with category-based blocklists; pause-aware (bypasses blocklist during PIN pause)
 - **WFP Network Blocking** — IPv4 AND IPv6 filters blocking VPN, Tor, DoH (21 provider IPs), DoT, SSH tunnels, SOCKS, HTTP/Squid proxies, Cloudflare WARP
 - **Browser Policy Enforcement** — Registry policies disable built-in DoH in Chrome, Edge, Firefox, Brave, Vivaldi, Opera, and Zen; re-enforced every 3 seconds
-- **Process Monitoring** — Detects and kills bypass tools by name, path, or SHA-256 hash; loads config-defined blocked apps; monitors VPN/Tor install directories
+- **Process Monitoring** — Closes VPN, Tor and proxy programs, and the apps blocked in the dashboard, within seconds. Recognises them by file name, the original name inside the file, the company that signed them, or install folder, so renaming is not enough
 - **Registry & Hosts Guard** — Reverts unauthorized changes to proxy config, and the hosts file within seconds
 - **Block Page + PIN API** — Branded block page at `filter.shalomkarr.com` with PIN verification, temporary pause, and unblock request endpoints on 127.0.0.1:80
 - **TLS Block Page** — Self-signed CA with per-domain certificate generation; HTTPS-only blocked sites show a block page on 127.0.0.1:443 instead of "connection refused"

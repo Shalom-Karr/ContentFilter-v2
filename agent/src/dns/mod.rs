@@ -13,6 +13,7 @@ use tokio::sync::watch;
 use tracing::{error, info};
 
 use crate::config::FilterConfig;
+use crate::lists;
 use crate::pause::PauseManager;
 use crate::shared_config::SharedConfig;
 use crate::wfp::gate;
@@ -148,16 +149,29 @@ async fn keep_adapters_redirected() {
     }
 }
 
+/// Our signed lists, or the public ones until the first signed set is published.
+async fn refresh_lists(config: &FilterConfig, now: bool) -> bool {
+    let dir = Path::new(LISTS_DIR);
+    let names: Vec<&str> = config.categories.iter().map(|c| blocklist::category_filename(*c)).collect();
+    match lists::refresh(dir, &names, now).await {
+        Some(changed) => changed,
+        None => blocklist::download_public_blocklists(dir, &config.categories).await,
+    }
+}
+
 async fn keep_policy_current(shared: &SharedConfig, blocklist: &BlocklistManager, pause: &PauseManager) {
     let mut config_rx = shared.subscribe();
+    let mut last_request = config_rx.borrow().update_requested.clone();
     loop {
         let config = config_rx.borrow_and_update().clone();
+        let asked = config.update_requested != last_request;
         blocklist.replace_with(build_blocklist(&config));
         forget_old_answers(pause, blocklist).await;
         shared.mark_applied(&config.revision);
 
         tokio::select! {
-            changed = blocklist::download_public_blocklists(Path::new(LISTS_DIR), &config.categories) => {
+            changed = refresh_lists(&config, asked) => {
+                last_request = config.update_requested.clone();
                 if changed {
                     blocklist.replace_with(build_blocklist(&config));
                     forget_old_answers(pause, blocklist).await;

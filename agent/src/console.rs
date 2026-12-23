@@ -108,7 +108,7 @@ async fn ask(server: &str) -> std::io::Result<Duration> {
 
 async fn network() -> String {
     let mut lines = Vec::new();
-    for (name, server) in [("The filter's DNS", "127.0.0.1:53"), ("Family DNS", "1.1.1.3:53"), ("Plain DNS", "1.1.1.1:53")] {
+    for (name, server) in [("The filter's DNS", "127.0.0.1:53"), ("Family DNS", "1.1.1.3:53"), ("Plain DNS", "1.1.1.1:53"), ("Spare DNS", "208.67.222.123:53")] {
         lines.push(match ask(server).await {
             Ok(time) => format!("{name}: answered in {} ms", time.as_millis()),
             Err(e) => format!("{name}: no answer ({e})"),

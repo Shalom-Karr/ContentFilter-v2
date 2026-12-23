@@ -141,7 +141,7 @@ Gaming      → HashSet { ... }
 Custom      → HashSet { ... }
 ```
 
-**Public blocklists:** On startup, the agent downloads blocklists from public sources:
+**Public blocklists:** Until signed lists are published (see [Category lists](#category-lists)), the agent downloads blocklists from public sources:
 - **Steven Black hosts** — unified hosts, porn, gambling, social media variants
 - **OISD** — open-source security blocklist (small and nsfw tiers)
 
@@ -174,9 +174,12 @@ This means blocking `example.com` automatically blocks all subdomains.
 ### Upstream forwarding
 
 Allowed queries are forwarded to Cloudflare Family DNS:
-- **Primary:** `1.1.1.3` (blocks malware + adult content at the DNS level too)
-- **Fallback:** `1.0.0.3`
-- **Timeout:** 5 seconds per upstream
+- **Order:** `1.1.1.3`, `1.0.0.3` (Cloudflare, also block malware and adult content), `208.67.222.123` (OpenDNS FamilyShield), then the server the network itself gives out
+- **Without the family service:** `1.1.1.1`, `1.0.0.1`, `9.9.9.10`, `8.8.8.8`, then the network's server
+- **Timing:** the next server is also asked after 0.7 seconds without an answer, and the first good answer wins. A server that stayed silent is asked last for 30 seconds
+- **Nobody answers:** programs get an error reply at once
+
+The network's own server is there for hotels, schools and sign-in pages that block all others. Our category lists still apply to its answers.
 - If primary fails, the fallback is tried. If both fail, SERVFAIL is returned.
 
 ---
@@ -206,6 +209,14 @@ Off unless the dashboard turns it on (`inspect_https`). `agent/src/inspect` runs
 Page content is neither stored nor logged.
 
 ### Category lists
+
+The agent takes the lists from our signed channel: `lists.json` (version, and SHA-384 of each file) and `lists.json.sig`, next to the program updates and signed with the same key (`agent/src/lists.rs`). It checks every 6 hours and when "Check for updates" is pressed, and downloads only lists that changed and are in use. A bad signature, a changed file or an older version is refused and the current lists stay. Until a first signed set is published, the agent collects the lists from the public sources itself.
+
+To publish new lists:
+
+1. `cargo run --release -p content-filter-agent --example build_lists <new folder>` collects them from the sources below. It stops if a list is suspiciously short; compare the counts it prints with last time.
+2. `release-sign lists <key file> <folder> <year.month.day>`
+3. Upload every `.txt` file, `lists.json` and `lists.json.sig` to the latest GitHub release. Every later release needs them too, because PCs read from the latest one.
 
 | Category | Source |
 |---|---|
