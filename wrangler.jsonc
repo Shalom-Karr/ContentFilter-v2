@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "ontent-ilter-v2",
+  "name": "shalomkarr-filter-dashboard",
+  "account_id": "536d945663a8a3a20a671cf695c2e027",
   "compatibility_date": "2026-12-07",
   "observability": {
     "enabled": true

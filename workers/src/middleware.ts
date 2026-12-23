@@ -126,7 +126,7 @@ export function jsonResponse(data: unknown, status = 200, headers: Record<string
 
 export function corsHeaders(): Record<string, string> {
   return {
-    'Access-Control-Allow-Origin': 'https://filter.shalomkarr.com',
+    'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-ID, X-Timestamp, X-Signature',
     'Access-Control-Max-Age': '86400',

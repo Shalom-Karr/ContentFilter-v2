@@ -1,5 +1,7 @@
 const API = {
-  base: '/api',
+  base: window.location.hostname.includes('workers.dev')
+    ? 'https://shalomkarr-filter-api.shalomkarr.workers.dev/api'
+    : '/api',
   token: localStorage.getItem('sk_token'),
   user: null,
 
@@ -37,7 +39,7 @@ const API = {
     this.user = null;
     localStorage.removeItem('sk_token');
     localStorage.removeItem('sk_user');
-    window.location.href = '/admin/login.html';
+    window.location.href = '/login.html';
   },
 
   parseJWT(token) {
@@ -288,7 +290,7 @@ function topbarHTML() {
 function initPage(title) {
   if (!requireAuth()) return false;
   if (API.user && API.user.status === 'pending') {
-    window.location.href = '/admin/awaiting.html';
+    window.location.href = '/awaiting.html';
     return false;
   }
   document.getElementById('page-title').textContent = title;
