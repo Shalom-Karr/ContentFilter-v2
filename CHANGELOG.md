@@ -31,9 +31,10 @@ From 0.4.0 on, PCs update themselves.
 
 - Only SYSTEM can change, stop or remove the filter. It also runs in Safe Mode with Networking.
 - Programs can connect only to addresses the filter looked up, so an address known in advance does not open a blocked site.
-- VPN, Tor and proxy programs are recognised by their maker and original name, so renaming them does not help.
+- VPN, Tor and proxy programs are recognised by their maker and original name, so renaming them does not help. Tor is recognised by what is inside its files.
 - A user's own proxy settings are ignored.
 - If one DNS company cannot be reached, others are asked.
+- Extension policies that other products set in Chrome, Edge or Firefox are kept, both on install and on uninstall.
 - Dashboard: text from strangers could run a script in a manager's page. Fixed.
 
 ### Known limits
@@ -41,10 +42,10 @@ From 0.4.0 on, PCs update themselves.
 - An administrator who takes ownership of the files or runs programs as SYSTEM can still remove the filter. The person being filtered needs a standard account.
 - An allowed site on the same internet address as a blocked one opens that address to programs that ask for it directly.
 - A VPN that uses an unusual UDP port and is not one we recognise can still connect.
+- Someone able to edit or repack a Tor or VPN program can still hide it from these checks.
 - Uninstalling needs the internet, because the code is checked by the server.
 - If the PC loses power during a failed update, the old version is not put back by itself.
 - New site names cannot be looked up for a few seconds while an update restarts the filter.
-- Firefox: an `ExtensionSettings` policy from another product is replaced.
 - Sleep and wake were not tested, because the virtual machine cannot sleep.
 
 ## 0.2.0 and older

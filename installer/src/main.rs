@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod browser_policy;
 mod update;
 
 use std::ffi::OsStr;
@@ -94,6 +95,7 @@ const UNINSTALL_STEPS: [&str; TOTAL_STEPS] = [
 const UNINSTALL_KEY: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter";
 const FEATURES_VALUE: &str = "DisabledFeatures";
 const EXTENSION_ID: &str = "oeimefkgdpkbmfmfdemdcdlbmhmlbjob";
+const GECKO_ID: &str = "shalomkarr-filter@shalomkarr.com";
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 static UNINSTALLED: AtomicBool = AtomicBool::new(false);
@@ -911,15 +913,12 @@ fn remove_extension_policy() {
     ];
     for key in chromium {
         let list = format!(r"{key}\ExtensionInstallForcelist");
-        // Another product may own this entry, so only delete it when it is ours.
-        if reg_read(&list, "1").is_some_and(|v| v.starts_with(EXTENSION_ID)) {
-            reg_delete(&[&list, "/v", "1"]);
-        }
+        browser_policy::remove_forced_extension(&list, EXTENSION_ID);
         reg_delete(&[key, "/v", "DnsOverHttpsMode"]);
         remove_empty_keys(&list);
     }
     for key in [r"HKLM\SOFTWARE\Policies\Mozilla\Firefox", r"HKLM\SOFTWARE\Policies\Zen\Zen"] {
-        reg_delete(&[key, "/v", "ExtensionSettings"]);
+        browser_policy::remove_extension_setting(key, GECKO_ID);
         reg_delete(&[&format!(r"{key}\DNSOverHTTPS")]);
         remove_empty_keys(key);
     }
@@ -943,32 +942,16 @@ fn install_extension_policy() -> Result<(), String> {
         r"HKLM\SOFTWARE\Policies\Opera Software\Opera\ExtensionInstallForcelist",
     ];
     for policy_path in &chromium_policies {
-        let _ = hidden_command("reg").args([
-            "add", policy_path,
-            "/v", "1",
-            "/t", "REG_SZ", "/d", &force_install_value, "/f",
-        ]).output();
+        browser_policy::add_forced_extension(policy_path, ext_id, &force_install_value);
     }
 
-    // Firefox: XPI via ExtensionSettings JSON policy
-    let gecko_id = "shalomkarr-filter@shalomkarr.com";
-    let xpi_url = "https://filter.shalomkarr.com/shalomkarr-filter.xpi";
-    let ext_settings = format!(
-        r#"{{"{}": {{"installation_mode": "force_installed", "install_url": "{}"}}}}"#,
-        gecko_id, xpi_url
-    );
-    let _ = hidden_command("reg").args([
-        "add", r"HKLM\SOFTWARE\Policies\Mozilla\Firefox",
-        "/v", "ExtensionSettings",
-        "/t", "REG_SZ", "/d", &ext_settings, "/f",
-    ]).output();
-
-    // Zen (Firefox-based): same ExtensionSettings format
-    let _ = hidden_command("reg").args([
-        "add", r"HKLM\SOFTWARE\Policies\Zen\Zen",
-        "/v", "ExtensionSettings",
-        "/t", "REG_SZ", "/d", &ext_settings, "/f",
-    ]).output();
+    let ours = serde_json::json!({
+        "installation_mode": "force_installed",
+        "install_url": "https://filter.shalomkarr.com/shalomkarr-filter.xpi",
+    });
+    for key in [r"HKLM\SOFTWARE\Policies\Mozilla\Firefox", r"HKLM\SOFTWARE\Policies\Zen\Zen"] {
+        browser_policy::add_extension_setting(key, GECKO_ID, &ours);
+    }
 
     // DoH disable policies for all browsers
     let chromium_doh_policies = [

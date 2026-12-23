@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::RwLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
@@ -61,6 +61,8 @@ pub struct ProcessMonitor {
     blocked_hashes: RwLock<HashSet<String>>,
     hasher: FileHasher,
     seen_pids: RwLock<HashSet<u32>>,
+    /// Files already looked into: when they were changed, their size, and whether they are Tor.
+    looked_into: RwLock<HashMap<PathBuf, (SystemTime, u64, bool)>>,
 }
 
 impl ProcessMonitor {
@@ -86,6 +88,7 @@ impl ProcessMonitor {
             blocked_hashes: RwLock::new(HashSet::new()),
             hasher: FileHasher::new(),
             seen_pids: RwLock::new(HashSet::new()),
+            looked_into: RwLock::new(HashMap::new()),
         }
     }
 
@@ -171,6 +174,22 @@ impl ProcessMonitor {
         }
     }
 
+    fn is_tor(&self, path: &PathBuf) -> bool {
+        let Some((modified, size)) = std::fs::metadata(path).ok().and_then(|m| Some((m.modified().ok()?, m.len()))) else {
+            return false;
+        };
+        if let Some(known) = self.looked_into.read().ok().and_then(|known| known.get(path).copied()) {
+            if (known.0, known.1) == (modified, size) {
+                return known.2;
+            }
+        }
+        let Ok(found) = identity::is_tor(path) else { return false };
+        if let Ok(mut known) = self.looked_into.write() {
+            known.insert(path.clone(), (modified, size, found));
+        }
+        found
+    }
+
     fn check_process(&self, entry: &PROCESSENTRY32W) {
         let exe_name = wchar_to_string(&entry.szExeFile);
         let exe_lower = exe_name.to_lowercase();
@@ -218,6 +237,12 @@ impl ProcessMonitor {
                 self.kill_process(pid, &exe_name, &format!("made by {company}"));
                 return;
             }
+        }
+
+        if self.is_tor(&full_path) {
+            info!("Blocked Tor under another name: {exe_name} (PID {pid})");
+            self.kill_process(pid, &exe_name, "Tor under another name");
+            return;
         }
 
         // Check SHA-256 hash

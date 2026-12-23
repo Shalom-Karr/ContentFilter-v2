@@ -1,5 +1,6 @@
 //! What a program says it is, which stays the same when someone renames the file.
 
+use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
@@ -90,9 +91,51 @@ pub fn original_name(path: &Path) -> Option<String> {
     }
 }
 
+/// A setting that Tor and all its connection helpers read. They carry no signature and no original name.
+/// Written backwards, or this program and its installer would match too.
+const TOR_MARK_REVERSED: &[u8] = b"REV_TROPSNART_DEGANAM_TP_ROT";
+
+/// Whether the program is Tor or one of its helpers, from what is inside the file.
+pub fn is_tor(path: &Path) -> std::io::Result<bool> {
+    let mut file = std::fs::File::open(path)?;
+    let keep = TOR_MARK_REVERSED.len() - 1;
+    let mut buffer = vec![0u8; 1024 * 1024];
+    let mut kept = 0;
+    loop {
+        let read = file.read(&mut buffer[kept..])?;
+        if read == 0 {
+            return Ok(false);
+        }
+        let end = kept + read;
+        if buffer[..end].windows(keep + 1).any(|part| part.iter().eq(TOR_MARK_REVERSED.iter().rev())) {
+            return Ok(true);
+        }
+        // The mark can lie across two reads.
+        kept = end.min(keep);
+        buffer.copy_within(end - kept..end, 0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_tor_by_its_contents() {
+        let file = std::env::temp_dir().join(format!("tor-mark-{}.bin", std::process::id()));
+        let mark: Vec<u8> = TOR_MARK_REVERSED.iter().rev().copied().collect();
+        for before in [0, 5000, 1024 * 1024 - 10, 3 * 1024 * 1024 - 60] {
+            let mut data = vec![b'T'; before];
+            data.extend(&mark);
+            data.extend([0; 100]);
+            std::fs::write(&file, &data).unwrap();
+            assert!(is_tor(&file).unwrap(), "mark at {before}");
+        }
+        std::fs::write(&file, &mark[1..]).unwrap();
+        assert!(!is_tor(&file).unwrap());
+        std::fs::remove_file(&file).unwrap();
+        assert!(!is_tor(&std::env::current_exe().unwrap()).unwrap(), "the filter must not close itself");
+    }
 
     #[test]
     fn a_renamed_program_keeps_its_identity() {
