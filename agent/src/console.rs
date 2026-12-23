@@ -1,0 +1,168 @@
+//! Runs the dashboard's remote commands. The PC collects them itself, so no port is open for this.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use tokio::net::UdpSocket;
+use tracing::{info, warn};
+
+use crate::config::FilterConfig;
+use crate::dns::{matcher, BlockedDomainCache};
+use crate::pause::PauseManager;
+use crate::{inspect, logging, process};
+
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
+const RECENT_EVENTS: usize = 30;
+
+#[derive(Debug, Deserialize)]
+pub struct RemoteCommand {
+    id: String,
+    command: String,
+    #[serde(default)]
+    argument: String,
+}
+
+/// Runs in the background, so a slow test cannot hold up policy changes.
+pub fn start(
+    commands: Vec<RemoteCommand>,
+    client: reqwest::Client,
+    config: Arc<FilterConfig>,
+    pause: Arc<PauseManager>,
+    blocked: Arc<BlockedDomainCache>,
+) {
+    tokio::spawn(async move {
+        for command in commands {
+            info!(command = %command.command, "Remote command");
+            if let Some(logger) = logging::logger() {
+                logger.log_service_event("remote_command", format!("{} {}", command.command, command.argument).trim());
+            }
+            let output = run(&command, &config, &pause, &blocked).await;
+            if let Err(e) = reply(&client, &config, &command.id, &output).await {
+                warn!("Could not send the result of a remote command: {e}");
+            }
+            if command.command == "restart-filter" {
+                // Windows starts the service again after a failure, not after a clean stop.
+                std::process::exit(1);
+            }
+        }
+    });
+}
+
+async fn reply(client: &reqwest::Client, config: &FilterConfig, id: &str, output: &str) -> Result<(), reqwest::Error> {
+    client
+        .post(format!("{}/api/devices/commands/{id}", config.api_endpoint))
+        .bearer_auth(&config.device_token)
+        .json(&serde_json::json!({ "output": output }))
+        .send()
+        .await?
+        .error_for_status()
+        .map(drop)
+}
+
+/// Must match COMMANDS in workers/src/commands.ts.
+async fn run(command: &RemoteCommand, config: &FilterConfig, pause: &PauseManager, blocked: &BlockedDomainCache) -> String {
+    match command.command.as_str() {
+        "status" => status(config, pause).await,
+        "network" => network().await,
+        "events" => logging::logger().map_or_else(|| "The log could not be opened.".into(), |l| l.recent_events(RECENT_EVENTS).join("\n")),
+        "programs" => process::running_programs().join("\n"),
+        "check" => check(&command.argument, blocked).await,
+        "restart-filter" => "The filter is restarting. It takes about 15 seconds, and sites do not open until it is back.".into(),
+        "restart-pc" => restart_pc(),
+        other => format!("This version of the filter does not know \"{other}\"."),
+    }
+}
+
+async fn status(config: &FilterConfig, pause: &PauseManager) -> String {
+    let filter = match pause.expires_at().await {
+        Some(until) if until > chrono::Utc::now() => format!("paused until {} UTC", until.format("%H:%M")),
+        _ => "on".into(),
+    };
+    [
+        format!("Version: {}", filter_release::VERSION),
+        format!("Filter: {filter}"),
+        format!("No-internet hours now: {}", yes(config.is_off_hours(chrono::Utc::now()))),
+        format!("Web page checking: {}", if inspect::is_active() { "on" } else { "off" }),
+        format!("Sites open: {}", yes(tokio::net::lookup_host("example.com:443").await.is_ok())),
+    ]
+    .join("\n")
+}
+
+fn yes(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+/// An ordinary A lookup of example.com.
+const EXAMPLE_QUERY: &[u8] = b"\x5f\x01\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01";
+
+async fn ask(server: &str) -> std::io::Result<Duration> {
+    let server: SocketAddr = server.parse().map_err(std::io::Error::other)?;
+    let socket = UdpSocket::bind("0.0.0.0:0").await?;
+    let started = Instant::now();
+    socket.send_to(EXAMPLE_QUERY, server).await?;
+    tokio::time::timeout(ANSWER_TIMEOUT, socket.recv_from(&mut [0; 1500])).await??;
+    Ok(started.elapsed())
+}
+
+async fn network() -> String {
+    let mut lines = Vec::new();
+    for (name, server) in [("The filter's DNS", "127.0.0.1:53"), ("Family DNS", "1.1.1.3:53"), ("Plain DNS", "1.1.1.1:53")] {
+        lines.push(match ask(server).await {
+            Ok(time) => format!("{name}: answered in {} ms", time.as_millis()),
+            Err(e) => format!("{name}: no answer ({e})"),
+        });
+    }
+    match tokio::process::Command::new("ipconfig").output().await {
+        Ok(out) => lines.push(String::from_utf8_lossy(&out.stdout).trim().to_string()),
+        Err(e) => lines.push(format!("Network adapters could not be read: {e}")),
+    }
+    lines.join("\n")
+}
+
+async fn check(site: &str, blocked: &BlockedDomainCache) -> String {
+    let site = matcher::normalize_domain(site);
+    let found = tokio::net::lookup_host((site.as_str(), 443)).await;
+    match found {
+        Ok(found) => {
+            let addresses: Vec<String> = found.map(|a| a.ip().to_string()).collect();
+            if !addresses.iter().any(|a| a == "127.0.0.1") {
+                return format!("{site} is allowed. Addresses: {}", addresses.join(", "));
+            }
+            match blocked.lookup(&site) {
+                Some(category) => format!("{site} is blocked. Reason: {category:?}"),
+                None => format!("{site} is blocked."),
+            }
+        }
+        Err(e) => format!("{site} could not be looked up: {e}"),
+    }
+}
+
+fn restart_pc() -> String {
+    let notice = "The person who manages this PC is restarting it in one minute. Save your work.";
+    match std::process::Command::new("shutdown").args(["/r", "/t", "60", "/c", notice]).output() {
+        Ok(out) if out.status.success() => "The PC restarts in one minute. Anyone using it sees a notice.".into(),
+        Ok(out) => format!("Windows refused: {}", String::from_utf8_lossy(&out.stderr).trim()),
+        Err(e) => format!("Windows refused: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_listed_commands_do_anything() {
+        let command: RemoteCommand = serde_json::from_str(r#"{ "id": "1", "command": "cmd /c calc" }"#).unwrap();
+        let output = run(&command, &FilterConfig::safe_defaults(), &PauseManager::new(), &BlockedDomainCache::new()).await;
+        assert!(output.contains("does not know"));
+    }
+
+    #[test]
+    fn programs_are_listed_once_with_a_count() {
+        let programs = process::running_programs();
+        assert!(!programs.is_empty());
+        assert!(programs.windows(2).all(|pair| pair[0].to_lowercase() <= pair[1].to_lowercase()));
+    }
+}

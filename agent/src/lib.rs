@@ -1,4 +1,5 @@
 pub mod config;
+pub mod console;
 pub mod dns;
 pub mod wfp;
 pub mod process;

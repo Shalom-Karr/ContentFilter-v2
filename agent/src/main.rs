@@ -220,9 +220,10 @@ async fn run_subsystems(shared: Arc<SharedConfig>, shutdown_rx: watch::Receiver<
     {
         let sc = shared.clone();
         let pm = pause_manager.clone();
+        let bc = blocked_cache.clone();
         let mut rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
-            sync::run(sc, pm, &mut rx).await;
+            sync::run(sc, pm, bc, &mut rx).await;
         }));
     }
 

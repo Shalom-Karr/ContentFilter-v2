@@ -1,16 +1,21 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 
 use crate::config::{FilterCategory, FilterConfig, Schedule};
+use crate::console::{self, RemoteCommand};
+use crate::dns::BlockedDomainCache;
 use crate::logging;
 use crate::pause::PauseManager;
 use crate::shared_config::SharedConfig;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
+/// Someone is using the console, so do not make them wait half a minute for each answer.
+const CONSOLE_POLL_INTERVAL: Duration = Duration::from_secs(3);
+const CONSOLE_OPEN: Duration = Duration::from_secs(3 * 60);
 const APPLY_TIMEOUT: Duration = Duration::from_secs(20);
 const LOG_INTERVAL: Duration = Duration::from_secs(60);
 const LOG_BATCH: usize = 100;
@@ -20,6 +25,8 @@ struct SyncResponse {
     revision: String,
     policy: Policy,
     pause: Option<PauseCommand>,
+    #[serde(default)]
+    commands: Vec<RemoteCommand>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -85,11 +92,11 @@ pub fn http_client() -> reqwest::Client {
         .unwrap_or_default()
 }
 
-async fn fetch(client: &reqwest::Client, config: &FilterConfig, applied: &str) -> Result<SyncResponse, String> {
+async fn fetch(client: &reqwest::Client, config: &FilterConfig, applied: &str, take_commands: bool) -> Result<SyncResponse, String> {
     let resp = client
         .post(format!("{}/api/devices/sync", config.api_endpoint))
         .bearer_auth(&config.device_token)
-        .json(&serde_json::json!({ "applied_revision": applied, "version": filter_release::VERSION }))
+        .json(&serde_json::json!({ "applied_revision": applied, "version": filter_release::VERSION, "take_commands": take_commands }))
         .send()
         .await
         .and_then(|r| r.error_for_status())
@@ -100,12 +107,19 @@ async fn fetch(client: &reqwest::Client, config: &FilterConfig, applied: &str) -
 async fn sync_once(
     client: &reqwest::Client,
     shared: &SharedConfig,
-    pause: &PauseManager,
+    pause: &Arc<PauseManager>,
+    blocked: &Arc<BlockedDomainCache>,
     last_pause: &mut Option<String>,
+    console_until: &mut Instant,
 ) -> Result<(), String> {
     let config = shared.current();
     let reported = shared.applied_revision();
-    let resp = fetch(client, &config, &reported).await?;
+    let resp = fetch(client, &config, &reported, true).await?;
+
+    if !resp.commands.is_empty() {
+        *console_until = Instant::now() + CONSOLE_OPEN;
+        console::start(resp.commands, client.clone(), config.clone(), pause.clone(), blocked.clone());
+    }
 
     if let Some(cmd) = resp.pause {
         if last_pause.as_deref() != Some(cmd.id.as_str()) {
@@ -130,35 +144,41 @@ async fn sync_once(
     // Report success only once the DNS filter is really using the new policy.
     let wanted = shared.current().revision.clone();
     if wanted != reported && shared.wait_applied(&wanted, APPLY_TIMEOUT).await {
-        fetch(client, &shared.current(), &wanted).await?;
+        fetch(client, &shared.current(), &wanted, false).await?;
         info!(revision = %wanted, "Policy applied and confirmed");
     }
     Ok(())
 }
 
-pub async fn run(shared: Arc<SharedConfig>, pause: Arc<PauseManager>, shutdown_rx: &mut watch::Receiver<bool>) {
+pub async fn run(
+    shared: Arc<SharedConfig>,
+    pause: Arc<PauseManager>,
+    blocked: Arc<BlockedDomainCache>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) {
     if shared.current().device_token.is_empty() {
         warn!("Device has no token; dashboard changes cannot reach it until it is activated again");
         return;
     }
     let client = http_client();
     let mut last_pause = None;
-    let mut interval = tokio::time::interval(POLL_INTERVAL);
-    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut console_until = Instant::now();
+    let mut wait = Duration::ZERO;
 
     loop {
         tokio::select! {
-            _ = interval.tick() => {}
+            _ = tokio::time::sleep(wait) => {}
             _ = shutdown_rx.changed() => return,
         }
         tokio::select! {
-            result = sync_once(&client, &shared, &pause, &mut last_pause) => {
+            result = sync_once(&client, &shared, &pause, &blocked, &mut last_pause, &mut console_until) => {
                 if let Err(e) = result {
                     warn!("Policy sync failed, keeping last known policy: {e}");
                 }
             }
             _ = shutdown_rx.changed() => return,
         }
+        wait = if Instant::now() < console_until { CONSOLE_POLL_INTERVAL } else { POLL_INTERVAL };
     }
 }
 

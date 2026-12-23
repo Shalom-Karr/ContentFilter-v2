@@ -749,6 +749,18 @@ Every **15 minutes**, the agent compresses recent logs and uploads them to the b
 
 ---
 
+## Remote console
+
+The dashboard can run a fixed list of commands on a PC: `status`, `network`, `events`, `programs`, `check <site>`, `restart-filter`, `restart-pc`. There is no shell, and no port is opened on the PC.
+
+1. `POST /api/devices/:id/commands` stores the command. Only the PC's manager or a super admin can do this, and it is written to the audit log.
+2. The agent collects waiting commands with its normal sync (every 30 seconds, then every 3 seconds for 3 minutes). Each command is handed out once. One that is not collected within 10 minutes never runs.
+3. The agent runs it (`agent/src/console.rs`) and sends the text back to `POST /api/devices/commands/:id`.
+
+Results are cut at 16,000 characters. Commands older than 30 days are deleted when the next one is added. `programs` shows program names only, and `events` leaves out websites.
+
+---
+
 ## Safe Mode
 
 Windows starts only listed services in Safe Mode with Networking. The agent lists itself and the watchdog under `SafeBoot\Network` each time it starts, and uninstall removes both entries. Safe Mode without networking has no internet.

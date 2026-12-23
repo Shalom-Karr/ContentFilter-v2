@@ -4,6 +4,7 @@ import { login, register, verifyEmail, sendLoginOtp, verifyLoginOtp, resendOtp, 
 import { dashboardStats, listDevices, createDevice, getDevice, updateDevice, deleteDevice, syncConfig, uploadLogs, getDeviceLogs, listAllLogs, activateDevice } from './devices';
 import { listPartners, approvePartner, denyPartner, suspendPartner, activatePartner } from './partners';
 import { setPin, pauseDevice, resumeDevice } from './pin';
+import { createCommand, listCommands, saveCommandOutput } from './commands';
 import { createUninstallCode, redeemUninstallCode } from './uninstall';
 import { listBlocklist, addBlocklistEntry, deleteBlocklistEntry, createUnblockRequest, getDeviceUnblockRequests, listAllUnblockRequests, reviewUnblockRequest } from './blocklists';
 import { listAuditLogs } from './audit';
@@ -38,6 +39,7 @@ const routes: Route[] = [
   // Device auth endpoints
   { method: 'POST', pattern: /^\/api\/devices\/sync$/, handler: syncConfig },
   { method: 'POST', pattern: /^\/api\/devices\/logs$/, handler: uploadLogs },
+  { method: 'POST', pattern: /^\/api\/devices\/commands\/([^/]+)$/, handler: saveCommandOutput },
   { method: 'POST', pattern: /^\/api\/devices\/unblock-request$/, handler: createUnblockRequest },
   { method: 'POST', pattern: /^\/api\/devices\/uninstall$/, handler: redeemUninstallCode },
 
@@ -60,6 +62,8 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/pause$/, handler: pauseDevice },
   { method: 'DELETE', pattern: /^\/api\/devices\/([^/]+)\/pause$/, handler: resumeDevice },
   { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/uninstall-code$/, handler: createUninstallCode },
+  { method: 'GET', pattern: /^\/api\/devices\/([^/]+)\/commands$/, handler: listCommands },
+  { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/commands$/, handler: createCommand },
   { method: 'GET', pattern: /^\/api\/devices\/([^/]+)\/logs$/, handler: getDeviceLogs },
   { method: 'GET', pattern: /^\/api\/devices\/([^/]+)\/unblock-requests$/, handler: getDeviceUnblockRequests },
 

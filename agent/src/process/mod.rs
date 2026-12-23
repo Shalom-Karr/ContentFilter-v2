@@ -1,7 +1,7 @@
 pub mod monitor;
 pub mod hasher;
 
-pub use monitor::ProcessMonitor;
+pub use monitor::{running_programs, ProcessMonitor};
 pub use hasher::FileHasher;
 
 use std::sync::Arc;

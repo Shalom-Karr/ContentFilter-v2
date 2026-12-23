@@ -222,3 +222,37 @@ test('guessing uninstall codes locks the device out', async () => {
 test('an unknown API route is a 404, not the block page', async () => {
   assert.equal((await call('GET', '/devices/x/settings')).status, 404);
 });
+
+test('remote commands come from a fixed list, run once, and answer only their owner', async () => {
+  const d = await newDevice('console');
+  const other = await newDevice('console-other');
+  const path = `/devices/${d.id}/commands`;
+  const take = token => call('POST', '/devices/sync', token, { take_commands: true });
+
+  assert.equal((await call('POST', path, jwt('owner'), { line: 'powershell whoami' })).status, 400);
+  assert.equal((await call('POST', path, jwt('owner'), { line: 'check' })).status, 400);
+  assert.equal((await call('POST', path, jwt('owner'), { line: 'check a.example&calc' })).status, 400);
+  assert.equal((await call('POST', path, jwt('stranger'), { line: 'status' })).status, 403);
+  assert.equal((await call('GET', path, jwt('stranger'))).status, 403);
+  assert.equal((await call('POST', path, null, { line: 'status' })).status, 401);
+
+  assert.equal((await call('POST', path, jwt('owner'), { line: ' Check https://Example.com/x ' })).status, 201);
+  assert.equal((await call('POST', path, jwt('owner'), { line: 'restart-pc' })).status, 201);
+  assert.deepEqual((await sync(d.token)).body.commands, []);
+  assert.deepEqual((await take(other.token)).body.commands, []);
+  const taken = (await take(d.token)).body.commands;
+  assert.deepEqual(taken.map(c => [c.command, c.argument]), [['check', 'example.com'], ['restart-pc', '']]);
+  assert.deepEqual((await take(d.token)).body.commands, []);
+
+  const answer = `/devices/commands/${taken[0].id}`;
+  assert.equal((await call('POST', answer, other.token, { output: 'forged' })).status, 404);
+  assert.equal((await call('POST', answer, d.token, { output: 'allowed' })).status, 200);
+  assert.equal((await call('POST', answer, d.token, { output: 'again' })).status, 404);
+  const seen = (await call('GET', path, jwt('owner'))).body;
+  assert.deepEqual(seen.map(c => [c.state, c.output]), [['done', 'allowed'], ['running', null]]);
+
+  await call('POST', path, jwt('owner'), { line: 'restart-pc' });
+  await db.prepare("UPDATE device_commands SET created_at = datetime('now', '-11 minutes') WHERE sent_at IS NULL").run();
+  assert.deepEqual((await take(d.token)).body.commands, []);
+  assert.equal((await call('GET', path, jwt('owner'))).body.at(-1).state, 'expired');
+});

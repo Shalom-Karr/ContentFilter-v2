@@ -34,6 +34,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Browser Extension** — MV3 extension force-installed via enterprise policy on Chrome, Edge, Brave, Vivaldi, Opera (CRX), Firefox, and Zen (XPI); shows per-tab filter status with one-click unblock requests
 - **Admin Dashboard** — Web UI at filter.shalomkarr.com/admin with device management, PIN config, activity logs, unblock request review
 - **Role-Based Access** — Super Admin + IT Partners (manually approved sub-admins who manage their own devices)
+- **Remote Console** — Run a fixed set of commands on a PC from the dashboard: check the filter, test the internet, see events and open programs, check a site, restart the filter or the PC
 - **Uninstall Protection** — One-time codes issued from the dashboard (8 digits, 1-hour expiry); PIN allows temporary pause but cannot uninstall
 - **Proper Uninstaller** — Starts from Windows Settings, the Start Menu or the tray; needs a dashboard code; restores DNS and removes everything it added
 - **Static CRT** — No VC++ runtime dependency; runs on any Windows 10/11 machine out of the box

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -250,6 +250,23 @@ fn get_process_path(pid: u32) -> Option<PathBuf> {
         let os_string = OsString::from_wide(&buffer[..size as usize]);
         Some(PathBuf::from(os_string))
     }
+}
+
+/// Each running program once, with how many copies are open.
+pub fn running_programs() -> Vec<String> {
+    let mut counts: BTreeMap<String, (String, u32)> = BTreeMap::new();
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return Vec::new() };
+    let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    unsafe {
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more {
+            let name = wchar_to_string(&entry.szExeFile);
+            counts.entry(name.to_lowercase()).or_insert((name, 0)).1 += 1;
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    counts.into_values().map(|(name, count)| if count > 1 { format!("{name} ({count})") } else { name }).collect()
 }
 
 fn wchar_to_string(chars: &[u16]) -> String {

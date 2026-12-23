@@ -16,6 +16,10 @@
 .schedule-add fieldset label{display:inline-flex;align-items:center;gap:.375rem;min-height:44px}
 .schedule-add .form-input{width:auto}
 .domain-row .text{flex:1}
+.console-buttons{display:flex;flex-wrap:wrap;gap:.5rem;margin-bottom:.75rem}
+.console-output{background:#0f172a;color:#e2e8f0;border-radius:8px;padding:.75rem 1rem;margin:0 0 .75rem;height:260px;overflow:auto;font:.8125rem/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.console-output b{color:#6ee7b7}
+@media (max-width:640px){.console-buttons .btn{min-height:44px}}
 </style>
 </head>
 <body>
@@ -169,6 +173,24 @@
             <input type="text" class="form-input" id="bl-input" placeholder="example.com">
             <button class="btn btn-primary btn-sm" onclick="addDomain('blacklist')">Add</button>
           </div>
+        </div>
+
+        <div class="detail-section">
+          <h3>Remote console</h3>
+          <p class="hint">Runs on this PC and shows the answer here. The first answer can take 30 seconds. Every command is recorded in the audit log.</p>
+          <div class="console-buttons">
+            <button class="btn btn-outline btn-sm" onclick="runCommand('status')">Check filter</button>
+            <button class="btn btn-outline btn-sm" onclick="runCommand('network')">Test internet</button>
+            <button class="btn btn-outline btn-sm" onclick="runCommand('events')">Recent events</button>
+            <button class="btn btn-outline btn-sm" onclick="runCommand('programs')">Open programs</button>
+            <button class="btn btn-outline btn-sm" onclick="runCommand('restart-filter')">Restart filter</button>
+            <button class="btn btn-outline btn-sm" onclick="runCommand('restart-pc')">Restart PC</button>
+          </div>
+          <div class="console-output" id="console-output" role="log" tabindex="0" aria-label="Command results"></div>
+          <form class="domain-add" onsubmit="runTypedCommand(event)">
+            <input type="text" class="form-input" id="console-input" placeholder="check example.com" aria-label="Command" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+            <button class="btn btn-primary btn-sm">Run command</button>
+          </form>
         </div>
 
         <div class="detail-section">
@@ -384,6 +406,9 @@ async function selectDevice(id) {
 
     document.getElementById('uninstall-code').style.display = 'none';
     loadDeviceLogs(id);
+    document.getElementById('console-output').textContent = '';
+    delete document.getElementById('console-output').dataset.shown;
+    loadConsole();
   } catch (e) {
     ToastManager.error('Failed to load device details');
   }
@@ -593,6 +618,50 @@ async function savePin() {
     document.getElementById('pin-input').value = '';
     ToastManager.success('PIN settings saved');
   } catch (e) { ToastManager.error(e.message); }
+}
+
+const COMMAND_STATES = {
+  waiting: 'Waiting for this PC…',
+  running: 'Running…',
+  expired: 'Not run: this PC did not connect within 10 minutes.',
+  no_answer: 'This PC took the command but did not answer.',
+};
+let consoleBusy = false;
+
+async function loadConsole() {
+  if (!currentDevice) return;
+  const id = currentDevice.id;
+  try {
+    const list = await API.get(`/devices/${id}/commands`);
+    if (!currentDevice || currentDevice.id !== id) return;
+    consoleBusy = list.some(c => c.state === 'waiting' || c.state === 'running');
+    const html = list.map(c =>
+      `<b>&gt; ${escapeHtml(`${c.command} ${c.argument}`.trim())}</b>  ${escapeHtml(timeAgo(c.created_at))}\n${escapeHtml(c.output ?? COMMAND_STATES[c.state])}\n`
+    ).join('\n') || 'No commands yet. Try Check filter.';
+    const box = document.getElementById('console-output');
+    if (box.dataset.shown === html) return;
+    box.dataset.shown = html;
+    box.innerHTML = html;
+    box.scrollTop = box.scrollHeight;
+  } catch { /* the next refresh retries */ }
+}
+setInterval(() => { if (consoleBusy && !document.hidden) loadConsole(); }, 3000);
+
+async function runCommand(line) {
+  if (!currentDevice) return false;
+  const name = currentDevice.name || 'this PC';
+  if (line.trim().toLowerCase() === 'restart-pc' && !confirm(`Restart ${name}? Anyone using it has one minute to save their work.`)) return false;
+  try {
+    await API.post(`/devices/${currentDevice.id}/commands`, { line });
+    await loadConsole();
+    return true;
+  } catch (e) { ToastManager.error(e.message); return false; }
+}
+
+async function runTypedCommand(event) {
+  event.preventDefault();
+  const input = document.getElementById('console-input');
+  if (await runCommand(input.value)) input.value = '';
 }
 
 async function getUninstallCode() {

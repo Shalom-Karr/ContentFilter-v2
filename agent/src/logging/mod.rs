@@ -157,6 +157,19 @@ impl ActivityLogger {
         }
     }
 
+    /// Newest first: service events, bypass attempts and closed programs, but no websites.
+    pub fn recent_events(&self, limit: usize) -> Vec<String> {
+        let Ok(conn) = self.conn.lock() else { return Vec::new() };
+        let sql = "SELECT timestamp || ' UTC  ' || kind || '  ' || COALESCE(details, '') FROM (
+                SELECT timestamp, event_type AS kind, message AS details FROM service_events
+                UNION ALL SELECT timestamp, attempt_type, details FROM bypass_attempts
+                UNION ALL SELECT timestamp, 'app_blocked', exe_name FROM blocked_apps
+            ) ORDER BY timestamp DESC LIMIT ?1";
+        conn.prepare(sql)
+            .and_then(|mut stmt| stmt.query_map(params![limit as i64], |row| row.get(0))?.collect())
+            .unwrap_or_else(|e| vec![format!("The log could not be read: {e}")])
+    }
+
     /// Oldest unsent records, up to `limit` from each table.
     pub fn pending_uploads(&self, limit: usize) -> Vec<PendingLog> {
         let Ok(conn) = self.conn.lock() else { return Vec::new() };

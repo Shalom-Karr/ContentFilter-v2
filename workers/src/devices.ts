@@ -2,6 +2,7 @@ import { Env, Account, Device } from './types';
 import { generateId, queryOne, queryAll, execute } from './db';
 import { adminAuth, deviceAuth, jsonResponse, sha256Hex } from './middleware';
 import { buildPolicy } from './policy';
+import { takeCommands } from './commands';
 
 export async function dashboardStats(request: Request, env: Env): Promise<Response> {
   const auth = await adminAuth(request, env);
@@ -236,7 +237,7 @@ export async function syncConfig(request: Request, env: Env): Promise<Response> 
   if (auth instanceof Response) return auth;
   const { device } = auth;
 
-  const body = await request.json<{ applied_revision?: string; version?: string }>();
+  const body = await request.json<{ applied_revision?: string; version?: string; take_commands?: boolean }>();
   const applied = body.applied_revision || null;
   const version = /^\d+\.\d+\.\d+$/.test(body.version ?? '') ? body.version : null;
 
@@ -255,7 +256,10 @@ export async function syncConfig(request: Request, env: Env): Promise<Response> 
     await execute(env.DB, "UPDATE devices SET last_heartbeat = datetime('now') WHERE id = ?", [device.id]);
   }
 
-  return jsonResponse(await buildPolicy(env, device));
+  return jsonResponse({
+    ...await buildPolicy(env, device),
+    commands: body.take_commands === true ? await takeCommands(env, device) : [],
+  });
 }
 
 export async function uploadLogs(request: Request, env: Env): Promise<Response> {
