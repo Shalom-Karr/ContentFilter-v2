@@ -8,7 +8,7 @@ A complete technical reference for every component, protocol, and security layer
 
 ShalomKarr Filter is a multi-layer Windows content filter that blocks unwanted internet access at every level of the network stack, resists tampering, and is managed remotely via a web dashboard.
 
-It was designed by reverse-engineering Techloq Filter (a commercial .NET-based content filter) and rebuilding the architecture from scratch in Rust and Go, fixing design weaknesses found during the RE process.
+It was built from scratch in Rust and Go, designed to avoid the weaknesses common in .NET-based content filters (trivially decompilable, LSP-dependent, heavy runtime).
 
 **Three binaries:**
 
@@ -539,20 +539,21 @@ Every **15 minutes**, the agent compresses recent logs and uploads them to the b
 
 ---
 
-## Improvements Over Techloq
+## Advantages Over .NET-Based Filters
 
-| Feature | Techloq Filter | ShalomKarr Filter |
-|---------|---------------|-------------------|
-| **Language** | C# / .NET (trivially decompilable with ILSpy/dnSpy) | Rust (compiled to native code, hard to reverse-engineer) |
-| **Network filtering** | WFP + LSP (LSP is deprecated since Vista, unreliable) | WFP only (modern, kernel-integrated, reliable) |
-| **DNS bypass protection** | Unknown | Blocks DoH, DoT, and all external DNS |
-| **VPN blocking** | Unknown | Blocks OpenVPN, WireGuard, L2TP, PPTP, IKEv2, SOCKS, Tor |
+| Feature | Typical .NET Filter | ShalomKarr Filter |
+|---------|---------------------|-------------------|
+| **Language** | C# (trivially decompilable with ILSpy/dnSpy) | Rust (compiled to native code, hard to reverse-engineer) |
+| **Network filtering** | WFP + LSP (LSP is deprecated since Vista, unreliable) | WFP only (modern, kernel-integrated, reliable, IPv4+IPv6) |
+| **DNS bypass protection** | Limited | Blocks DoH (21 providers), DoT, browser policies enforced, all external DNS |
+| **VPN blocking** | Varies | Blocks OpenVPN, WireGuard, L2TP, PPTP, IKEv2, SSH, SOCKS, WARP, Tor |
 | **Self-healing** | Basic watchdog | Dual-service mutual monitoring + WFP auto-repair + registry revert |
-| **File integrity** | Unknown | SHA-256 binary verification every 30 seconds |
-| **Config encryption** | Unknown | AES-256-GCM with hardware-bound key |
-| **Block page** | Branded (filter.techloq.com) | Branded (filter.shalomkarr.com) with dark mode |
-| **Backend** | Proprietary | Open source Go API with PostgreSQL |
+| **File integrity** | Rare | SHA-256 binary verification every 30 seconds |
+| **Config encryption** | Varies | AES-256-GCM with hardware-bound key (PBKDF2, 600K rounds) |
+| **Block page** | Basic | Branded (filter.shalomkarr.com) with dark mode + PIN API |
+| **Backend** | Proprietary | Open source Cloudflare Workers API with D1 database |
 | **Source code** | Closed source | Open source (MIT license) |
-| **Binary size** | ~10 MB installer + .NET runtime | ~5-8 MB standalone (no runtime needed) |
+| **Binary size** | ~10 MB installer + .NET runtime | ~7 MB standalone (no runtime needed) |
 | **Memory footprint** | ~50-100 MB (.NET GC) | ~2-5 MB (no garbage collector) |
-| **Installer** | InstallAware (commercial) | WiX or standalone (free) |
+| **Installer** | Commercial packaging | MSI (WiX, free) |
+| **Cost** | Subscription | Free (Cloudflare free tier) |

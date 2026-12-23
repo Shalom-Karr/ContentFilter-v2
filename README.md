@@ -1,26 +1,30 @@
 # ShalomKarr Filter
 
 ![Rust](https://img.shields.io/badge/Agent-Rust-orange?logo=rust)
-![Go](https://img.shields.io/badge/Backend-Go-00ADD8?logo=go)
+![TypeScript](https://img.shields.io/badge/API-Cloudflare_Workers-F38020?logo=cloudflare)
 ![Windows](https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
-Multi-layer Windows content filter with DNS blocking, WFP network filtering, process monitoring, and a tamper-resistant watchdog.
+Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv4+IPv6), process monitoring, browser policy enforcement, PIN-based pause system, and a tamper-resistant watchdog. Admin dashboard at **filter.shalomkarr.com/admin**.
 
 ---
 
 ## Features
 
-- **DNS Filtering** — Local resolver on 127.0.0.1:53 with category-based blocklists (adult, gambling, malware, social media, gaming, custom)
-- **WFP Network Blocking** — Blocks VPN, Tor, DoH, DoT, SOCKS, and proxy traffic at the Windows Filtering Platform level
-- **Process Monitoring** — Detects and kills bypass tools (VPN clients, Tor, proxy apps, DNS tools) by name, path, or SHA-256 hash
+- **DNS Filtering** — Local resolver on 127.0.0.1:53 with category-based blocklists; pause-aware (bypasses blocklist during PIN pause)
+- **WFP Network Blocking** — IPv4 AND IPv6 filters blocking VPN, Tor, DoH (21 provider IPs), DoT, SSH tunnels, SOCKS, HTTP/Squid proxies, Cloudflare WARP
+- **Browser Policy Enforcement** — Registry policies disable built-in DoH in Chrome, Edge, Firefox, and all Chromium browsers; re-enforced every 3 seconds
+- **Process Monitoring** — Detects and kills bypass tools by name, path, or SHA-256 hash; loads config-defined blocked apps; monitors VPN/Tor install directories
 - **Registry & Hosts Guard** — Reverts unauthorized changes to DNS settings, proxy config, and the hosts file within seconds
-- **Block Page** — Branded block page at `filter.shalomkarr.com` with domain, category, and unblock request button
+- **Block Page + PIN API** — Branded block page at `filter.shalomkarr.com` with PIN verification, temporary pause, and unblock request endpoints on 127.0.0.1:80
+- **PIN System** — Admin-set device PIN for temporary pause (DNS only — WFP security rules stay active); configurable max duration and permissions
 - **Tamper-Resistant Watchdog** — Separate binary that monitors the agent; mutual heartbeat restarts either if killed
-- **Encrypted Config** — AES-256-GCM encryption with hardware-fingerprint-derived key
-- **Remote Management** — Go backend API with admin dashboard, device registration, blocklist sync, and activity logging
-- **Uninstall Protection** — Challenge/response codes; PIN allows temporary pause but cannot uninstall
-- **Activity Logging** — SQLite logs of all DNS queries, blocked apps, and bypass attempts; 30-day retention with backend upload
+- **Encrypted Config** — AES-256-GCM encryption with hardware-fingerprint-derived key (PBKDF2, 600K rounds)
+- **Config Sync + Log Upload** — Pulls latest config from backend every 5 minutes; uploads activity logs every 15 minutes
+- **Admin Dashboard** — Web UI at filter.shalomkarr.com/admin with device management, PIN config, activity logs, unblock request review
+- **Role-Based Access** — Super Admin + IT Partners (manually approved sub-admins who manage their own devices)
+- **Uninstall Protection** — Challenge/response codes (HMAC-SHA256, 8-digit, 1-hour expiry); PIN allows temporary pause but cannot uninstall
+- **Activity Logging** — SQLite logs with upload tracking; 30-day retention
 
 ## Architecture
 
@@ -74,9 +78,11 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering, pro
 
 | Component | Language | Purpose |
 |-----------|----------|---------|
-| **content-filter-agent** | Rust (tokio) | DNS resolver, WFP manager, process monitor, registry guard, block page, logging |
+| **content-filter-agent** | Rust (tokio) | DNS resolver, WFP manager, process monitor, registry guard, block page + PIN API, config sync, log upload |
 | **content-filter-watchdog** | Rust (std) | Service monitor, file integrity, heartbeat, registry guard |
-| **backend** | Go (chi + pgx) | REST API, device management, blocklist sync, uninstall challenge/response |
+| **workers** | TypeScript (Cloudflare Workers + D1) | REST API, device management, PIN/pause, IT partner approval, uninstall challenge/response |
+| **dashboard** | HTML/CSS/JS | Admin UI — device config, partner management, activity logs, unblock requests |
+| **backend** | Go (chi + pgx) | Legacy backend (replaced by Workers for production) |
 | **block page** | HTML/CSS/JS | Embedded in agent binary; served on 127.0.0.1:80 |
 | **blocklists** | Plain text | One domain per line; category-based files |
 
@@ -130,96 +136,77 @@ ContentFilter-v2/
 │       ├── registry_guard.rs           # DNS/proxy/hosts file guard
 │       ├── file_integrity.rs           # SHA-256 binary verification
 │       └── heartbeat.rs               # Named-event heartbeat with agent
-├── backend/
+├── dashboard/                              # Admin web UI
+│   ├── login.html                      # Login page
+│   ├── register.html                   # IT Partner registration
+│   ├── awaiting.html                   # Pending approval page
+│   ├── index.html                      # Dashboard overview
+│   ├── devices.html                    # Device management + PIN config
+│   ├── partners.html                   # IT Partner approval (admin only)
+│   ├── logs.html                       # Filterable activity logs
+│   ├── unblock-requests.html           # Unblock request review
+│   ├── app.js                          # Shared JS (API client, auth, roles)
+│   └── style.css                       # Dark mode theme, responsive layout
+├── workers/                                # Cloudflare Workers API (production)
+│   ├── wrangler.toml                   # Cloudflare config + D1 binding
+│   ├── schema.sql                      # D1 database schema (7 tables)
+│   └── src/
+│       ├── index.ts                    # Main router
+│       ├── auth.ts                     # Login, register, JWT, PBKDF2
+│       ├── devices.ts                  # Device CRUD, heartbeat, sync
+│       ├── partners.ts                 # IT Partner approval workflow
+│       ├── pin.ts                      # PIN verify, pause, unblock requests
+│       ├── uninstall.ts                # Challenge/response codes
+│       ├── blocklists.ts               # Blocklist management
+│       ├── middleware.ts               # Auth middleware, CORS, role guards
+│       ├── db.ts                       # D1 query helpers
+│       └── types.ts                    # TypeScript interfaces
+├── backend/                                # Legacy Go backend
 │   ├── go.mod
 │   ├── Dockerfile
-│   ├── cmd/server/
-│   │   └── main.go                     # API server entry point
+│   ├── cmd/server/main.go
 │   └── internal/
-│       ├── api/
-│       │   ├── auth.go                 # JWT admin auth + HMAC device auth
-│       │   ├── devices.go              # Device registration + settings
-│       │   ├── blocklists.go           # Blocklist CRUD
-│       │   ├── uninstall.go            # Challenge/response codes
-│       │   └── schema.sql              # PostgreSQL DDL
-│       ├── middleware/
-│       │   └── middleware.go           # Logging, rate limiting, auth
-│       └── models/
-│           └── models.go               # Data structs
+│       ├── api/                        # Auth, devices, PIN, blocklists, uninstall
+│       ├── middleware/                  # Logging, rate limiting, auth
+│       └── models/                     # Data structs
 └── docs/
-    └── architecture.md                 # Full technical deep dive
+    ├── architecture.md                 # Full technical deep dive
+    └── roles-and-access.md             # Role hierarchy, approval flow, PIN system
 ```
 
 ## Quick Start
 
-### Prerequisites
+### Install (MSI)
 
-- [Rust](https://rustup.rs/) (stable, MSVC toolchain)
-- [Go 1.23+](https://go.dev/dl/)
-- PostgreSQL (for the backend)
-- Windows 10/11 (the agent and watchdog are Windows-only)
+Download `ShalomKarrFilterSetup.msi` from the [latest release](https://github.com/Shalom-Karr/ContentFilter-v2/releases) and run it. The installer:
+- Installs agent + watchdog to `C:\Program Files\ShalomKarr Filter\`
+- Creates blocklist directory at `C:\ProgramData\ContentFilter\blocklists\`
+- Registers both Windows services (auto-start)
+- Starts filtering immediately
 
-### Build
+### Build from Source
 
-```bash
-# Build the agent and watchdog
-cargo build --release
-
-# Build the backend
-cd backend
-go mod tidy
-go build -o server.exe ./cmd/server
-```
-
-The release binaries will be at:
-- `target/release/content-filter-agent.exe`
-- `target/release/content-filter-watchdog.exe`
-- `backend/server.exe`
-
-### Install as Windows Services
-
-Run as Administrator:
-
-```powershell
-# Install agent service
-sc.exe create ContentFilterAgent binPath= "C:\Program Files\ContentFilter\content-filter-agent.exe" start= auto obj= LocalSystem
-sc.exe description ContentFilterAgent "ShalomKarr Content Filter Agent"
-
-# Install watchdog service
-sc.exe create ContentFilterWatchdog binPath= "C:\Program Files\ContentFilter\content-filter-watchdog.exe" start= auto obj= LocalSystem
-sc.exe description ContentFilterWatchdog "ShalomKarr Content Filter Watchdog"
-
-# Start both
-sc.exe start ContentFilterAgent
-sc.exe start ContentFilterWatchdog
-```
-
-### Configure
-
-1. Place blocklist files in `C:\ProgramData\ContentFilter\blocklists\`
-2. The agent generates an encrypted config at `C:\ProgramData\ContentFilter\config.enc` on first run
-3. Connect to the backend API to manage settings remotely
-
-### Backend Deployment
+**Prerequisites:** [Rust](https://rustup.rs/) (stable, MSVC toolchain), Windows 10/11
 
 ```bash
-# Set environment variables
-export DATABASE_URL="postgres://user:pass@localhost:5432/contentfilter"
-export JWT_SECRET="your-secret-key"
-export SERVER_SECRET="your-server-secret"
-export PORT="8080"
-
-# Run the schema
-psql $DATABASE_URL < backend/internal/api/schema.sql
-
-# Start the server
-./server
-
-# Or use Docker
-cd backend
-docker build -t contentfilter-backend .
-docker run -p 8080:8080 -e DATABASE_URL=... -e JWT_SECRET=... contentfilter-backend
+cargo build --release --workspace
 ```
+
+Release binaries: `target/release/content-filter-agent.exe` (6.8 MB), `target/release/content-filter-watchdog.exe` (0.4 MB)
+
+### Backend (Cloudflare Workers)
+
+The API and admin dashboard run on Cloudflare Workers + D1 at **filter.shalomkarr.com**.
+
+```bash
+cd workers
+npm install
+npx wrangler d1 create shalomkarr-filter    # Create D1 database
+npx wrangler d1 execute shalomkarr-filter --file=schema.sql  # Init schema
+npx wrangler deploy                          # Deploy API
+```
+
+Dashboard: deploy `dashboard/` to Cloudflare Pages pointing at the same domain.
 
 ## Block Page
 
