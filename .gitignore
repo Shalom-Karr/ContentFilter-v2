@@ -11,3 +11,6 @@ go.sum
 .vs/
 *.user
 *.suo
+node_modules/
+.wrangler/
+dist/

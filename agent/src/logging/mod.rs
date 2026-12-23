@@ -6,7 +6,6 @@ use rusqlite::{params, Connection};
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
-
 use crate::config::FilterConfig;
 
 const DB_PATH: &str = r"C:\ProgramData\ContentFilter\logs.db";
@@ -39,7 +38,8 @@ impl ActivityLogger {
                 domain TEXT NOT NULL,
                 query_type TEXT,
                 result TEXT,
-                blocked INTEGER NOT NULL DEFAULT 0
+                blocked INTEGER NOT NULL DEFAULT 0,
+                uploaded INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS blocked_connections (
                 id INTEGER PRIMARY KEY,
@@ -47,7 +47,8 @@ impl ActivityLogger {
                 remote_ip TEXT NOT NULL,
                 remote_port INTEGER,
                 process_name TEXT,
-                reason TEXT
+                reason TEXT,
+                uploaded INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS blocked_apps (
                 id INTEGER PRIMARY KEY,
@@ -55,20 +56,23 @@ impl ActivityLogger {
                 exe_name TEXT NOT NULL,
                 exe_path TEXT,
                 sha256 TEXT,
-                reason TEXT
+                reason TEXT,
+                uploaded INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS bypass_attempts (
                 id INTEGER PRIMARY KEY,
                 timestamp TEXT NOT NULL DEFAULT (datetime('now')),
                 attempt_type TEXT NOT NULL,
                 details TEXT,
-                reverted INTEGER NOT NULL DEFAULT 0
+                reverted INTEGER NOT NULL DEFAULT 0,
+                uploaded INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS service_events (
                 id INTEGER PRIMARY KEY,
                 timestamp TEXT NOT NULL DEFAULT (datetime('now')),
                 event_type TEXT NOT NULL,
-                message TEXT
+                message TEXT,
+                uploaded INTEGER NOT NULL DEFAULT 0
             );",
         )?;
         Ok(())
@@ -129,6 +133,56 @@ impl ActivityLogger {
             params![event_type, message],
         ) {
             warn!("Failed to log service event: {e}");
+        }
+    }
+
+    pub fn recent_entries(&self, limit: usize) -> Vec<serde_json::Value> {
+        let Ok(conn) = self.conn.lock() else { return Vec::new() };
+        let mut results = Vec::new();
+
+        for table in &["dns_queries", "blocked_apps", "bypass_attempts", "service_events"] {
+            let sql = format!(
+                "SELECT * FROM {table} WHERE uploaded = 0 ORDER BY id DESC LIMIT ?1"
+            );
+            let mut stmt = match conn.prepare(&sql) {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            let col_count = stmt.column_count();
+            let names: Vec<String> = (0..col_count)
+                .map(|i| stmt.column_name(i).unwrap_or("?").to_string())
+                .collect();
+
+            let rows = stmt.query_map(params![limit as i64], |row| {
+                let mut map = serde_json::Map::new();
+                for (i, name) in names.iter().enumerate() {
+                    if let Ok(val) = row.get::<_, String>(i) {
+                        map.insert(name.clone(), serde_json::Value::String(val));
+                    } else if let Ok(val) = row.get::<_, i64>(i) {
+                        map.insert(name.clone(), serde_json::json!(val));
+                    }
+                }
+                map.insert("_table".to_string(), serde_json::Value::String(table.to_string()));
+                Ok(serde_json::Value::Object(map))
+            });
+
+            if let Ok(rows) = rows {
+                for row in rows.flatten() {
+                    results.push(row);
+                    if results.len() >= limit { return results; }
+                }
+            }
+        }
+        results
+    }
+
+    pub fn mark_uploaded(&self, count: usize) {
+        let Ok(conn) = self.conn.lock() else { return };
+        for table in &["dns_queries", "blocked_apps", "bypass_attempts", "service_events"] {
+            let sql = format!(
+                "UPDATE {table} SET uploaded = 1 WHERE id IN (SELECT id FROM {table} WHERE uploaded = 0 ORDER BY timestamp DESC LIMIT ?1)"
+            );
+            let _ = conn.execute(&sql, params![count as i64]);
         }
     }
 

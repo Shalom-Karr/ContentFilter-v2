@@ -13,12 +13,7 @@ use crate::config::FilterConfig;
 pub async fn run(config: Arc<FilterConfig>, shutdown_rx: &mut watch::Receiver<bool>) {
     info!("Process monitor starting ({} blocked apps from config)", config.blocked_apps.len());
 
-    let monitor = ProcessMonitor::new();
-
-    // Add config-defined blocked apps
-    for app in &config.blocked_apps {
-        monitor.add_blocked_exe(app);
-    }
+    let monitor = ProcessMonitor::new(&config);
 
     monitor.run(shutdown_rx).await;
     info!("Process monitor stopped");

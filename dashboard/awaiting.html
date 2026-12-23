@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Awaiting Approval - ShalomKarr Filter</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="auth-wrapper">
+  <div class="auth-card" style="text-align:center">
+    <div class="brand brand-lg">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      ShalomKarr Filter
+    </div>
+    <div class="awaiting">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+      <h2>Awaiting Approval</h2>
+      <p>Your IT Partner application is being reviewed. You'll be notified once approved.</p>
+    </div>
+    <button class="btn btn-outline" style="margin-top:1.5rem" onclick="logout()">Sign out</button>
+  </div>
+</div>
+<script>
+function logout() {
+  localStorage.removeItem('sk_token');
+  localStorage.removeItem('sk_user');
+  window.location.href = 'login.html';
+}
+</script>
+</body>
+</html>

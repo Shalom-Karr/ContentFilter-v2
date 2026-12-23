@@ -65,6 +65,8 @@ impl RegistryGuard {
         let hosts_data = fs::read(HOSTS_PATH).unwrap_or_default();
         let hosts_hash = sha256_bytes(&hosts_data);
 
+        enforce_browser_policies();
+
         info!(
             "Registry baseline captured: {} DNS interfaces, proxy_enable={}, hosts_hash={}",
             dns_baseline.nameservers.len(),
@@ -89,6 +91,7 @@ impl RegistryGuard {
                     self.check_dns();
                     self.check_proxy();
                     self.check_hosts();
+                    enforce_browser_policies();
                 }
                 _ = shutdown_rx.changed() => {
                     info!("Registry guard shutting down");
@@ -428,6 +431,118 @@ fn wide_to_string(wide: &[u16]) -> String {
     OsString::from_wide(&wide[..len])
         .to_string_lossy()
         .into_owned()
+}
+
+fn create_and_write_string(hive: HKEY, subkey: &str, value_name: &str, data: &str) -> Result<(), RegError> {
+    unsafe {
+        let mut key = HKEY::default();
+        let subkey_wide = to_wide(subkey);
+        let mut disposition = REG_CREATE_KEY_DISPOSITION::default();
+        win32_ok(RegCreateKeyExW(
+            hive,
+            PCWSTR::from_raw(subkey_wide.as_ptr()),
+            0,
+            windows::core::PWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut key,
+            Some(&mut disposition),
+        ))?;
+
+        let value_name_wide = to_wide(value_name);
+        let data_wide = to_wide(data);
+        let bytes: &[u8] = std::slice::from_raw_parts(
+            data_wide.as_ptr() as *const u8,
+            data_wide.len() * 2,
+        );
+
+        win32_ok(RegSetValueExW(
+            key,
+            PCWSTR::from_raw(value_name_wide.as_ptr()),
+            0,
+            REG_SZ,
+            Some(bytes),
+        ))?;
+
+        let _ = RegCloseKey(key);
+        Ok(())
+    }
+}
+
+fn create_and_write_dword(hive: HKEY, subkey: &str, value_name: &str, data: u32) -> Result<(), RegError> {
+    unsafe {
+        let mut key = HKEY::default();
+        let subkey_wide = to_wide(subkey);
+        let mut disposition = REG_CREATE_KEY_DISPOSITION::default();
+        win32_ok(RegCreateKeyExW(
+            hive,
+            PCWSTR::from_raw(subkey_wide.as_ptr()),
+            0,
+            windows::core::PWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut key,
+            Some(&mut disposition),
+        ))?;
+
+        let value_name_wide = to_wide(value_name);
+        let bytes = data.to_le_bytes();
+
+        win32_ok(RegSetValueExW(
+            key,
+            PCWSTR::from_raw(value_name_wide.as_ptr()),
+            0,
+            REG_DWORD,
+            Some(&bytes),
+        ))?;
+
+        let _ = RegCloseKey(key);
+        Ok(())
+    }
+}
+
+fn enforce_browser_policies() {
+    // Chrome
+    if let Err(e) = create_and_write_string(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Policies\Google\Chrome",
+        "DnsOverHttpsMode",
+        "off",
+    ) {
+        warn!("Failed to set Chrome DoH policy: {e}");
+    }
+
+    // Edge
+    if let Err(e) = create_and_write_string(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Policies\Microsoft\Edge",
+        "DnsOverHttpsMode",
+        "off",
+    ) {
+        warn!("Failed to set Edge DoH policy: {e}");
+    }
+
+    // Firefox
+    if let Err(e) = create_and_write_dword(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS",
+        "Enabled",
+        0,
+    ) {
+        warn!("Failed to set Firefox DoH Enabled policy: {e}");
+    }
+    if let Err(e) = create_and_write_dword(
+        HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS",
+        "Locked",
+        1,
+    ) {
+        warn!("Failed to set Firefox DoH Locked policy: {e}");
+    }
+
+    info!("Browser DoH policies enforced");
 }
 
 fn log_bypass(attempt_type: &str, details: &str) {

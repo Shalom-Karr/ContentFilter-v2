@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Partners - ShalomKarr Filter</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+  <script src="app.js"></script>
+  <script>document.write(sidebarHTML())</script>
+  <div class="main">
+    <script>document.write(topbarHTML())</script>
+    <div class="content">
+      <h2 class="page-title">IT Partners</h2>
+
+      <div class="card">
+        <div class="tabs" id="partner-tabs">
+          <button class="tab-btn active" data-tab="pending">Pending</button>
+          <button class="tab-btn" data-tab="active">Active</button>
+          <button class="tab-btn" data-tab="denied">Denied</button>
+          <button class="tab-btn" data-tab="suspended">Suspended</button>
+        </div>
+
+        <div class="tab-panel active" id="panel-pending">
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Name</th><th>Email</th><th>Organization</th><th>Reason</th><th>Applied</th><th>Actions</th></tr></thead>
+              <tbody id="list-pending"><tr class="loading-row"><td colspan="6"><span class="spinner"></span></td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="panel-active">
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Name</th><th>Email</th><th>Devices</th><th>Actions</th><th></th></tr></thead>
+              <tbody id="list-active"><tr class="loading-row"><td colspan="5"><span class="spinner"></span></td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="panel-denied">
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Name</th><th>Email</th><th>Organization</th><th>Denied On</th></tr></thead>
+              <tbody id="list-denied"><tr class="loading-row"><td colspan="4"><span class="spinner"></span></td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="panel-suspended">
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Name</th><th>Email</th><th>Devices</th><th>Actions</th></tr></thead>
+              <tbody id="list-suspended"><tr class="loading-row"><td colspan="4"><span class="spinner"></span></td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+(async () => {
+  if (!initPage('Partners')) return;
+  if (!isSuperAdmin()) { window.location.href = 'index.html'; return; }
+
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('panel-' + btn.dataset.tab).classList.add('active');
+    });
+  });
+
+  loadPartners('pending');
+  loadPartners('active');
+  loadPartners('denied');
+  loadPartners('suspended');
+})();
+
+async function loadPartners(status) {
+  const tbody = document.getElementById('list-' + status);
+  try {
+    const data = await API.get(`/partners?status=${status}`);
+    if (!data.items?.length) {
+      const cols = status === 'pending' ? 6 : status === 'denied' ? 4 : status === 'active' ? 5 : 4;
+      tbody.innerHTML = `<tr><td colspan="${cols}" class="empty-state">No ${status} partners</td></tr>`;
+      return;
+    }
+    switch (status) {
+      case 'pending':
+        tbody.innerHTML = data.items.map(p => `<tr>
+          <td>${escapeHtml(p.name)}</td>
+          <td>${escapeHtml(p.email)}</td>
+          <td>${escapeHtml(p.organization || '--')}</td>
+          <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(p.reason || '')}">${escapeHtml(p.reason || '--')}</td>
+          <td>${formatDate(p.createdAt)}</td>
+          <td>
+            <button class="btn btn-sm btn-primary" onclick="actionPartner('${p.id}','approve',this)">Approve</button>
+            <button class="btn btn-sm btn-outline" onclick="actionPartner('${p.id}','deny',this)">Deny</button>
+          </td>
+        </tr>`).join('');
+        break;
+      case 'active':
+        tbody.innerHTML = data.items.map(p => `<tr>
+          <td>${escapeHtml(p.name)}</td>
+          <td>${escapeHtml(p.email)}</td>
+          <td>${p.deviceCount ?? 0}</td>
+          <td><button class="btn btn-sm btn-outline" onclick="actionPartner('${p.id}','suspend',this)">Suspend</button></td>
+          <td><button class="btn btn-ghost btn-sm" onclick="toggleExpand(this,'${p.id}')">Devices</button></td>
+        </tr>
+        <tr class="expand-content" id="expand-${p.id}"><td colspan="5" id="devices-${p.id}"><span class="spinner"></span></td></tr>`).join('');
+        break;
+      case 'denied':
+        tbody.innerHTML = data.items.map(p => `<tr>
+          <td>${escapeHtml(p.name)}</td>
+          <td>${escapeHtml(p.email)}</td>
+          <td>${escapeHtml(p.organization || '--')}</td>
+          <td>${formatDate(p.updatedAt || p.createdAt)}</td>
+        </tr>`).join('');
+        break;
+      case 'suspended':
+        tbody.innerHTML = data.items.map(p => `<tr>
+          <td>${escapeHtml(p.name)}</td>
+          <td>${escapeHtml(p.email)}</td>
+          <td>${p.deviceCount ?? 0}</td>
+          <td><button class="btn btn-sm btn-primary" onclick="actionPartner('${p.id}','activate',this)">Reactivate</button></td>
+        </tr>`).join('');
+        break;
+    }
+  } catch {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty-state">Failed to load</td></tr>';
+  }
+}
+
+async function actionPartner(id, action, btn) {
+  setLoading(btn, true);
+  try {
+    await API.post(`/partners/${id}/${action}`);
+    ToastManager.success(`Partner ${action}d`);
+    ['pending', 'active', 'denied', 'suspended'].forEach(s => loadPartners(s));
+  } catch (e) {
+    ToastManager.error(e.message);
+    setLoading(btn, false);
+  }
+}
+
+async function toggleExpand(btn, partnerId) {
+  const row = document.getElementById('expand-' + partnerId);
+  if (row.classList.contains('open')) {
+    row.classList.remove('open');
+    return;
+  }
+  row.classList.add('open');
+  const cell = document.getElementById('devices-' + partnerId);
+  try {
+    const data = await API.get(`/partners/${partnerId}/devices`);
+    if (!data.items?.length) {
+      cell.innerHTML = '<div class="empty-state">No devices</div>';
+      return;
+    }
+    cell.innerHTML = `<table style="margin:0"><thead><tr><th>Name</th><th>Device ID</th><th>Status</th><th>Last Seen</th></tr></thead><tbody>` +
+      data.items.map(d => {
+        const online = d.lastHeartbeat && (Date.now() - new Date(d.lastHeartbeat).getTime()) < 300000;
+        return `<tr>
+          <td>${escapeHtml(d.name || 'Unnamed')}</td>
+          <td style="font-family:monospace;font-size:.8125rem">${truncate(d.id, 16)}</td>
+          <td><span class="badge ${online ? 'badge-green' : 'badge-muted'}">${online ? 'Online' : 'Offline'}</span></td>
+          <td>${d.lastHeartbeat ? timeAgo(d.lastHeartbeat) : 'Never'}</td>
+        </tr>`;
+      }).join('') + '</tbody></table>';
+  } catch {
+    cell.innerHTML = '<div class="empty-state">Failed to load devices</div>';
+  }
+}
+</script>
+</body>
+</html>

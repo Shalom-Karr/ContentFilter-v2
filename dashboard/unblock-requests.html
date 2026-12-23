@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Unblock Requests - ShalomKarr Filter</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+  <script src="app.js"></script>
+  <script>document.write(sidebarHTML())</script>
+  <div class="main">
+    <script>document.write(topbarHTML())</script>
+    <div class="content">
+      <h2 class="page-title">Unblock Requests</h2>
+
+      <div class="card" style="margin-bottom:1.5rem">
+        <div class="card-header"><h2>Pending Requests</h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Device</th><th>Domain</th><th>Reason</th><th>Requested</th><th>Actions</th></tr></thead>
+            <tbody id="pending-list"><tr class="loading-row"><td colspan="5"><span class="spinner"></span></td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h2>History</h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Device</th><th>Domain</th><th>Reason</th><th>Decision</th><th>Decided</th></tr></thead>
+            <tbody id="history-list"><tr class="loading-row"><td colspan="5"><span class="spinner"></span></td></tr></tbody>
+          </table>
+        </div>
+        <div class="pagination" id="history-pagination" style="padding:1rem"></div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+let historyPage = 1;
+
+(async () => {
+  if (!initPage('Unblock Requests')) return;
+  loadPending();
+  loadHistory();
+})();
+
+async function loadPending() {
+  const tbody = document.getElementById('pending-list');
+  try {
+    const data = await API.get('/unblock-requests?status=pending');
+    if (!data.items?.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No pending requests</td></tr>';
+      return;
+    }
+    tbody.innerHTML = data.items.map(r => `<tr>
+      <td>${escapeHtml(r.deviceName || r.deviceId || '--')}</td>
+      <td style="font-family:monospace">${escapeHtml(r.domain)}</td>
+      <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(r.reason || '')}">${escapeHtml(r.reason || '--')}</td>
+      <td>${formatDate(r.createdAt)}</td>
+      <td>
+        <button class="btn btn-sm btn-primary" onclick="decide('${r.id}','approve',this)">Approve</button>
+        <button class="btn btn-sm btn-outline" onclick="decide('${r.id}','deny',this)">Deny</button>
+      </td>
+    </tr>`).join('');
+  } catch {
+    tbody.innerHTML = '<tr><td colspan="5" class="empty-state">Failed to load</td></tr>';
+  }
+}
+
+async function loadHistory(page = 1) {
+  historyPage = page;
+  const tbody = document.getElementById('history-list');
+  try {
+    const data = await API.get(`/unblock-requests?status=decided&page=${page}&limit=25`);
+    if (!data.items?.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No history</td></tr>';
+      return;
+    }
+    tbody.innerHTML = data.items.map(r => {
+      const badge = r.decision === 'approved' ? 'badge-green' : 'badge-red';
+      return `<tr>
+        <td>${escapeHtml(r.deviceName || r.deviceId || '--')}</td>
+        <td style="font-family:monospace">${escapeHtml(r.domain)}</td>
+        <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(r.reason || '--')}</td>
+        <td><span class="badge ${badge}">${r.decision === 'approved' ? 'Approved' : 'Denied'}</span></td>
+        <td>${formatDate(r.decidedAt || r.updatedAt)}</td>
+      </tr>`;
+    }).join('');
+    renderPagination(document.getElementById('history-pagination'), page, data.totalPages || 1, loadHistory);
+  } catch {
+    tbody.innerHTML = '<tr><td colspan="5" class="empty-state">Failed to load</td></tr>';
+  }
+}
+
+async function decide(id, action, btn) {
+  setLoading(btn, true);
+  try {
+    await API.post(`/unblock-requests/${id}/${action}`);
+    ToastManager.success(`Request ${action}d`);
+    loadPending();
+    loadHistory();
+  } catch (e) {
+    ToastManager.error(e.message);
+    setLoading(btn, false);
+  }
+}
+</script>
+</body>
+</html>

@@ -9,13 +9,14 @@ use tokio::sync::watch;
 use tracing::{error, info};
 
 use crate::config::FilterConfig;
+use crate::pause::PauseManager;
 use blocklist::BlocklistManager;
 use server::DnsServer;
 
 pub use blocklist::BlocklistManager as Manager;
 pub use matcher::normalize_domain;
 
-pub async fn run(config: Arc<FilterConfig>, shutdown_rx: &mut watch::Receiver<bool>) {
+pub async fn run(config: Arc<FilterConfig>, pause: Arc<PauseManager>, shutdown_rx: &mut watch::Receiver<bool>) {
     info!("DNS filter starting (upstream: {})", config.dns_upstream);
 
     let blocklist = Arc::new(BlocklistManager::new());
@@ -46,6 +47,7 @@ pub async fn run(config: Arc<FilterConfig>, shutdown_rx: &mut watch::Receiver<bo
         bind_addr,
         &config.dns_upstream,
         blocklist,
+        pause,
         shutdown_rx.clone(),
     );
 

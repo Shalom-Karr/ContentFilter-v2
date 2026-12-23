@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Logs - ShalomKarr Filter</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+  <script src="app.js"></script>
+  <script>document.write(sidebarHTML())</script>
+  <div class="main">
+    <script>document.write(topbarHTML())</script>
+    <div class="content">
+      <h2 class="page-title">Activity Logs</h2>
+
+      <div class="filters">
+        <div class="form-group">
+          <label>Start Date</label>
+          <input type="date" class="form-input" id="filter-start">
+        </div>
+        <div class="form-group">
+          <label>End Date</label>
+          <input type="date" class="form-input" id="filter-end">
+        </div>
+        <div class="form-group">
+          <label>Device</label>
+          <select class="form-input" id="filter-device">
+            <option value="">All devices</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Event Type</label>
+          <select class="form-input" id="filter-event">
+            <option value="">All events</option>
+            <option value="blocked">Blocked</option>
+            <option value="allowed">Allowed</option>
+            <option value="pause">Pause</option>
+            <option value="uninstall_attempt">Uninstall Attempt</option>
+          </select>
+        </div>
+        <div class="form-group" style="display:flex;align-items:flex-end">
+          <button class="btn btn-primary" onclick="applyFilters()">Filter</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Timestamp</th><th>Device</th><th>Event</th><th>Domain / Details</th></tr></thead>
+            <tbody id="log-list"><tr class="loading-row"><td colspan="4"><span class="spinner"></span></td></tr></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="pagination" id="log-pagination"></div>
+    </div>
+  </div>
+</div>
+<script>
+let logPage = 1;
+
+(async () => {
+  if (!initPage('Logs')) return;
+  loadDeviceFilter();
+  loadLogs();
+})();
+
+async function loadDeviceFilter() {
+  try {
+    const data = await API.get('/devices?limit=100');
+    const sel = document.getElementById('filter-device');
+    (data.items || []).forEach(d => {
+      const opt = document.createElement('option');
+      opt.value = d.id;
+      opt.textContent = d.name || d.id;
+      sel.appendChild(opt);
+    });
+  } catch { /* ignore */ }
+}
+
+function getFilterParams() {
+  const params = new URLSearchParams();
+  const start = document.getElementById('filter-start').value;
+  const end = document.getElementById('filter-end').value;
+  const device = document.getElementById('filter-device').value;
+  const event = document.getElementById('filter-event').value;
+  if (start) params.set('startDate', start);
+  if (end) params.set('endDate', end);
+  if (device) params.set('deviceId', device);
+  if (event) params.set('event', event);
+  return params.toString();
+}
+
+function applyFilters() {
+  logPage = 1;
+  loadLogs();
+}
+
+async function loadLogs(page = 1) {
+  logPage = page;
+  const tbody = document.getElementById('log-list');
+  tbody.innerHTML = '<tr class="loading-row"><td colspan="4"><span class="spinner"></span></td></tr>';
+  try {
+    const filters = getFilterParams();
+    const sep = filters ? '&' : '';
+    const data = await API.get(`/logs?page=${page}&limit=50${sep}${filters}`);
+    if (!data.items?.length) {
+      tbody.innerHTML = '<tr><td colspan="4" class="empty-state">No logs found</td></tr>';
+      return;
+    }
+    tbody.innerHTML = data.items.map(l => {
+      let badge = 'badge-muted';
+      if (l.event === 'blocked') badge = 'badge-red';
+      else if (l.event === 'allowed') badge = 'badge-green';
+      else if (l.event === 'pause') badge = 'badge-yellow';
+      return `<tr>
+        <td style="white-space:nowrap">${formatDate(l.timestamp)}</td>
+        <td>${escapeHtml(l.deviceName || l.deviceId || '--')}</td>
+        <td><span class="badge ${badge}">${escapeHtml(l.event)}</span></td>
+        <td>${escapeHtml(l.domain || l.details || '')}</td>
+      </tr>`;
+    }).join('');
+    renderPagination(document.getElementById('log-pagination'), page, data.totalPages || 1, loadLogs);
+  } catch {
+    tbody.innerHTML = '<tr><td colspan="4" class="empty-state">Failed to load logs</td></tr>';
+  }
+}
+</script>
+</body>
+</html>

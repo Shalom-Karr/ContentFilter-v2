@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Login - ShalomKarr Filter</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="auth-wrapper">
+  <div class="auth-card">
+    <div class="brand brand-lg">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      ShalomKarr Filter
+    </div>
+    <h1>Sign in</h1>
+    <p class="subtitle">Access your filter management dashboard</p>
+    <form id="login-form">
+      <div class="form-group">
+        <label for="email">Email</label>
+        <input type="email" id="email" class="form-input" required autocomplete="email" placeholder="you@example.com">
+      </div>
+      <div class="form-group">
+        <label for="password">Password</label>
+        <input type="password" id="password" class="form-input" required autocomplete="current-password" placeholder="Enter password">
+      </div>
+      <div id="error" class="form-error" style="margin-bottom:.75rem;display:none"></div>
+      <button type="submit" class="btn btn-primary" style="width:100%" id="submit-btn">Sign in</button>
+    </form>
+    <p style="text-align:center;margin-top:1rem;font-size:.875rem">
+      <a href="register.html">Register as IT Partner</a>
+    </p>
+  </div>
+</div>
+<script>
+const API_BASE = '/api';
+document.getElementById('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById('submit-btn');
+  const err = document.getElementById('error');
+  err.style.display = 'none';
+  btn.disabled = true;
+  btn.textContent = 'Signing in...';
+  try {
+    const res = await fetch(API_BASE + '/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: document.getElementById('email').value,
+        password: document.getElementById('password').value
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Login failed');
+    localStorage.setItem('sk_token', data.token);
+    localStorage.setItem('sk_user', JSON.stringify(data.user));
+    if (data.user.status === 'pending') {
+      window.location.href = 'awaiting.html';
+    } else {
+      window.location.href = 'index.html';
+    }
+  } catch (ex) {
+    err.textContent = ex.message;
+    err.style.display = 'block';
+    btn.disabled = false;
+    btn.textContent = 'Sign in';
+  }
+});
+</script>
+</body>
+</html>

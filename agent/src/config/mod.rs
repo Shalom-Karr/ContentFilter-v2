@@ -37,6 +37,15 @@ pub struct FilterConfig {
     pub blacklisted_domains: Vec<String>,
     pub blocked_apps: Vec<String>,
     pub schedules: Vec<Schedule>,
+    pub pin_hash: Option<String>,
+    pub max_pause_minutes: u32,
+    pub pin_permissions: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PauseState {
+    pub active: bool,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +116,9 @@ impl FilterConfig {
             blacklisted_domains: Vec::new(),
             blocked_apps: Vec::new(),
             schedules: Vec::new(),
+            pin_hash: None,
+            max_pause_minutes: 0,
+            pin_permissions: Vec::new(),
         }
     }
 

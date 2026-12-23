@@ -1,0 +1,100 @@
+import { Env } from './types';
+import { jsonResponse, corsHeaders, handleCors } from './middleware';
+import { login, register } from './auth';
+import { listDevices, createDevice, getDevice, updateDevice, deleteDevice, heartbeat, syncConfig, uploadLogs, getDeviceLogs } from './devices';
+import { listPartners, approvePartner, denyPartner, suspendPartner, activatePartner } from './partners';
+import { setPin, verifyDevicePin, createPause, getPauseStatus } from './pin';
+import { generateChallenge, verifyChallenge } from './uninstall';
+import { listBlocklist, addBlocklistEntry, deleteBlocklistEntry, getDeviceUnblockRequests, listAllUnblockRequests, reviewUnblockRequest } from './blocklists';
+
+type RouteHandler = (request: Request, env: Env, ...args: string[]) => Promise<Response>;
+
+interface Route {
+  method: string;
+  pattern: RegExp;
+  handler: RouteHandler;
+}
+
+const routes: Route[] = [
+  // Public auth
+  { method: 'POST', pattern: /^\/api\/auth\/login$/, handler: login },
+  { method: 'POST', pattern: /^\/api\/auth\/register$/, handler: register },
+
+  // Device auth endpoints
+  { method: 'POST', pattern: /^\/api\/devices\/heartbeat$/, handler: heartbeat },
+  { method: 'POST', pattern: /^\/api\/devices\/sync$/, handler: syncConfig },
+  { method: 'POST', pattern: /^\/api\/devices\/logs$/, handler: uploadLogs },
+  { method: 'POST', pattern: /^\/api\/devices\/verify-pin$/, handler: verifyDevicePin },
+  { method: 'POST', pattern: /^\/api\/devices\/pause$/, handler: createPause },
+  { method: 'GET', pattern: /^\/api\/devices\/pause$/, handler: getPauseStatus },
+
+  // Admin device management
+  { method: 'GET', pattern: /^\/api\/devices$/, handler: listDevices },
+  { method: 'POST', pattern: /^\/api\/devices$/, handler: createDevice },
+  { method: 'GET', pattern: /^\/api\/devices\/([^/]+)$/, handler: getDevice },
+  { method: 'PUT', pattern: /^\/api\/devices\/([^/]+)$/, handler: updateDevice },
+  { method: 'DELETE', pattern: /^\/api\/devices\/([^/]+)$/, handler: deleteDevice },
+  { method: 'PUT', pattern: /^\/api\/devices\/([^/]+)\/pin$/, handler: setPin },
+  { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/challenge$/, handler: generateChallenge },
+  { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/verify-challenge$/, handler: verifyChallenge },
+  { method: 'GET', pattern: /^\/api\/devices\/([^/]+)\/logs$/, handler: getDeviceLogs },
+  { method: 'GET', pattern: /^\/api\/devices\/([^/]+)\/unblock-requests$/, handler: getDeviceUnblockRequests },
+
+  // Partner management (super admin)
+  { method: 'GET', pattern: /^\/api\/partners$/, handler: listPartners },
+  { method: 'PUT', pattern: /^\/api\/partners\/([^/]+)\/approve$/, handler: approvePartner },
+  { method: 'PUT', pattern: /^\/api\/partners\/([^/]+)\/deny$/, handler: denyPartner },
+  { method: 'PUT', pattern: /^\/api\/partners\/([^/]+)\/suspend$/, handler: suspendPartner },
+  { method: 'PUT', pattern: /^\/api\/partners\/([^/]+)\/activate$/, handler: activatePartner },
+
+  // Unblock requests
+  { method: 'GET', pattern: /^\/api\/unblock-requests$/, handler: listAllUnblockRequests },
+  { method: 'PUT', pattern: /^\/api\/unblock-requests\/([^/]+)$/, handler: reviewUnblockRequest },
+
+  // Blocklist management
+  { method: 'GET', pattern: /^\/api\/blocklist$/, handler: listBlocklist },
+  { method: 'POST', pattern: /^\/api\/blocklist$/, handler: addBlocklistEntry },
+  { method: 'DELETE', pattern: /^\/api\/blocklist\/([^/]+)$/, handler: deleteBlocklistEntry },
+];
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    if (request.method === 'OPTIONS') {
+      return handleCors();
+    }
+
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    for (const route of routes) {
+      if (request.method !== route.method) continue;
+      const match = path.match(route.pattern);
+      if (!match) continue;
+
+      try {
+        const params = match.slice(1);
+        const response = await route.handler(request, env, ...params);
+        const headers = corsHeaders();
+        for (const [key, value] of Object.entries(headers)) {
+          response.headers.set(key, value);
+        }
+        return response;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Internal server error';
+        const response = jsonResponse({ error: message }, 500);
+        const headers = corsHeaders();
+        for (const [key, value] of Object.entries(headers)) {
+          response.headers.set(key, value);
+        }
+        return response;
+      }
+    }
+
+    const response = jsonResponse({ error: 'Not found' }, 404);
+    const headers = corsHeaders();
+    for (const [key, value] of Object.entries(headers)) {
+      response.headers.set(key, value);
+    }
+    return response;
+  },
+};

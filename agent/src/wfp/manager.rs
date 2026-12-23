@@ -71,6 +71,7 @@ impl WfpManager {
             app_blob = Some(self.engine.get_app_id(path)?);
         }
 
+        // Install V4 filter
         let result = self.engine.add_outbound_filter(
             &rule.description,
             action_type,
@@ -81,6 +82,23 @@ impl WfpManager {
             app_blob,
             rule.persistent,
         );
+
+        // Install V6 filter for port-based rules (no IPv4-specific IP address)
+        if rule.ipv6 {
+            let v6_name = format!("{} [v6]", rule.description);
+            if let Err(e) = self.engine.add_outbound_filter_v6(
+                &v6_name,
+                action_type,
+                rule.weight,
+                None,
+                rule.port,
+                rule.protocol.iana_number(),
+                app_blob,
+                rule.persistent,
+            ) {
+                warn!(desc = %v6_name, %e, "failed to add IPv6 filter");
+            }
+        }
 
         if let Some(blob) = app_blob {
             unsafe { WfpEngine::free_app_id(blob) };

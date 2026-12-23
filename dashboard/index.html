@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dashboard - ShalomKarr Filter</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+  <script src="app.js"></script>
+  <script>document.write(sidebarHTML())</script>
+  <div class="main">
+    <script>document.write(topbarHTML())</script>
+    <div class="content">
+      <div class="stats" id="stats">
+        <div class="stat-card">
+          <div class="label">Total Devices</div>
+          <div class="value" id="stat-total">--</div>
+        </div>
+        <div class="stat-card">
+          <div class="label">Active Devices</div>
+          <div class="value" id="stat-active">--</div>
+          <div class="sub">Online in last 5 min</div>
+        </div>
+        <div class="stat-card">
+          <div class="label">Blocked Today</div>
+          <div class="value" id="stat-blocked">--</div>
+        </div>
+        <div class="stat-card">
+          <div class="label">Pending Unblock Requests</div>
+          <div class="value" id="stat-unblock">--</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:1.5rem">
+        <div class="card-header">
+          <h2>Recent Activity</h2>
+          <a href="logs.html" class="btn btn-ghost btn-sm">View all</a>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Time</th><th>Device</th><th>Event</th><th>Details</th></tr></thead>
+            <tbody id="recent-logs"><tr class="loading-row"><td colspan="4"><span class="spinner"></span></td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" data-role="super_admin">
+        <div class="card-header">
+          <h2>Pending Partner Applications</h2>
+          <a href="partners.html" class="btn btn-ghost btn-sm">Manage</a>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Name</th><th>Organization</th><th>Applied</th><th>Actions</th></tr></thead>
+            <tbody id="pending-partners"><tr class="loading-row"><td colspan="4"><span class="spinner"></span></td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+(async () => {
+  if (!initPage('Dashboard')) return;
+
+  try {
+    const stats = await API.get('/dashboard/stats');
+    document.getElementById('stat-total').textContent = stats.totalDevices ?? 0;
+    document.getElementById('stat-active').textContent = stats.activeDevices ?? 0;
+    document.getElementById('stat-blocked').textContent = stats.blockedToday ?? 0;
+    document.getElementById('stat-unblock').textContent = stats.pendingUnblocks ?? 0;
+  } catch {
+    document.querySelectorAll('.stat-card .value').forEach(el => el.textContent = '0');
+  }
+
+  try {
+    const logs = await API.get('/logs?limit=10');
+    const tbody = document.getElementById('recent-logs');
+    if (!logs.items?.length) {
+      tbody.innerHTML = '<tr><td colspan="4" class="empty-state">No recent activity</td></tr>';
+    } else {
+      tbody.innerHTML = logs.items.map(l => `
+        <tr>
+          <td>${timeAgo(l.timestamp)}</td>
+          <td>${escapeHtml(l.deviceName || l.deviceId || '--')}</td>
+          <td><span class="badge ${l.event === 'blocked' ? 'badge-red' : l.event === 'allowed' ? 'badge-green' : 'badge-muted'}">${escapeHtml(l.event)}</span></td>
+          <td>${escapeHtml(l.domain || l.details || '')}</td>
+        </tr>`).join('');
+    }
+  } catch {
+    document.getElementById('recent-logs').innerHTML = '<tr><td colspan="4" class="empty-state">Failed to load logs</td></tr>';
+  }
+
+  if (isSuperAdmin()) {
+    try {
+      const partners = await API.get('/partners?status=pending&limit=5');
+      const tbody = document.getElementById('pending-partners');
+      if (!partners.items?.length) {
+        tbody.innerHTML = '<tr><td colspan="4" class="empty-state">No pending applications</td></tr>';
+      } else {
+        tbody.innerHTML = partners.items.map(p => `
+          <tr>
+            <td>${escapeHtml(p.name)}</td>
+            <td>${escapeHtml(p.organization || '--')}</td>
+            <td>${timeAgo(p.createdAt)}</td>
+            <td>
+              <button class="btn btn-sm btn-primary" onclick="approvePartner('${p.id}', this)">Approve</button>
+              <button class="btn btn-sm btn-outline" onclick="denyPartner('${p.id}', this)">Deny</button>
+            </td>
+          </tr>`).join('');
+      }
+    } catch {
+      document.getElementById('pending-partners').innerHTML = '<tr><td colspan="4" class="empty-state">Failed to load</td></tr>';
+    }
+  }
+})();
+
+async function approvePartner(id, btn) {
+  setLoading(btn, true);
+  try {
+    await API.post(`/partners/${id}/approve`);
+    btn.closest('tr').remove();
+    ToastManager.success('Partner approved');
+  } catch (e) { ToastManager.error(e.message); setLoading(btn, false); }
+}
+async function denyPartner(id, btn) {
+  setLoading(btn, true);
+  try {
+    await API.post(`/partners/${id}/deny`);
+    btn.closest('tr').remove();
+    ToastManager.success('Partner denied');
+  } catch (e) { ToastManager.error(e.message); setLoading(btn, false); }
+}
+</script>
+</body>
+</html>

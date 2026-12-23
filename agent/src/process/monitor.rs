@@ -17,6 +17,7 @@ use windows::Win32::System::Threading::{
 };
 
 use super::hasher::FileHasher;
+use crate::config::FilterConfig;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -44,15 +45,26 @@ pub struct ProcessMonitor {
 }
 
 impl ProcessMonitor {
-    pub fn new() -> Self {
+    pub fn new(config: &FilterConfig) -> Self {
         let mut exes = HashSet::new();
         for name in DEFAULT_BLOCKED_EXES {
             exes.insert(name.to_lowercase());
         }
+        for app in &config.blocked_apps {
+            exes.insert(app.to_lowercase());
+        }
+
+        let blocked_paths = vec![
+            r"c:\program files\openvpn".to_string(),
+            r"c:\program files\nordvpn".to_string(),
+            r"c:\program files\expressvpn".to_string(),
+            r"c:\program files\tor browser".to_string(),
+            r"c:\program files (x86)\tor browser".to_string(),
+        ];
 
         Self {
             blocked_exes: RwLock::new(exes),
-            blocked_paths: RwLock::new(Vec::new()),
+            blocked_paths: RwLock::new(blocked_paths),
             blocked_hashes: RwLock::new(HashSet::new()),
             hasher: FileHasher::new(),
             seen_pids: RwLock::new(HashSet::new()),

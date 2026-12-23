@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::watch;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use windows_service::define_windows_service;
 use windows_service::service::{
     ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
@@ -12,7 +12,7 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use windows_service::service_dispatcher;
 
 use content_filter_agent::config::FilterConfig;
-use content_filter_agent::{dns, heartbeat, logging, process, registry, wfp};
+use content_filter_agent::{blockpage, dns, heartbeat, logging, pause, process, registry, wfp};
 
 const SERVICE_NAME: &str = "ContentFilterAgent";
 const SERVICE_TYPE: ServiceType = ServiceType::OWN_PROCESS;
@@ -94,12 +94,23 @@ fn run_service(_args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
 async fn run_subsystems(config: Arc<FilterConfig>, shutdown_rx: watch::Receiver<bool>) {
     let mut tasks = Vec::new();
 
+    let pause_manager = Arc::new(pause::PauseManager::new());
+
+    // Pause expiry watcher
+    {
+        let pm = pause_manager.clone();
+        tasks.push(tokio::spawn(async move {
+            pm.run_expiry_watcher().await;
+        }));
+    }
+
     // DNS interceptor
     {
         let cfg = config.clone();
+        let pm = pause_manager.clone();
         let mut rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
-            dns::run(cfg, &mut rx).await;
+            dns::run(cfg, pm, &mut rx).await;
         }));
     }
 
@@ -139,12 +150,31 @@ async fn run_subsystems(config: Arc<FilterConfig>, shutdown_rx: watch::Receiver<
         }));
     }
 
+    // Block page + API server
+    {
+        let cfg = config.clone();
+        let pm = pause_manager.clone();
+        let rx = shutdown_rx.clone();
+        tasks.push(tokio::spawn(async move {
+            blockpage::run(cfg, pm, rx).await;
+        }));
+    }
+
     // Config sync
     {
         let cfg = config.clone();
         let mut rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
             config_sync_loop(cfg, &mut rx).await;
+        }));
+    }
+
+    // Log upload
+    {
+        let cfg = config.clone();
+        let mut rx = shutdown_rx.clone();
+        tasks.push(tokio::spawn(async move {
+            log_upload_loop(cfg, &mut rx).await;
         }));
     }
 
@@ -168,18 +198,92 @@ async fn run_subsystems(config: Arc<FilterConfig>, shutdown_rx: watch::Receiver<
 }
 
 async fn config_sync_loop(
-    _config: Arc<FilterConfig>,
+    config: Arc<FilterConfig>,
     shutdown_rx: &mut watch::Receiver<bool>,
 ) {
     let mut interval = tokio::time::interval(Duration::from_secs(300));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_default();
+
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                // TODO: pull config from API, decrypt, hot-reload
-                info!("Config sync tick");
+                if config.api_endpoint.is_empty() || config.device_id.is_empty() {
+                    continue;
+                }
+
+                let url = format!("{}/api/devices/{}/settings", config.api_endpoint, config.device_id);
+                match client.get(&url)
+                    .header("X-Device-ID", &config.device_id)
+                    .send()
+                    .await
+                {
+                    Ok(resp) if resp.status().is_success() => {
+                        match resp.json::<FilterConfig>().await {
+                            Ok(new_config) => {
+                                if let Err(e) = new_config.save() {
+                                    error!("Failed to persist synced config: {e}");
+                                } else {
+                                    info!("Config synced from backend");
+                                }
+                            }
+                            Err(e) => warn!("Config parse error: {e}"),
+                        }
+                    }
+                    Ok(resp) => warn!("Config sync HTTP {}", resp.status()),
+                    Err(e) => warn!("Config sync failed: {e}"),
+                }
             }
             _ = shutdown_rx.changed() => {
                 info!("Config sync shutting down");
+                return;
+            }
+        }
+    }
+}
+
+async fn log_upload_loop(
+    config: Arc<FilterConfig>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+) {
+    let mut interval = tokio::time::interval(Duration::from_secs(900));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_default();
+
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {
+                if config.api_endpoint.is_empty() || config.device_id.is_empty() {
+                    continue;
+                }
+
+                let Some(logger) = logging::logger() else { continue };
+                let entries = logger.recent_entries(500);
+                if entries.is_empty() {
+                    continue;
+                }
+
+                let url = format!("{}/api/devices/{}/logs", config.api_endpoint, config.device_id);
+                match client.post(&url)
+                    .header("X-Device-ID", &config.device_id)
+                    .json(&entries)
+                    .send()
+                    .await
+                {
+                    Ok(resp) if resp.status().is_success() => {
+                        logger.mark_uploaded(entries.len());
+                        info!("Uploaded {} log entries", entries.len());
+                    }
+                    Ok(resp) => warn!("Log upload HTTP {}", resp.status()),
+                    Err(e) => warn!("Log upload failed: {e}"),
+                }
+            }
+            _ = shutdown_rx.changed() => {
+                info!("Log upload shutting down");
                 return;
             }
         }

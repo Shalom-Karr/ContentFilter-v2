@@ -33,10 +33,11 @@ pub struct WfpRule {
     pub action: WfpAction,
     pub weight: u8,
     pub persistent: bool,
+    pub ipv6: bool,
 }
 
 impl WfpRule {
-    fn block(description: &str) -> Self {
+    pub fn block(description: &str) -> Self {
         Self {
             description: description.to_string(),
             ip: None,
@@ -46,6 +47,7 @@ impl WfpRule {
             action: WfpAction::Block,
             weight: 10,
             persistent: true,
+            ipv6: true,
         }
     }
 
@@ -76,6 +78,11 @@ impl WfpRule {
 
     fn app(mut self, path: &str) -> Self {
         self.app_path = Some(path.to_string());
+        self
+    }
+
+    fn ipv4_only(mut self) -> Self {
+        self.ipv6 = false;
         self
     }
 }
@@ -119,20 +126,46 @@ pub fn default_rules() -> Vec<WfpRule> {
 
     // Block DoH endpoints by IP:443
     let doh_ips: &[Ipv4Addr] = &[
+        // Google
         Ipv4Addr::new(8, 8, 8, 8),
         Ipv4Addr::new(8, 8, 4, 4),
+        // Cloudflare
         Ipv4Addr::new(1, 1, 1, 1),
         Ipv4Addr::new(1, 0, 0, 1),
+        Ipv4Addr::new(104, 16, 248, 249),
+        Ipv4Addr::new(104, 16, 249, 249),
+        // Quad9
         Ipv4Addr::new(9, 9, 9, 9),
+        // OpenDNS
         Ipv4Addr::new(208, 67, 222, 222),
         Ipv4Addr::new(208, 67, 220, 220),
+        // NextDNS
+        Ipv4Addr::new(45, 90, 28, 0),
+        Ipv4Addr::new(45, 90, 30, 0),
+        // AdGuard
+        Ipv4Addr::new(94, 140, 14, 14),
+        Ipv4Addr::new(94, 140, 15, 15),
+        // CleanBrowsing
+        Ipv4Addr::new(185, 228, 168, 168),
+        Ipv4Addr::new(185, 228, 169, 168),
+        // Mullvad
+        Ipv4Addr::new(194, 242, 2, 2),
+        // Control D
+        Ipv4Addr::new(76, 76, 2, 0),
+        Ipv4Addr::new(76, 76, 10, 0),
+        // DNS.SB
+        Ipv4Addr::new(185, 222, 222, 222),
+        Ipv4Addr::new(185, 184, 222, 222),
+        // LibreDNS
+        Ipv4Addr::new(116, 202, 176, 26),
     ];
     for &ip in doh_ips {
         rules.push(
             WfpRule::block(&format!("Block DoH {ip}:443"))
                 .ip(ip)
                 .port(443)
-                .protocol(WfpProtocol::Tcp),
+                .protocol(WfpProtocol::Tcp)
+                .ipv4_only(),
         );
     }
 
@@ -151,6 +184,11 @@ pub fn default_rules() -> Vec<WfpRule> {
         (1723, WfpProtocol::Tcp, "PPTP"),
         (500, WfpProtocol::Udp, "IKEv2"),
         (4500, WfpProtocol::Udp, "IKEv2 NAT-T"),
+        (22, WfpProtocol::Tcp, "SSH"),
+        (2408, WfpProtocol::Udp, "WARP"),
+        (8080, WfpProtocol::Tcp, "HTTP Proxy"),
+        (3128, WfpProtocol::Tcp, "Squid Proxy"),
+        (9150, WfpProtocol::Tcp, "Tor Browser"),
     ];
     for &(port, proto, name) in vpn_ports {
         match proto {
@@ -185,6 +223,11 @@ pub fn default_rules() -> Vec<WfpRule> {
     rules.push(
         WfpRule::block("Block Tor SOCKS (9050)")
             .port(9050)
+            .protocol(WfpProtocol::Tcp),
+    );
+    rules.push(
+        WfpRule::block("Block Tor Browser SOCKS (9150)")
+            .port(9150)
             .protocol(WfpProtocol::Tcp),
     );
 
