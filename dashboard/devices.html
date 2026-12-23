@@ -128,20 +128,8 @@
     </div>
     <div class="modal-body">
       <div class="form-group">
-        <label>Device ID</label>
-        <input type="text" class="form-input" id="new-device-id" placeholder="Paste device ID from client">
-      </div>
-      <div class="form-group">
         <label>Device Name</label>
         <input type="text" class="form-input" id="new-device-name" placeholder="e.g. Office Desktop 1">
-      </div>
-      <div class="form-group">
-        <label>Filtering Profile</label>
-        <select class="form-input" id="new-device-profile">
-          <option value="standard">Standard</option>
-          <option value="strict">Strict</option>
-          <option value="minimal">Minimal</option>
-        </select>
       </div>
     </div>
     <div class="modal-footer">
@@ -151,40 +139,69 @@
   </div>
 </div>
 
+<!-- Activation Key Modal -->
+<div class="modal-overlay" id="activation-key-modal">
+  <div class="modal">
+    <div class="modal-header">
+      <h3>Device Added</h3>
+      <button class="btn-icon btn-ghost" data-close-modal><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <p style="margin-bottom:.75rem">Copy this activation key and enter it in the installer on the device:</p>
+      <div style="display:flex;gap:.5rem;align-items:center">
+        <code id="activation-key-display" style="flex:1;padding:.5rem .75rem;background:var(--bg-secondary);border-radius:6px;font-size:1rem;word-break:break-all"></code>
+        <button class="btn btn-primary btn-sm" onclick="copyActivationKey()">Copy</button>
+      </div>
+      <ol style="margin-top:1rem;padding-left:1.25rem;font-size:.875rem;color:var(--text-muted)">
+        <li>Download the installer from <a href="/download" target="_blank">filter.shalomkarr.com/download</a></li>
+        <li>Run the installer and paste this key when prompted</li>
+      </ol>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-primary" data-close-modal>Done</button>
+    </div>
+  </div>
+</div>
+
 <script>
-const CATEGORIES = ['adult', 'gambling', 'malware', 'social', 'gaming'];
+const CATEGORIES = ['Adult', 'Gambling', 'Malware', 'SocialMedia', 'Drugs', 'Proxy'];
 let currentDevice = null;
-let devicePage = 1;
 
 (async () => {
   if (!initPage('Devices')) return;
   loadDevices();
 })();
 
-async function loadDevices(page = 1) {
-  devicePage = page;
+async function loadDevices() {
   try {
-    const data = await API.get(`/devices?page=${page}&limit=20`);
+    const devices = await API.get('/devices');
+    const list = Array.isArray(devices) ? devices : (devices.items || []);
     const tbody = document.getElementById('device-list');
-    if (!data.items?.length) {
+    if (!list.length) {
       tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No devices registered</td></tr>';
       return;
     }
-    tbody.innerHTML = data.items.map(d => {
-      const online = d.lastHeartbeat && (Date.now() - new Date(d.lastHeartbeat).getTime()) < 300000;
+    tbody.innerHTML = list.map(d => {
+      const online = d.last_heartbeat && (Date.now() - new Date(d.last_heartbeat).getTime()) < 300000;
       return `<tr class="clickable" onclick="selectDevice('${d.id}')">
         <td>${escapeHtml(d.name || 'Unnamed')}</td>
-        <td style="font-family:monospace;font-size:.8125rem">${truncate(d.id, 16)}</td>
+        <td style="font-family:monospace;font-size:.8125rem">${truncate(d.device_id || d.id, 16)}</td>
         <td><span class="badge ${online ? 'badge-green' : 'badge-muted'}">${online ? 'Online' : 'Offline'}</span></td>
-        <td data-role="super_admin">${escapeHtml(d.managedBy || '--')}</td>
-        <td>${d.lastHeartbeat ? timeAgo(d.lastHeartbeat) : 'Never'}</td>
+        <td data-role="super_admin">${escapeHtml(d.managed_by || '--')}</td>
+        <td>${d.last_heartbeat ? timeAgo(d.last_heartbeat) : 'Never'}</td>
       </tr>`;
     }).join('');
-    renderPagination(document.getElementById('device-pagination'), page, data.totalPages || 1, loadDevices);
     applyRoleGuards();
   } catch (e) {
-    document.getElementById('device-list').innerHTML = `<tr><td colspan="5" class="empty-state">Failed to load devices</td></tr>`;
+    document.getElementById('device-list').innerHTML = '<tr><td colspan="5" class="empty-state">Failed to load devices</td></tr>';
   }
+}
+
+function parseSettings(d) {
+  try { return typeof d.settings === 'string' ? JSON.parse(d.settings) : (d.settings || {}); } catch { return {}; }
+}
+function parsePinPerms(d) {
+  try { return typeof d.pin_permissions === 'string' ? JSON.parse(d.pin_permissions) : (d.pin_permissions || []); } catch { return []; }
 }
 
 async function selectDevice(id) {
@@ -193,27 +210,29 @@ async function selectDevice(id) {
   try {
     const d = await API.get(`/devices/${id}`);
     currentDevice = d;
-    document.getElementById('detail-name').textContent = d.name || 'Unnamed Device';
-    document.getElementById('detail-id').textContent = d.id;
+    const settings = parseSettings(d);
+    const perms = parsePinPerms(d);
 
+    document.getElementById('detail-name').textContent = d.name || 'Unnamed Device';
+    document.getElementById('detail-id').textContent = d.device_id || d.id;
+
+    const enabledCats = settings.categories || [];
     const catGrid = document.getElementById('cat-grid');
     catGrid.innerHTML = CATEGORIES.map(c => {
-      const enabled = d.categories?.[c] !== false;
+      const enabled = enabledCats.includes(c);
       return `<div class="cat-item">
-        <span>${c.charAt(0).toUpperCase() + c.slice(1)}</span>
+        <span>${c}</span>
         <label class="toggle"><input type="checkbox" ${enabled ? 'checked' : ''} onchange="toggleCategory('${c}', this.checked)"><span class="toggle-track"></span></label>
       </div>`;
     }).join('');
 
-    if (d.pin) {
-      document.getElementById('pause-duration').value = d.pin.maxPauseDuration ?? 15;
-      document.getElementById('perm-pause').checked = d.pin.allowPause !== false;
-      document.getElementById('perm-whitelist').checked = !!d.pin.allowWhitelist;
-      document.getElementById('perm-uninstall').checked = !!d.pin.allowUninstall;
-    }
+    document.getElementById('pause-duration').value = d.max_pause_minutes || 0;
+    document.getElementById('perm-pause').checked = perms.includes('pause');
+    document.getElementById('perm-whitelist').checked = perms.includes('whitelist');
+    document.getElementById('perm-uninstall').checked = perms.includes('uninstall');
 
-    renderDomainList('whitelist', d.whitelist || []);
-    renderDomainList('blacklist', d.blacklist || []);
+    renderDomainList('whitelist', settings.whitelisted_domains || []);
+    renderDomainList('blacklist', settings.blacklisted_domains || []);
 
     document.getElementById('challenge-result').style.display = 'none';
     loadDeviceLogs(id);
@@ -244,10 +263,14 @@ async function addDomain(type) {
   const domain = input.value.trim();
   if (!domain) return;
   try {
-    await API.post(`/devices/${currentDevice.id}/${type}`, { domain });
-    input.value = '';
-    const list = type === 'whitelist' ? (currentDevice.whitelist || []) : (currentDevice.blacklist || []);
+    const settings = parseSettings(currentDevice);
+    const key = type === 'whitelist' ? 'whitelisted_domains' : 'blacklisted_domains';
+    const list = settings[key] || [];
     list.push(domain);
+    settings[key] = list;
+    await API.put(`/devices/${currentDevice.id}`, { settings });
+    currentDevice.settings = settings;
+    input.value = '';
     renderDomainList(type, list);
     ToastManager.success(`Added to ${type}`);
   } catch (e) { ToastManager.error(e.message); }
@@ -256,10 +279,12 @@ async function addDomain(type) {
 async function removeDomain(type, domain) {
   if (!currentDevice) return;
   try {
-    await API.delete(`/devices/${currentDevice.id}/${type}/${encodeURIComponent(domain)}`);
-    const list = type === 'whitelist' ? currentDevice.whitelist : currentDevice.blacklist;
-    const idx = list.indexOf(domain);
-    if (idx > -1) list.splice(idx, 1);
+    const settings = parseSettings(currentDevice);
+    const key = type === 'whitelist' ? 'whitelisted_domains' : 'blacklisted_domains';
+    const list = (settings[key] || []).filter(d => d !== domain);
+    settings[key] = list;
+    await API.put(`/devices/${currentDevice.id}`, { settings });
+    currentDevice.settings = settings;
     renderDomainList(type, list);
     ToastManager.success(`Removed from ${type}`);
   } catch (e) { ToastManager.error(e.message); }
@@ -268,21 +293,32 @@ async function removeDomain(type, domain) {
 async function toggleCategory(cat, enabled) {
   if (!currentDevice) return;
   try {
-    await API.put(`/devices/${currentDevice.id}/categories`, { [cat]: enabled });
+    const settings = parseSettings(currentDevice);
+    let cats = settings.categories || [];
+    if (enabled && !cats.includes(cat)) cats.push(cat);
+    if (!enabled) cats = cats.filter(c => c !== cat);
+    settings.categories = cats;
+    await API.put(`/devices/${currentDevice.id}`, { settings });
+    currentDevice.settings = settings;
   } catch (e) { ToastManager.error(e.message); }
 }
 
 async function savePin() {
   if (!currentDevice) return;
   const pin = document.getElementById('pin-input').value;
+  const perms = [];
+  if (document.getElementById('perm-pause').checked) perms.push('pause');
+  if (document.getElementById('perm-whitelist').checked) perms.push('whitelist');
+  if (document.getElementById('perm-uninstall').checked) perms.push('uninstall');
+  const maxPause = parseInt(document.getElementById('pause-duration').value) || 0;
+
   try {
-    await API.put(`/devices/${currentDevice.id}/pin`, {
-      pin: pin || undefined,
-      maxPauseDuration: parseInt(document.getElementById('pause-duration').value) || 15,
-      allowPause: document.getElementById('perm-pause').checked,
-      allowWhitelist: document.getElementById('perm-whitelist').checked,
-      allowUninstall: document.getElementById('perm-uninstall').checked
-    });
+    const body = {
+      max_pause_minutes: maxPause,
+      pin_permissions: JSON.stringify(perms)
+    };
+    if (pin) body.pin = pin;
+    await API.put(`/devices/${currentDevice.id}/pin`, body);
     document.getElementById('pin-input').value = '';
     ToastManager.success('PIN settings saved');
   } catch (e) { ToastManager.error(e.message); }
@@ -292,26 +328,31 @@ async function generateChallenge() {
   if (!currentDevice) return;
   try {
     const data = await API.post(`/devices/${currentDevice.id}/challenge`);
-    document.getElementById('challenge-code').textContent = data.challenge;
-    document.getElementById('response-code').textContent = data.response;
+    document.getElementById('challenge-code').textContent = data.challenge_code;
+    document.getElementById('response-code').textContent = 'Give this code to the person at the device';
     document.getElementById('challenge-result').style.display = 'block';
   } catch (e) { ToastManager.error(e.message); }
 }
 
 async function loadDeviceLogs(id) {
   try {
-    const data = await API.get(`/logs?deviceId=${id}&limit=15`);
+    const logs = await API.get(`/devices/${id}/logs?limit=15`);
+    const list = Array.isArray(logs) ? logs : (logs.items || []);
     const tbody = document.getElementById('device-logs');
-    if (!data.items?.length) {
+    if (!list.length) {
       tbody.innerHTML = '<tr><td colspan="3" class="empty-state">No activity</td></tr>';
       return;
     }
-    tbody.innerHTML = data.items.map(l => `
-      <tr>
-        <td>${timeAgo(l.timestamp)}</td>
-        <td><span class="badge ${l.event === 'blocked' ? 'badge-red' : l.event === 'allowed' ? 'badge-green' : 'badge-muted'}">${escapeHtml(l.event)}</span></td>
-        <td>${escapeHtml(l.domain || l.details || '')}</td>
-      </tr>`).join('');
+    tbody.innerHTML = list.map(l => {
+      let details = l.details || '';
+      try { const p = JSON.parse(details); details = p.domain || p.url || details; } catch {}
+      const badge = l.event_type === 'blocked' ? 'badge-red' : l.event_type === 'allowed' ? 'badge-green' : 'badge-muted';
+      return `<tr>
+        <td>${timeAgo(l.created_at)}</td>
+        <td><span class="badge ${badge}">${escapeHtml(l.event_type)}</span></td>
+        <td>${escapeHtml(details)}</td>
+      </tr>`;
+    }).join('');
   } catch {
     document.getElementById('device-logs').innerHTML = '<tr><td colspan="3" class="empty-state">Failed to load</td></tr>';
   }
@@ -321,18 +362,28 @@ async function addDevice() {
   const btn = document.getElementById('add-device-btn');
   setLoading(btn, true);
   try {
-    await API.post('/devices', {
-      deviceId: document.getElementById('new-device-id').value.trim(),
-      name: document.getElementById('new-device-name').value.trim(),
-      profile: document.getElementById('new-device-profile').value
-    });
+    const deviceId = 'dev-' + Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, '0')).join('');
+    const name = document.getElementById('new-device-name').value.trim();
+    if (!name) { ToastManager.error('Device name is required'); setLoading(btn, false); return; }
+    const result = await API.post('/devices', { device_id: deviceId, name });
     closeModal('add-device-modal');
-    ToastManager.success('Device added');
+    document.getElementById('new-device-name').value = '';
+    if (result.activation_key) {
+      document.getElementById('activation-key-display').textContent = result.activation_key;
+      openModal('activation-key-modal');
+    } else {
+      ToastManager.success('Device added');
+    }
     loadDevices();
   } catch (e) {
     ToastManager.error(e.message);
   }
   setLoading(btn, false);
+}
+
+function copyActivationKey() {
+  const key = document.getElementById('activation-key-display').textContent;
+  navigator.clipboard.writeText(key).then(() => ToastManager.success('Activation key copied'));
 }
 
 async function removeDevice() {

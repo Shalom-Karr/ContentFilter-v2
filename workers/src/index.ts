@@ -1,7 +1,7 @@
 import { Env } from './types';
 import { jsonResponse, corsHeaders, handleCors } from './middleware';
 import { login, register, verifyEmail, sendLoginOtp, verifyLoginOtp, resendOtp, forgotPassword, resetPassword, changePassword, getProfile, updateProfile } from './auth';
-import { listDevices, createDevice, getDevice, updateDevice, deleteDevice, heartbeat, syncConfig, uploadLogs, getDeviceLogs, activateDevice } from './devices';
+import { dashboardStats, listDevices, createDevice, getDevice, updateDevice, deleteDevice, heartbeat, syncConfig, uploadLogs, getDeviceLogs, listAllLogs, activateDevice } from './devices';
 import { listPartners, approvePartner, denyPartner, suspendPartner, activatePartner } from './partners';
 import { setPin, verifyDevicePin, createPause, getPauseStatus } from './pin';
 import { generateChallenge, verifyChallenge } from './uninstall';
@@ -41,6 +41,12 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/api\/devices\/verify-pin$/, handler: verifyDevicePin },
   { method: 'POST', pattern: /^\/api\/devices\/pause$/, handler: createPause },
   { method: 'GET', pattern: /^\/api\/devices\/pause$/, handler: getPauseStatus },
+
+  // Dashboard stats
+  { method: 'GET', pattern: /^\/api\/dashboard\/stats$/, handler: dashboardStats },
+
+  // Global logs (admin)
+  { method: 'GET', pattern: /^\/api\/logs$/, handler: listAllLogs },
 
   // Admin device management
   { method: 'GET', pattern: /^\/api\/devices$/, handler: listDevices },

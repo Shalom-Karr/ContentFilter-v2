@@ -42,29 +42,21 @@
         <div class="card-body" style="padding:1.5rem">
           <div class="setup-success" style="background:var(--accent-light);border:1px solid var(--accent);border-radius:8px;padding:1rem;margin-bottom:1.5rem;text-align:center">
             <strong style="color:var(--accent)">Device registered!</strong>
-            <div style="margin-top:.5rem;font-size:.875rem;color:var(--text-muted)">
-              Device ID: <code id="device-id-display" style="user-select:all"></code>
-            </div>
           </div>
 
-          <h3 style="margin-bottom:.75rem">Option A: One-Line Install (Recommended)</h3>
-          <p style="color:var(--text-muted);font-size:.875rem;margin-bottom:.75rem">Open <strong>PowerShell as Administrator</strong> and paste this command:</p>
-          <div style="position:relative">
-            <pre id="install-cmd" style="background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;padding:1rem;font-size:.8rem;overflow-x:auto;white-space:pre-wrap;word-break:break-all;user-select:all"></pre>
-            <button class="btn btn-sm btn-ghost" onclick="copyCmd()" style="position:absolute;top:8px;right:8px" id="copy-btn">Copy</button>
+          <h3 style="margin-bottom:.75rem">Activation Key</h3>
+          <p style="color:var(--text-muted);font-size:.875rem;margin-bottom:.75rem">Copy this key and paste it into the installer:</p>
+          <div style="display:flex;gap:.5rem;align-items:center;margin-bottom:1.5rem">
+            <code id="activation-key-display" style="flex:1;padding:.75rem 1rem;background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;font-size:1.125rem;word-break:break-all;user-select:all;text-align:center;letter-spacing:.05em"></code>
+            <button class="btn btn-primary btn-sm" onclick="copyKey()" id="copy-btn">Copy</button>
           </div>
 
-          <h3 style="margin:1.5rem 0 .75rem">Option B: Manual Install</h3>
-          <ol style="color:var(--text-muted);font-size:.875rem;padding-left:1.25rem;line-height:1.8">
-            <li>Download <a id="release-link" href="https://github.com/Shalom-Karr/ContentFilter-v2/releases/latest" target="_blank">the latest release</a></li>
-            <li>Extract <code>ContentFilterAgent.exe</code> and <code>ContentFilterWatchdog.exe</code> to <code>C:\Program Files\ShalomKarr Filter\</code></li>
-            <li>Download the config file below and place it in the same folder</li>
-            <li>Open PowerShell as Admin and run the service install commands shown below</li>
+          <h3 style="margin-bottom:.75rem">Install the Filter</h3>
+          <ol style="color:var(--text-muted);font-size:.875rem;padding-left:1.25rem;line-height:2">
+            <li><a href="/download" target="_blank">Download the installer</a></li>
+            <li>Run <code>ShalomKarrFilterSetup.exe</code> as Administrator</li>
+            <li>Paste the activation key when prompted</li>
           </ol>
-          <button class="btn btn-outline" onclick="downloadConfig()" style="margin-top:.75rem">Download Config File</button>
-
-          <h3 style="margin:1.5rem 0 .75rem">Service Install Commands</h3>
-          <pre id="service-cmds" style="background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;padding:1rem;font-size:.8rem;overflow-x:auto;white-space:pre-wrap"></pre>
         </div>
       </div>
 
@@ -95,13 +87,17 @@ async function registerDevice() {
   setLoading(btn, true);
 
   try {
-    const body = { name };
+    const deviceId = 'dev-' + Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, '0')).join('');
+    deviceData = await API.post('/devices', { device_id: deviceId, name });
+
     const pin = document.getElementById('device-pin').value.trim();
     const maxPause = parseInt(document.getElementById('max-pause').value) || 30;
-    if (pin) body.pin = pin;
-    body.max_pause_minutes = maxPause;
+    if (pin || maxPause !== 30) {
+      const pinBody = { max_pause_minutes: maxPause, pin_permissions: JSON.stringify(['pause']) };
+      if (pin) pinBody.pin = pin;
+      await API.put(`/devices/${deviceData.id}/pin`, pinBody);
+    }
 
-    deviceData = await API.post('/devices', body);
     showInstallStep();
   } catch (e) {
     ToastManager.error(e.message || 'Failed to register device');
@@ -114,55 +110,17 @@ function showInstallStep() {
   document.getElementById('step-2').style.display = 'block';
   document.getElementById('step-3').style.display = 'block';
 
-  const deviceId = deviceData.device_id || deviceData.id;
-  document.getElementById('device-id-display').textContent = deviceId;
-
-  const installScript = `Set-ExecutionPolicy Bypass -Scope Process -Force; ` +
-    `$dir = 'C:\\Program Files\\ShalomKarr Filter'; ` +
-    `New-Item -ItemType Directory -Force -Path $dir | Out-Null; ` +
-    `$rel = (Invoke-RestMethod 'https://api.github.com/repos/Shalom-Karr/ContentFilter-v2/releases/latest').assets; ` +
-    `foreach ($a in $rel) { if ($a.name -match '\\.(exe)$') { Invoke-WebRequest $a.browser_download_url -OutFile "$dir\\$($a.name)" } }; ` +
-    `$cfg = @{ device_id = '${deviceId}'; api_endpoint = 'https://filter.shalomkarr.com'; account_id = '${API.user.id}' } | ConvertTo-Json; ` +
-    `$cfg | Out-File "$dir\\config.json" -Encoding UTF8; ` +
-    `sc.exe create ContentFilterAgent binPath= "`+`"$dir\\ContentFilterAgent.exe"`+`" start= auto obj= LocalSystem; ` +
-    `sc.exe create ContentFilterWatchdog binPath= "`+`"$dir\\ContentFilterWatchdog.exe"`+`" start= auto obj= LocalSystem; ` +
-    `sc.exe start ContentFilterAgent; sc.exe start ContentFilterWatchdog; ` +
-    `Write-Host 'ShalomKarr Filter installed and running!' -ForegroundColor Green`;
-
-  document.getElementById('install-cmd').textContent = installScript;
-
-  document.getElementById('service-cmds').textContent =
-    `sc.exe create ContentFilterAgent binPath= "C:\\Program Files\\ShalomKarr Filter\\ContentFilterAgent.exe" start= auto obj= LocalSystem\n` +
-    `sc.exe create ContentFilterWatchdog binPath= "C:\\Program Files\\ShalomKarr Filter\\ContentFilterWatchdog.exe" start= auto obj= LocalSystem\n` +
-    `sc.exe start ContentFilterAgent\n` +
-    `sc.exe start ContentFilterWatchdog`;
-
-  pollConnection(deviceId);
+  document.getElementById('activation-key-display').textContent = deviceData.activation_key || '(no key)';
+  pollConnection(deviceData.id);
 }
 
-function copyCmd() {
-  const text = document.getElementById('install-cmd').textContent;
-  navigator.clipboard.writeText(text).then(() => {
+function copyKey() {
+  const key = document.getElementById('activation-key-display').textContent;
+  navigator.clipboard.writeText(key).then(() => {
     const btn = document.getElementById('copy-btn');
     btn.textContent = 'Copied!';
     setTimeout(() => btn.textContent = 'Copy', 2000);
   });
-}
-
-function downloadConfig() {
-  const deviceId = deviceData.device_id || deviceData.id;
-  const config = {
-    device_id: deviceId,
-    api_endpoint: 'https://filter.shalomkarr.com',
-    account_id: API.user.id,
-    dns_upstream: '1.1.1.3',
-    categories: ['adult', 'gambling', 'malware', 'drugs', 'proxy']
-  };
-  const blob = new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'config.json';
-  a.click();
 }
 
 let pollTimer = null;
@@ -172,7 +130,7 @@ function pollConnection(deviceId) {
 }
 
 async function checkConnection(deviceId) {
-  if (!deviceId && deviceData) deviceId = deviceData.device_id || deviceData.id;
+  if (!deviceId && deviceData) deviceId = deviceData.id;
   if (!deviceId) return;
   try {
     const device = await API.get('/devices/' + deviceId);

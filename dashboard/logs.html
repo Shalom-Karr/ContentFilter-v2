@@ -58,7 +58,8 @@
   </div>
 </div>
 <script>
-let logPage = 1;
+let logOffset = 0;
+const LOG_LIMIT = 50;
 
 (async () => {
   if (!initPage('Logs')) return;
@@ -68,12 +69,13 @@ let logPage = 1;
 
 async function loadDeviceFilter() {
   try {
-    const data = await API.get('/devices?limit=100');
+    const devices = await API.get('/devices');
+    const list = Array.isArray(devices) ? devices : (devices.items || []);
     const sel = document.getElementById('filter-device');
-    (data.items || []).forEach(d => {
+    list.forEach(d => {
       const opt = document.createElement('option');
       opt.value = d.id;
-      opt.textContent = d.name || d.id;
+      opt.textContent = d.name || d.device_id || d.id;
       sel.appendChild(opt);
     });
   } catch { /* ignore */ }
@@ -81,47 +83,59 @@ async function loadDeviceFilter() {
 
 function getFilterParams() {
   const params = new URLSearchParams();
-  const start = document.getElementById('filter-start').value;
-  const end = document.getElementById('filter-end').value;
   const device = document.getElementById('filter-device').value;
   const event = document.getElementById('filter-event').value;
-  if (start) params.set('startDate', start);
-  if (end) params.set('endDate', end);
-  if (device) params.set('deviceId', device);
-  if (event) params.set('event', event);
+  if (device) params.set('device_id', device);
+  if (event) params.set('event_type', event);
   return params.toString();
 }
 
 function applyFilters() {
-  logPage = 1;
+  logOffset = 0;
   loadLogs();
 }
 
-async function loadLogs(page = 1) {
-  logPage = page;
+async function loadLogs() {
   const tbody = document.getElementById('log-list');
   tbody.innerHTML = '<tr class="loading-row"><td colspan="4"><span class="spinner"></span></td></tr>';
   try {
     const filters = getFilterParams();
     const sep = filters ? '&' : '';
-    const data = await API.get(`/logs?page=${page}&limit=50${sep}${filters}`);
-    if (!data.items?.length) {
+    const logs = await API.get(`/logs?limit=${LOG_LIMIT}&offset=${logOffset}${sep}${filters}`);
+    const list = Array.isArray(logs) ? logs : (logs.items || []);
+    if (!list.length) {
       tbody.innerHTML = '<tr><td colspan="4" class="empty-state">No logs found</td></tr>';
+      document.getElementById('log-pagination').innerHTML = '';
       return;
     }
-    tbody.innerHTML = data.items.map(l => {
+    tbody.innerHTML = list.map(l => {
+      let details = l.details || '';
+      try { const p = JSON.parse(details); details = p.domain || p.url || p.hostname || JSON.stringify(p); } catch {}
       let badge = 'badge-muted';
-      if (l.event === 'blocked') badge = 'badge-red';
-      else if (l.event === 'allowed') badge = 'badge-green';
-      else if (l.event === 'pause') badge = 'badge-yellow';
+      if (l.event_type === 'blocked') badge = 'badge-red';
+      else if (l.event_type === 'allowed') badge = 'badge-green';
+      else if (l.event_type === 'pause') badge = 'badge-yellow';
       return `<tr>
-        <td style="white-space:nowrap">${formatDate(l.timestamp)}</td>
-        <td>${escapeHtml(l.deviceName || l.deviceId || '--')}</td>
-        <td><span class="badge ${badge}">${escapeHtml(l.event)}</span></td>
-        <td>${escapeHtml(l.domain || l.details || '')}</td>
+        <td style="white-space:nowrap">${formatDate(l.created_at)}</td>
+        <td>${escapeHtml(l.device_name || l.device_id || '--')}</td>
+        <td><span class="badge ${badge}">${escapeHtml(l.event_type)}</span></td>
+        <td>${escapeHtml(details)}</td>
       </tr>`;
     }).join('');
-    renderPagination(document.getElementById('log-pagination'), page, data.totalPages || 1, loadLogs);
+    const pag = document.getElementById('log-pagination');
+    pag.innerHTML = '';
+    if (logOffset > 0) {
+      const prev = document.createElement('button');
+      prev.textContent = 'Prev';
+      prev.addEventListener('click', () => { logOffset = Math.max(0, logOffset - LOG_LIMIT); loadLogs(); });
+      pag.appendChild(prev);
+    }
+    if (list.length === LOG_LIMIT) {
+      const next = document.createElement('button');
+      next.textContent = 'Next';
+      next.addEventListener('click', () => { logOffset += LOG_LIMIT; loadLogs(); });
+      pag.appendChild(next);
+    }
   } catch {
     tbody.innerHTML = '<tr><td colspan="4" class="empty-state">Failed to load logs</td></tr>';
   }

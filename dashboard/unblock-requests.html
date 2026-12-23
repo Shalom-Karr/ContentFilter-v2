@@ -39,7 +39,8 @@
   </div>
 </div>
 <script>
-let historyPage = 1;
+let historyOffset = 0;
+const HISTORY_LIMIT = 25;
 
 (async () => {
   if (!initPage('Unblock Requests')) return;
@@ -51,18 +52,19 @@ async function loadPending() {
   const tbody = document.getElementById('pending-list');
   try {
     const data = await API.get('/unblock-requests?status=pending');
-    if (!data.items?.length) {
+    const list = Array.isArray(data) ? data : (data.items || []);
+    if (!list.length) {
       tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No pending requests</td></tr>';
       return;
     }
-    tbody.innerHTML = data.items.map(r => `<tr>
-      <td>${escapeHtml(r.deviceName || r.deviceId || '--')}</td>
+    tbody.innerHTML = list.map(r => `<tr>
+      <td>${escapeHtml(r.device_name || r.device_id || '--')}</td>
       <td style="font-family:monospace">${escapeHtml(r.domain)}</td>
       <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(r.reason || '')}">${escapeHtml(r.reason || '--')}</td>
-      <td>${formatDate(r.createdAt)}</td>
+      <td>${formatDate(r.created_at)}</td>
       <td>
-        <button class="btn btn-sm btn-primary" onclick="decide('${r.id}','approve',this)">Approve</button>
-        <button class="btn btn-sm btn-outline" onclick="decide('${r.id}','deny',this)">Deny</button>
+        <button class="btn btn-sm btn-primary" onclick="decide('${r.id}','approved',this)">Approve</button>
+        <button class="btn btn-sm btn-outline" onclick="decide('${r.id}','denied',this)">Deny</button>
       </td>
     </tr>`).join('');
   } catch {
@@ -70,36 +72,50 @@ async function loadPending() {
   }
 }
 
-async function loadHistory(page = 1) {
-  historyPage = page;
+async function loadHistory() {
   const tbody = document.getElementById('history-list');
   try {
-    const data = await API.get(`/unblock-requests?status=decided&page=${page}&limit=25`);
-    if (!data.items?.length) {
+    const data = await API.get(`/unblock-requests?status=decided&limit=${HISTORY_LIMIT}&offset=${historyOffset}`);
+    const list = Array.isArray(data) ? data : (data.items || []);
+    if (!list.length) {
       tbody.innerHTML = '<tr><td colspan="5" class="empty-state">No history</td></tr>';
+      document.getElementById('history-pagination').innerHTML = '';
       return;
     }
-    tbody.innerHTML = data.items.map(r => {
-      const badge = r.decision === 'approved' ? 'badge-green' : 'badge-red';
+    tbody.innerHTML = list.map(r => {
+      const badge = r.status === 'approved' ? 'badge-green' : 'badge-red';
       return `<tr>
-        <td>${escapeHtml(r.deviceName || r.deviceId || '--')}</td>
+        <td>${escapeHtml(r.device_name || r.device_id || '--')}</td>
         <td style="font-family:monospace">${escapeHtml(r.domain)}</td>
         <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(r.reason || '--')}</td>
-        <td><span class="badge ${badge}">${r.decision === 'approved' ? 'Approved' : 'Denied'}</span></td>
-        <td>${formatDate(r.decidedAt || r.updatedAt)}</td>
+        <td><span class="badge ${badge}">${r.status === 'approved' ? 'Approved' : 'Denied'}</span></td>
+        <td>${formatDate(r.reviewed_at || r.created_at)}</td>
       </tr>`;
     }).join('');
-    renderPagination(document.getElementById('history-pagination'), page, data.totalPages || 1, loadHistory);
+    const pag = document.getElementById('history-pagination');
+    pag.innerHTML = '';
+    if (historyOffset > 0) {
+      const prev = document.createElement('button');
+      prev.textContent = 'Prev';
+      prev.addEventListener('click', () => { historyOffset = Math.max(0, historyOffset - HISTORY_LIMIT); loadHistory(); });
+      pag.appendChild(prev);
+    }
+    if (list.length === HISTORY_LIMIT) {
+      const next = document.createElement('button');
+      next.textContent = 'Next';
+      next.addEventListener('click', () => { historyOffset += HISTORY_LIMIT; loadHistory(); });
+      pag.appendChild(next);
+    }
   } catch {
     tbody.innerHTML = '<tr><td colspan="5" class="empty-state">Failed to load</td></tr>';
   }
 }
 
-async function decide(id, action, btn) {
+async function decide(id, status, btn) {
   setLoading(btn, true);
   try {
-    await API.post(`/unblock-requests/${id}/${action}`);
-    ToastManager.success(`Request ${action}d`);
+    await API.put(`/unblock-requests/${id}`, { status });
+    ToastManager.success(`Request ${status}`);
     loadPending();
     loadHistory();
   } catch (e) {

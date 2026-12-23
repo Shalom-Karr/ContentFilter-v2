@@ -99,12 +99,29 @@ export async function listAllUnblockRequests(request: Request, env: Env): Promis
   if (auth instanceof Response) return auth;
   const { account } = auth;
 
-  const guard = roleGuard(account, 'super_admin');
-  if (guard) return guard;
+  const url = new URL(request.url);
+  const status = url.searchParams.get('status');
+  const limit = Math.min(parseInt(url.searchParams.get('limit') ?? '50', 10), 200);
+  const offset = parseInt(url.searchParams.get('offset') ?? '0', 10);
+
+  let where = '';
+  const params: unknown[] = [];
+
+  if (account.role !== 'super_admin') {
+    where += ' AND ur.device_id IN (SELECT id FROM devices WHERE managed_by = ?)';
+    params.push(account.id);
+  }
+
+  if (status === 'pending') {
+    where += " AND ur.status = 'pending'";
+  } else if (status === 'decided') {
+    where += " AND ur.status != 'pending'";
+  }
 
   const requests = await queryAll<UnblockRequest>(
     env.DB,
-    "SELECT * FROM unblock_requests WHERE status = 'pending' ORDER BY created_at DESC"
+    `SELECT ur.*, d.name as device_name FROM unblock_requests ur LEFT JOIN devices d ON ur.device_id = d.id WHERE 1=1${where} ORDER BY ur.created_at DESC LIMIT ? OFFSET ?`,
+    [...params, limit, offset]
   );
 
   return jsonResponse(requests);

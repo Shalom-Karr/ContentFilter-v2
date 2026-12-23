@@ -73,7 +73,7 @@ export async function login(request: Request, env: Env): Promise<Response> {
     return jsonResponse({ requires_verification: true, email: account.email }, 200);
   }
 
-  if (account.status !== 'approved') {
+  if (account.status === 'denied' || account.status === 'suspended') {
     return jsonResponse({ error: 'Account not active' }, 403);
   }
 
@@ -115,7 +115,7 @@ export async function register(request: Request, env: Env): Promise<Response> {
 
   const id = generateId();
   const passwordHash = await hashPassword(body.password);
-  const role = isFirst ? 'super_admin' : 'user';
+  const role = isFirst ? 'super_admin' : 'it_partner';
   const status = isFirst ? 'approved' : 'pending_verification';
 
   await env.DB.prepare(
@@ -165,13 +165,14 @@ export async function verifyEmail(request: Request, env: Env): Promise<Response>
   }
 
   await execute(env.DB, 'UPDATE email_otps SET used = 1 WHERE id = ?', [otp.id]);
-  await execute(env.DB, "UPDATE accounts SET status = 'approved' WHERE id = ?", [account.id]);
+  const newStatus = account.role === 'super_admin' ? 'approved' : 'pending';
+  await execute(env.DB, 'UPDATE accounts SET status = ? WHERE id = ?', [newStatus, account.id]);
   await clearRateLimit(request, env, 'verify_email');
 
   const payload: JwtPayload = {
     sub: account.id,
     role: account.role,
-    status: 'approved',
+    status: newStatus,
     exp: Math.floor(Date.now() / 1000) + 86400,
   };
   const token = await signJwt(payload, env.JWT_SECRET);
@@ -180,7 +181,7 @@ export async function verifyEmail(request: Request, env: Env): Promise<Response>
     token,
     account: {
       id: account.id, email: account.email, name: account.name,
-      role: account.role, status: 'approved', organization: account.organization,
+      role: account.role, status: newStatus, organization: account.organization,
     },
   });
 }

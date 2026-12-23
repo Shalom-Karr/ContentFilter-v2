@@ -2,6 +2,45 @@ import { Env, Account, Device } from './types';
 import { generateId, queryOne, queryAll, execute } from './db';
 import { adminAuth, deviceAuth, roleGuard, jsonResponse } from './middleware';
 
+export async function dashboardStats(request: Request, env: Env): Promise<Response> {
+  const auth = await adminAuth(request, env);
+  if (auth instanceof Response) return auth;
+  const { account } = auth;
+
+  const ownerFilter = account.role === 'super_admin' ? '' : ' WHERE managed_by = ?';
+  const ownerParams = account.role === 'super_admin' ? [] : [account.id];
+
+  const totalResult = await queryOne<{ count: number }>(
+    env.DB, `SELECT COUNT(*) as count FROM devices${ownerFilter}`, ownerParams
+  );
+  const activeResult = await queryOne<{ count: number }>(
+    env.DB,
+    `SELECT COUNT(*) as count FROM devices WHERE last_heartbeat > datetime('now', '-5 minutes')${account.role !== 'super_admin' ? ' AND managed_by = ?' : ''}`,
+    ownerParams
+  );
+
+  const deviceSubquery = account.role === 'super_admin'
+    ? ''
+    : ' AND device_id IN (SELECT id FROM devices WHERE managed_by = ?)';
+  const blockedResult = await queryOne<{ count: number }>(
+    env.DB,
+    `SELECT COUNT(*) as count FROM activity_log WHERE event_type = 'blocked' AND created_at > datetime('now', '-1 day')${deviceSubquery}`,
+    ownerParams
+  );
+  const unblockResult = await queryOne<{ count: number }>(
+    env.DB,
+    `SELECT COUNT(*) as count FROM unblock_requests WHERE status = 'pending'${account.role !== 'super_admin' ? ' AND device_id IN (SELECT id FROM devices WHERE managed_by = ?)' : ''}`,
+    ownerParams
+  );
+
+  return jsonResponse({
+    total_devices: totalResult?.count ?? 0,
+    active_devices: activeResult?.count ?? 0,
+    blocked_today: blockedResult?.count ?? 0,
+    pending_unblocks: unblockResult?.count ?? 0,
+  });
+}
+
 export async function listDevices(request: Request, env: Env): Promise<Response> {
   const auth = await adminAuth(request, env);
   if (auth instanceof Response) return auth;
@@ -258,6 +297,42 @@ export async function uploadLogs(request: Request, env: Env): Promise<Response> 
   }
 
   return jsonResponse({ received: batch.length });
+}
+
+export async function listAllLogs(request: Request, env: Env): Promise<Response> {
+  const auth = await adminAuth(request, env);
+  if (auth instanceof Response) return auth;
+  const { account } = auth;
+
+  const url = new URL(request.url);
+  const limit = Math.min(parseInt(url.searchParams.get('limit') ?? '50', 10), 200);
+  const offset = parseInt(url.searchParams.get('offset') ?? '0', 10);
+  const deviceId = url.searchParams.get('device_id');
+  const eventType = url.searchParams.get('event_type');
+
+  let where = '';
+  const params: unknown[] = [];
+
+  if (account.role !== 'super_admin') {
+    where += ' AND a.device_id IN (SELECT id FROM devices WHERE managed_by = ?)';
+    params.push(account.id);
+  }
+  if (deviceId) {
+    where += ' AND a.device_id = ?';
+    params.push(deviceId);
+  }
+  if (eventType) {
+    where += ' AND a.event_type = ?';
+    params.push(eventType);
+  }
+
+  const logs = await queryAll(
+    env.DB,
+    `SELECT a.*, d.name as device_name FROM activity_log a LEFT JOIN devices d ON a.device_id = d.id WHERE 1=1${where} ORDER BY a.created_at DESC LIMIT ? OFFSET ?`,
+    [...params, limit, offset]
+  );
+
+  return jsonResponse(logs);
 }
 
 export async function getDeviceLogs(request: Request, env: Env, deviceId: string): Promise<Response> {

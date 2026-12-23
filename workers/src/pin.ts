@@ -54,13 +54,41 @@ export async function setPin(request: Request, env: Env, deviceId: string): Prom
     return jsonResponse({ error: 'Access denied' }, 403);
   }
 
-  const body = await request.json<{ pin: string }>();
-  if (!body.pin || body.pin.length < 4) {
-    return jsonResponse({ error: 'PIN must be at least 4 characters' }, 400);
+  const body = await request.json<{
+    pin?: string;
+    max_pause_minutes?: number;
+    pin_permissions?: string | string[];
+  }>();
+
+  const updates: string[] = [];
+  const params: unknown[] = [];
+
+  if (body.pin) {
+    if (body.pin.length < 4) {
+      return jsonResponse({ error: 'PIN must be at least 4 characters' }, 400);
+    }
+    const pinHash = await hashPin(body.pin);
+    updates.push('pin_hash = ?');
+    params.push(pinHash);
   }
 
-  const pinHash = await hashPin(body.pin);
-  await execute(env.DB, 'UPDATE devices SET pin_hash = ? WHERE id = ?', [pinHash, deviceId]);
+  if (body.max_pause_minutes !== undefined) {
+    updates.push('max_pause_minutes = ?');
+    params.push(body.max_pause_minutes);
+  }
+
+  if (body.pin_permissions !== undefined) {
+    updates.push('pin_permissions = ?');
+    const perms = typeof body.pin_permissions === 'string' ? body.pin_permissions : JSON.stringify(body.pin_permissions);
+    params.push(perms);
+  }
+
+  if (updates.length === 0) {
+    return jsonResponse({ error: 'No fields to update' }, 400);
+  }
+
+  params.push(deviceId);
+  await execute(env.DB, `UPDATE devices SET ${updates.join(', ')} WHERE id = ?`, params);
 
   return jsonResponse({ success: true });
 }

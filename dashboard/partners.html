@@ -83,22 +83,24 @@
 })();
 
 async function loadPartners(status) {
+  const apiStatus = status === 'active' ? 'approved' : status;
   const tbody = document.getElementById('list-' + status);
   try {
-    const data = await API.get(`/partners?status=${status}`);
-    if (!data.items?.length) {
+    const data = await API.get(`/partners?status=${apiStatus}`);
+    const list = Array.isArray(data) ? data : (data.items || []);
+    if (!list.length) {
       const cols = status === 'pending' ? 6 : status === 'denied' ? 4 : status === 'active' ? 5 : 4;
       tbody.innerHTML = `<tr><td colspan="${cols}" class="empty-state">No ${status} partners</td></tr>`;
       return;
     }
     switch (status) {
       case 'pending':
-        tbody.innerHTML = data.items.map(p => `<tr>
+        tbody.innerHTML = list.map(p => `<tr>
           <td>${escapeHtml(p.name)}</td>
           <td>${escapeHtml(p.email)}</td>
           <td>${escapeHtml(p.organization || '--')}</td>
-          <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(p.reason || '')}">${escapeHtml(p.reason || '--')}</td>
-          <td>${formatDate(p.createdAt)}</td>
+          <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(p.application_reason || '')}">${escapeHtml(p.application_reason || '--')}</td>
+          <td>${formatDate(p.created_at)}</td>
           <td>
             <button class="btn btn-sm btn-primary" onclick="actionPartner('${p.id}','approve',this)">Approve</button>
             <button class="btn btn-sm btn-outline" onclick="actionPartner('${p.id}','deny',this)">Deny</button>
@@ -106,28 +108,27 @@ async function loadPartners(status) {
         </tr>`).join('');
         break;
       case 'active':
-        tbody.innerHTML = data.items.map(p => `<tr>
+        tbody.innerHTML = list.map(p => `<tr>
           <td>${escapeHtml(p.name)}</td>
           <td>${escapeHtml(p.email)}</td>
-          <td>${p.deviceCount ?? 0}</td>
+          <td>--</td>
           <td><button class="btn btn-sm btn-outline" onclick="actionPartner('${p.id}','suspend',this)">Suspend</button></td>
-          <td><button class="btn btn-ghost btn-sm" onclick="toggleExpand(this,'${p.id}')">Devices</button></td>
-        </tr>
-        <tr class="expand-content" id="expand-${p.id}"><td colspan="5" id="devices-${p.id}"><span class="spinner"></span></td></tr>`).join('');
+          <td></td>
+        </tr>`).join('');
         break;
       case 'denied':
-        tbody.innerHTML = data.items.map(p => `<tr>
+        tbody.innerHTML = list.map(p => `<tr>
           <td>${escapeHtml(p.name)}</td>
           <td>${escapeHtml(p.email)}</td>
           <td>${escapeHtml(p.organization || '--')}</td>
-          <td>${formatDate(p.updatedAt || p.createdAt)}</td>
+          <td>${formatDate(p.reviewed_at || p.created_at)}</td>
         </tr>`).join('');
         break;
       case 'suspended':
-        tbody.innerHTML = data.items.map(p => `<tr>
+        tbody.innerHTML = list.map(p => `<tr>
           <td>${escapeHtml(p.name)}</td>
           <td>${escapeHtml(p.email)}</td>
-          <td>${p.deviceCount ?? 0}</td>
+          <td>--</td>
           <td><button class="btn btn-sm btn-primary" onclick="actionPartner('${p.id}','activate',this)">Reactivate</button></td>
         </tr>`).join('');
         break;
@@ -140,41 +141,12 @@ async function loadPartners(status) {
 async function actionPartner(id, action, btn) {
   setLoading(btn, true);
   try {
-    await API.post(`/partners/${id}/${action}`);
+    await API.put(`/partners/${id}/${action}`);
     ToastManager.success(`Partner ${action}d`);
     ['pending', 'active', 'denied', 'suspended'].forEach(s => loadPartners(s));
   } catch (e) {
     ToastManager.error(e.message);
     setLoading(btn, false);
-  }
-}
-
-async function toggleExpand(btn, partnerId) {
-  const row = document.getElementById('expand-' + partnerId);
-  if (row.classList.contains('open')) {
-    row.classList.remove('open');
-    return;
-  }
-  row.classList.add('open');
-  const cell = document.getElementById('devices-' + partnerId);
-  try {
-    const data = await API.get(`/partners/${partnerId}/devices`);
-    if (!data.items?.length) {
-      cell.innerHTML = '<div class="empty-state">No devices</div>';
-      return;
-    }
-    cell.innerHTML = `<table style="margin:0"><thead><tr><th>Name</th><th>Device ID</th><th>Status</th><th>Last Seen</th></tr></thead><tbody>` +
-      data.items.map(d => {
-        const online = d.lastHeartbeat && (Date.now() - new Date(d.lastHeartbeat).getTime()) < 300000;
-        return `<tr>
-          <td>${escapeHtml(d.name || 'Unnamed')}</td>
-          <td style="font-family:monospace;font-size:.8125rem">${truncate(d.id, 16)}</td>
-          <td><span class="badge ${online ? 'badge-green' : 'badge-muted'}">${online ? 'Online' : 'Offline'}</span></td>
-          <td>${d.lastHeartbeat ? timeAgo(d.lastHeartbeat) : 'Never'}</td>
-        </tr>`;
-      }).join('') + '</tbody></table>';
-  } catch {
-    cell.innerHTML = '<div class="empty-state">Failed to load devices</div>';
   }
 }
 </script>
