@@ -1,0 +1,52 @@
+# Changelog
+
+## 0.4.0 (not released yet)
+
+### Read first
+
+- **Not signed with a Windows code-signing certificate.** Windows may show "Unknown publisher" or a SmartScreen warning during setup. Updates are signed with our own key and checked by the filter.
+- **Not tested on Windows 10.** Tested in a Windows 11 virtual machine only.
+
+### Moving from 0.2.0 or older
+
+These versions cannot update themselves. On each PC, once:
+
+1. Uninstall the old version.
+2. In the dashboard, copy the PC's activation key, or add the PC again.
+3. Run the new `ShalomKarrFilterSetup.exe` and enter the key.
+
+From 0.4.0 on, PCs update themselves.
+
+### New
+
+- Updates in the background, signed and put back by themselves if the new version does not work. "Update all PCs" or only chosen ones from the dashboard.
+- Remote console: seven fixed commands to check or restart a PC from the dashboard.
+- Web page checking (off by default): block single pages and types of files inside secure sites.
+- No-internet hours, allowed sites only, safe search, blocked apps, and five more categories.
+- Pause and resume from the dashboard, or on the PC with the PIN.
+- A status page on the PC, and uninstalling from Windows Settings, the Start Menu or the tray with a code from the dashboard.
+- Category lists come through our signed channel.
+
+### Safer
+
+- Only SYSTEM can change, stop or remove the filter. It also runs in Safe Mode with Networking.
+- Programs can connect only to addresses the filter looked up, so an address known in advance does not open a blocked site.
+- VPN, Tor and proxy programs are recognised by their maker and original name, so renaming them does not help.
+- A user's own proxy settings are ignored.
+- If one DNS company cannot be reached, others are asked.
+- Dashboard: text from strangers could run a script in a manager's page. Fixed.
+
+### Known limits
+
+- An administrator who takes ownership of the files or runs programs as SYSTEM can still remove the filter. The person being filtered needs a standard account.
+- An allowed site on the same internet address as a blocked one opens that address to programs that ask for it directly.
+- A VPN that uses an unusual UDP port and is not one we recognise can still connect.
+- Uninstalling needs the internet, because the code is checked by the server.
+- If the PC loses power during a failed update, the old version is not put back by itself.
+- New site names cannot be looked up for a few seconds while an update restarts the filter.
+- Firefox: an `ExtensionSettings` policy from another product is replaced.
+- Sleep and wake were not tested, because the virtual machine cannot sleep.
+
+## 0.2.0 and older
+
+See the [releases page](https://github.com/Shalom-Karr/ContentFilter-v2/releases).
