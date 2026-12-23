@@ -116,6 +116,15 @@ export default {
       return Response.redirect(new URL('/admin/login.html', request.url).toString(), 302);
     }
 
+    // Serve download page
+    if (path === '/download' || path === '/download/') {
+      if (env.ASSETS) {
+        const dlUrl = new URL('/download.html', request.url);
+        const dlResponse = await env.ASSETS.fetch(new Request(dlUrl.toString(), request));
+        if (dlResponse.status !== 404) return dlResponse;
+      }
+    }
+
     // Serve account page at /account
     if (path === '/account' || path === '/account/') {
       if (env.ASSETS) {
