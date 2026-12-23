@@ -102,6 +102,15 @@ export default {
       return Response.redirect(new URL('/admin/login.html', request.url).toString(), 302);
     }
 
+    // Serve portal at /portal
+    if (path === '/portal' || path === '/portal/') {
+      if (env.ASSETS) {
+        const portalUrl = new URL('/portal.html', request.url);
+        const portalResponse = await env.ASSETS.fetch(new Request(portalUrl.toString(), request));
+        if (portalResponse.status !== 404) return portalResponse;
+      }
+    }
+
     // Everything else (including root /) shows the block page
     if (env.ASSETS) {
       const blockUrl = new URL('/index-block.html', request.url);

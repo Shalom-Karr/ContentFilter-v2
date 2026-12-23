@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Device Setup - ShalomKarr Filter</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+  <script src="app.js"></script>
+  <script>document.write(sidebarHTML())</script>
+  <div class="main">
+    <script>document.write(topbarHTML())</script>
+    <div class="content">
+
+      <!-- Step 1: Device Info -->
+      <div class="card" id="step-1">
+        <div class="card-header"><h2>Step 1: Register Device</h2></div>
+        <div class="card-body" style="padding:1.5rem">
+          <p style="color:var(--text-muted);margin-bottom:1.5rem">Enter a name for this device. This will appear in your dashboard.</p>
+          <div class="form-group">
+            <label for="device-name">Device Name</label>
+            <input type="text" id="device-name" class="form-input" placeholder="e.g. Office Desktop, Kids Laptop" required>
+          </div>
+          <div class="form-group">
+            <label for="device-pin">Set PIN (optional)</label>
+            <input type="text" id="device-pin" class="form-input" placeholder="4-8 digit PIN for temporary pause" pattern="[0-9]{4,8}">
+            <small style="color:var(--text-muted)">Users can enter this PIN to temporarily pause filtering</small>
+          </div>
+          <div class="form-group">
+            <label for="max-pause">Max Pause Duration (minutes)</label>
+            <input type="number" id="max-pause" class="form-input" value="30" min="1" max="1440">
+          </div>
+          <button class="btn btn-primary" id="register-btn" onclick="registerDevice()">Register Device</button>
+        </div>
+      </div>
+
+      <!-- Step 2: Install -->
+      <div class="card" id="step-2" style="display:none">
+        <div class="card-header"><h2>Step 2: Install Filter</h2></div>
+        <div class="card-body" style="padding:1.5rem">
+          <div class="setup-success" style="background:var(--accent-light);border:1px solid var(--accent);border-radius:8px;padding:1rem;margin-bottom:1.5rem;text-align:center">
+            <strong style="color:var(--accent)">Device registered!</strong>
+            <div style="margin-top:.5rem;font-size:.875rem;color:var(--text-muted)">
+              Device ID: <code id="device-id-display" style="user-select:all"></code>
+            </div>
+          </div>
+
+          <h3 style="margin-bottom:.75rem">Option A: One-Line Install (Recommended)</h3>
+          <p style="color:var(--text-muted);font-size:.875rem;margin-bottom:.75rem">Open <strong>PowerShell as Administrator</strong> and paste this command:</p>
+          <div style="position:relative">
+            <pre id="install-cmd" style="background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;padding:1rem;font-size:.8rem;overflow-x:auto;white-space:pre-wrap;word-break:break-all;user-select:all"></pre>
+            <button class="btn btn-sm btn-ghost" onclick="copyCmd()" style="position:absolute;top:8px;right:8px" id="copy-btn">Copy</button>
+          </div>
+
+          <h3 style="margin:1.5rem 0 .75rem">Option B: Manual Install</h3>
+          <ol style="color:var(--text-muted);font-size:.875rem;padding-left:1.25rem;line-height:1.8">
+            <li>Download <a id="release-link" href="https://github.com/Shalom-Karr/ContentFilter-v2/releases/latest" target="_blank">the latest release</a></li>
+            <li>Extract <code>ContentFilterAgent.exe</code> and <code>ContentFilterWatchdog.exe</code> to <code>C:\Program Files\ShalomKarr Filter\</code></li>
+            <li>Download the config file below and place it in the same folder</li>
+            <li>Open PowerShell as Admin and run the service install commands shown below</li>
+          </ol>
+          <button class="btn btn-outline" onclick="downloadConfig()" style="margin-top:.75rem">Download Config File</button>
+
+          <h3 style="margin:1.5rem 0 .75rem">Service Install Commands</h3>
+          <pre id="service-cmds" style="background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;padding:1rem;font-size:.8rem;overflow-x:auto;white-space:pre-wrap"></pre>
+        </div>
+      </div>
+
+      <!-- Step 3: Verify -->
+      <div class="card" id="step-3" style="display:none">
+        <div class="card-header"><h2>Step 3: Verify Connection</h2></div>
+        <div class="card-body" style="padding:1.5rem;text-align:center">
+          <div id="verify-status">
+            <span class="spinner" style="margin-right:.5rem"></span>
+            Waiting for device to connect...
+          </div>
+          <button class="btn btn-outline" onclick="checkConnection()" style="margin-top:1rem">Check Now</button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+<script>
+let deviceData = null;
+
+async function registerDevice() {
+  if (!initPage('Device Setup')) return;
+  const name = document.getElementById('device-name').value.trim();
+  if (!name) { ToastManager.error('Device name is required'); return; }
+
+  const btn = document.getElementById('register-btn');
+  setLoading(btn, true);
+
+  try {
+    const body = { name };
+    const pin = document.getElementById('device-pin').value.trim();
+    const maxPause = parseInt(document.getElementById('max-pause').value) || 30;
+    if (pin) body.pin = pin;
+    body.max_pause_minutes = maxPause;
+
+    deviceData = await API.post('/devices', body);
+    showInstallStep();
+  } catch (e) {
+    ToastManager.error(e.message || 'Failed to register device');
+    setLoading(btn, false);
+  }
+}
+
+function showInstallStep() {
+  document.getElementById('step-1').style.display = 'none';
+  document.getElementById('step-2').style.display = 'block';
+  document.getElementById('step-3').style.display = 'block';
+
+  const deviceId = deviceData.device_id || deviceData.id;
+  document.getElementById('device-id-display').textContent = deviceId;
+
+  const installScript = `Set-ExecutionPolicy Bypass -Scope Process -Force; ` +
+    `$dir = 'C:\\Program Files\\ShalomKarr Filter'; ` +
+    `New-Item -ItemType Directory -Force -Path $dir | Out-Null; ` +
+    `$rel = (Invoke-RestMethod 'https://api.github.com/repos/Shalom-Karr/ContentFilter-v2/releases/latest').assets; ` +
+    `foreach ($a in $rel) { if ($a.name -match '\\.(exe)$') { Invoke-WebRequest $a.browser_download_url -OutFile "$dir\\$($a.name)" } }; ` +
+    `$cfg = @{ device_id = '${deviceId}'; api_endpoint = 'https://filter.shalomkarr.com'; account_id = '${API.user.id}' } | ConvertTo-Json; ` +
+    `$cfg | Out-File "$dir\\config.json" -Encoding UTF8; ` +
+    `sc.exe create ContentFilterAgent binPath= "`+`"$dir\\ContentFilterAgent.exe"`+`" start= auto obj= LocalSystem; ` +
+    `sc.exe create ContentFilterWatchdog binPath= "`+`"$dir\\ContentFilterWatchdog.exe"`+`" start= auto obj= LocalSystem; ` +
+    `sc.exe start ContentFilterAgent; sc.exe start ContentFilterWatchdog; ` +
+    `Write-Host 'ShalomKarr Filter installed and running!' -ForegroundColor Green`;
+
+  document.getElementById('install-cmd').textContent = installScript;
+
+  document.getElementById('service-cmds').textContent =
+    `sc.exe create ContentFilterAgent binPath= "C:\\Program Files\\ShalomKarr Filter\\ContentFilterAgent.exe" start= auto obj= LocalSystem\n` +
+    `sc.exe create ContentFilterWatchdog binPath= "C:\\Program Files\\ShalomKarr Filter\\ContentFilterWatchdog.exe" start= auto obj= LocalSystem\n` +
+    `sc.exe start ContentFilterAgent\n` +
+    `sc.exe start ContentFilterWatchdog`;
+
+  pollConnection(deviceId);
+}
+
+function copyCmd() {
+  const text = document.getElementById('install-cmd').textContent;
+  navigator.clipboard.writeText(text).then(() => {
+    const btn = document.getElementById('copy-btn');
+    btn.textContent = 'Copied!';
+    setTimeout(() => btn.textContent = 'Copy', 2000);
+  });
+}
+
+function downloadConfig() {
+  const deviceId = deviceData.device_id || deviceData.id;
+  const config = {
+    device_id: deviceId,
+    api_endpoint: 'https://filter.shalomkarr.com',
+    account_id: API.user.id,
+    dns_upstream: '1.1.1.3',
+    categories: ['adult', 'gambling', 'malware', 'drugs', 'proxy']
+  };
+  const blob = new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'config.json';
+  a.click();
+}
+
+let pollTimer = null;
+function pollConnection(deviceId) {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(() => checkConnection(deviceId), 10000);
+}
+
+async function checkConnection(deviceId) {
+  if (!deviceId && deviceData) deviceId = deviceData.device_id || deviceData.id;
+  if (!deviceId) return;
+  try {
+    const device = await API.get('/devices/' + deviceId);
+    if (device.last_heartbeat) {
+      if (pollTimer) clearInterval(pollTimer);
+      document.getElementById('verify-status').innerHTML =
+        '<div style="color:var(--accent);font-size:1.25rem;font-weight:700;margin-bottom:.5rem">Connected!</div>' +
+        '<div style="color:var(--text-muted);font-size:.875rem">Device is online and filtering is active.<br>Last heartbeat: ' + timeAgo(device.last_heartbeat) + '</div>' +
+        '<a href="devices.html" class="btn btn-primary" style="margin-top:1rem">Go to Devices</a>';
+    }
+  } catch { /* keep polling */ }
+}
+
+(function() {
+  if (!initPage('Device Setup')) return;
+})();
+</script>
+</body>
+</html>
