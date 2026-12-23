@@ -413,9 +413,62 @@ Stored at `C:\ProgramData\ContentFilter\config.enc`.
 
 This means the config can only be decrypted on the same hardware. Copying the file to another machine won't work.
 
+### Plaintext fallback
+
+The installer writes `config.json` (plaintext) to the install directory. On first boot, the agent:
+1. Tries to load `config.enc` (encrypted config)
+2. If missing, tries `config.json` (plaintext from installer)
+3. Parses the JSON, encrypts it via `save()`, and deletes the plaintext file
+
+This bridges the gap between installer (writes plaintext) and agent (reads encrypted).
+
 ### Safe defaults
 
 If the config file is missing, corrupt, or cannot be decrypted, the agent falls back to safe defaults: **all categories blocked, no whitelist, all bypass tools blocked**. This prevents a "delete the config to disable filtering" attack.
+
+---
+
+## Installer & Activation Flow
+
+### GUI installer (`ShalomKarrFilterSetup.exe`)
+
+Native Win32 GUI built in Rust using the `windows` crate (0.58). Three-screen flow:
+
+1. **Key entry screen** — user pastes a 32-character hex activation key
+2. **Progress screen** — validates key format, calls activation API, installs services
+3. **Done screen** — shows success with link to `filter.shalomkarr.com/account`
+
+### Activation key flow
+
+```
+Admin Dashboard                     Installer on Device
+───────────────                     ───────────────────
+1. "Add Device" → name it
+2. Server generates 32-char hex
+   activation_key, stores in DB
+3. Shows key to admin
+                                    4. User downloads installer
+                                    5. Pastes activation key
+                                    6. POST /api/devices/activate
+                                       { activation_key, hostname }
+                                    7. Server returns { device_id, account_id }
+                                       and nullifies the key (single-use)
+                                    8. Installer writes config.json with
+                                       device_id + account_id + api_endpoint
+                                    9. Installs + starts agent/watchdog services
+                                    10. Agent encrypts config on first boot
+```
+
+The activation key is single-use — once consumed, it's set to NULL in the database. This prevents key reuse across multiple machines.
+
+### What the installer does (steps 0-5)
+
+0. **Activate device** — POST to `/api/devices/activate`, get device_id + account_id
+1. **Create install directory** — `C:\Program Files\ShalomKarr Filter\`
+2. **Write config** — `config.json` with device_id, account_id, api_endpoint
+3. **Copy binaries** — agent and watchdog EXEs to install directory
+4. **Install services** — `sc.exe create` for both services as LocalSystem, auto-start
+5. **Start services** — `sc.exe start` for both
 
 ---
 
@@ -488,57 +541,91 @@ A static password can be shared, written down, or guessed. The challenge/respons
 - **Database:** Cloudflare D1 (SQLite at the edge)
 - **Auth:** JWT (HS256, 24h expiry) for admin/users; device ID header for devices
 - **Email:** Resend API (free tier, 3K emails/month) for OTP codes and notifications
-- **Deployment:** `wrangler deploy` to `filter.shalomkarr.com`
+- **Deployment:** `npx wrangler deploy` from repo root (config in `wrangler.jsonc`) to `filter.shalomkarr.com`
+- **Dashboard assets:** served from `dashboard/` directory via Cloudflare Assets binding at `/admin/*`
+- **Public pages:** `/download` (installer download), `/account` (device management), `/` (block page)
 
 ### Endpoints
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| `POST` | `/api/auth/register` | None | Create user account (pending email verify) |
+| `POST` | `/api/auth/register` | None | Create IT partner account (pending email verify) |
 | `POST` | `/api/auth/login` | None | Login → password check → sends OTP email |
-| `POST` | `/api/auth/verify-email` | None | Verify email with 6-digit code |
+| `POST` | `/api/auth/verify-email` | None | Verify email with 6-digit code → status becomes `pending` (admin approval) |
 | `POST` | `/api/auth/verify-login-otp` | None | Complete login with email OTP → JWT |
+| `POST` | `/api/auth/send-login-otp` | None | Re-send login OTP |
+| `POST` | `/api/auth/resend-otp` | None | Resend verification code |
 | `POST` | `/api/auth/forgot-password` | None | Send password reset code |
 | `POST` | `/api/auth/reset-password` | None | Reset password with code |
 | `GET` | `/api/account/profile` | JWT | Get user profile |
 | `PUT` | `/api/account/profile` | JWT | Update profile |
 | `POST` | `/api/account/change-password` | JWT | Change password |
+| `GET` | `/api/dashboard/stats` | JWT | Dashboard stats (device count, active, blocked today, pending unblocks) |
+| `GET` | `/api/logs` | JWT | Global activity logs with device_id/event_type filtering |
 | `GET` | `/api/devices` | JWT | List user's devices |
-| `POST` | `/api/devices` | JWT | Create/enroll a device |
+| `POST` | `/api/devices` | JWT | Create device → returns activation_key |
+| `POST` | `/api/devices/activate` | None | Installer activates with key → gets device_id + account_id |
 | `GET` | `/api/devices/{id}` | JWT | Get device details |
-| `PUT` | `/api/devices/{id}` | JWT | Update device config |
+| `PUT` | `/api/devices/{id}` | JWT | Update device config (name, settings, pin_permissions, max_pause_minutes) |
 | `DELETE` | `/api/devices/{id}` | JWT | Remove device |
+| `PUT` | `/api/devices/{id}/pin` | JWT | Set/update PIN, pause permissions, max pause duration |
+| `GET` | `/api/devices/{id}/logs` | JWT | Device-specific activity logs |
+| `GET` | `/api/devices/{id}/unblock-requests` | JWT | Device-specific unblock requests |
 | `POST` | `/api/devices/heartbeat` | Device | Heartbeat + status |
 | `POST` | `/api/devices/sync` | Device | Pull latest config |
 | `POST` | `/api/devices/logs` | Device | Upload activity logs |
+| `POST` | `/api/devices/verify-pin` | Device | Verify PIN → returns permissions |
+| `POST` | `/api/devices/pause` | Device | Create timed pause (requires PIN) |
+| `GET` | `/api/devices/pause` | Device | Get current pause status |
 | `POST` | `/api/devices/{id}/challenge` | JWT | Generate uninstall challenge |
 | `POST` | `/api/devices/{id}/verify-challenge` | JWT | Verify uninstall response |
-| `GET` | `/api/partners` | Super Admin | List partner accounts |
+| `GET` | `/api/partners` | JWT | List partner accounts (filterable by status) |
 | `PUT` | `/api/partners/{id}/approve` | Super Admin | Approve partner |
+| `PUT` | `/api/partners/{id}/deny` | Super Admin | Deny partner |
+| `PUT` | `/api/partners/{id}/suspend` | Super Admin | Suspend partner |
+| `PUT` | `/api/partners/{id}/activate` | Super Admin | Reactivate partner |
+| `GET` | `/api/unblock-requests` | JWT | List all unblock requests (filterable by status) |
+| `PUT` | `/api/unblock-requests/{id}` | JWT | Approve or deny unblock request |
+| `GET` | `/api/blocklist` | JWT | List blocklist entries (filterable by category) |
+| `POST` | `/api/blocklist` | Super Admin | Add blocklist entry |
+| `DELETE` | `/api/blocklist/{id}` | Super Admin | Remove blocklist entry |
 
 ### Rate limiting
 
 D1-backed rate limiting: 5 attempts per 15-min window per IP+email, 30-min lockout. Applied to all auth endpoints.
 
-### User roles
+### User roles and registration flow
 
 | Role | Permissions |
 |------|------------|
-| `super_admin` | Manage all accounts, approve/deny partners |
-| `it_partner` | Manage own devices and assigned user devices |
-| `user` | Manage own devices only |
+| `super_admin` | Manage all accounts, approve/deny/suspend partners, global blocklist management |
+| `it_partner` | Manage own devices, view own device logs and unblock requests |
+
+**Registration flow:**
+1. First account → `super_admin`, `approved` immediately (skip email verification)
+2. All other accounts → `it_partner`, `pending_verification`
+3. User verifies email with 6-digit code → status becomes `pending`
+4. Super admin approves → status becomes `approved`, notification email sent
+5. Approved users can log in (password + OTP) and manage devices
 
 ### Database schema (D1)
 
 ```sql
-accounts          (id TEXT PK, email UNIQUE, name, organization, password_hash, role, status, created_at)
-devices           (id TEXT PK, account_id FK, name, device_id, last_seen, categories, settings)
-device_logs       (id TEXT PK, device_id FK, log_type, data, timestamp)
-blocklist         (id TEXT PK, account_id FK, category, domain, UNIQUE(account_id, domain))
-unblock_requests  (id TEXT PK, device_id FK, domain, reason, status, reviewed_by, created_at)
-email_otps        (id TEXT PK, account_id, code, purpose, expires_at, used)
-password_resets   (id TEXT PK, account_id, code, expires_at, used)
-rate_limits       (key TEXT PK, attempts, first_attempt, last_attempt, locked_until)
+accounts            (id TEXT PK, email UNIQUE, name, organization, application_reason,
+                     password_hash, role, status, parent_id, reviewed_at, reviewed_by, created_at)
+devices             (id TEXT PK, device_id TEXT UNIQUE, name, managed_by FK→accounts,
+                     pin_hash, max_pause_minutes DEFAULT 0, pin_permissions DEFAULT '[]',
+                     settings DEFAULT '{}', activation_key, last_heartbeat, created_at)
+device_pauses       (id TEXT PK, device_id FK, started_at, expires_at, cancelled DEFAULT 0, created_by)
+activity_log        (id TEXT PK, device_id FK, event_type, details, created_at)
+uninstall_challenges (id TEXT PK, device_id FK, challenge_code, response_code,
+                     expires_at, used DEFAULT 0, created_at)
+blocklist_entries   (id TEXT PK, category, domain, added_by, created_at)
+unblock_requests    (id TEXT PK, device_id FK, domain, reason, status DEFAULT 'pending',
+                     reviewed_by, reviewed_at, created_at)
+email_otps          (id TEXT PK, account_id FK, code, purpose, expires_at, used DEFAULT 0, created_at)
+password_resets     (id TEXT PK, account_id FK, code, expires_at, used DEFAULT 0, created_at)
+rate_limits         (key TEXT PK, attempts, first_attempt, last_attempt, locked_until)
 ```
 
 ---
