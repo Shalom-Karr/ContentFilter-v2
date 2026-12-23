@@ -87,6 +87,7 @@
 ![Installation Complete screen](installing4.png)
 
 ### Test 6: DNS Filtering & Block Page
+![HTTP warning before block page (no TLS)](http-warning-flashcasino.png)
 ![Block page — flashcasino.com blocked](block-page-flashcasino.png)
 ![Final VM state showing filter active](final-state.png)
 
