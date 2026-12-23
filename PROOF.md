@@ -44,8 +44,6 @@ Changes were sent through the API the dashboard uses, not by clicking. Not run: 
 ### 2. Dashboard control
 - The device link is rebuilt in code and covered by local tests, but is not deployed and not proven on a PC. It needs the database migration `workers/migrations/0001_device_link.sql` and a Worker deploy.
 - PCs installed before this change have no device token and must be activated again.
-- WFP, the process monitor and the registry guard still use the startup config, so `blocked_apps` changes need a restart.
-- The dashboard has no controls for `whitelist_only` or `blocked_apps`.
 
 ### 3. Tamper resistance
 - A blocked site still opens when a program connects to its real address without asking DNS. Closing this needs filtering by the site name inside the connection.
@@ -60,7 +58,7 @@ Changes were sent through the API the dashboard uses, not by clicking. Not run: 
 - Not implemented.
 
 ### 6. Product
-- The tray Pause item changes a local flag and does not pause anything.
+- The PC has a PIN pause API but no screen that uses it. The tray Pause item was removed because it paused nothing.
 - Icon-only buttons in the dashboard (theme toggle, remove domain) render without a visible icon.
 - No feature has been proven on Windows 10.
 

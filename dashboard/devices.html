@@ -10,6 +10,7 @@
 .rule{display:flex;align-items:flex-start;gap:.75rem;min-height:44px;padding:.375rem 0}
 .rule .toggle-track{position:relative}
 .rule small{display:block;color:var(--text-muted);font-size:.8125rem}
+.detail-section h4{font-size:.875rem;font-weight:600;margin:1rem 0 .5rem}
 .schedule-add{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.75rem;margin-top:.75rem;font-size:.875rem}
 .schedule-add fieldset{border:0;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:.25rem .75rem;width:100%}
 .schedule-add fieldset label{display:inline-flex;align-items:center;gap:.375rem;min-height:44px}
@@ -84,6 +85,29 @@
             <span><strong>Safe search</strong><small>Hides explicit results on Google, Bing, DuckDuckGo and YouTube.</small></span></label>
           <label class="toggle rule"><input type="checkbox" id="whitelist-only" onchange="saveSettings({ whitelist_only: this.checked })"><span class="toggle-track"></span>
             <span><strong>Allowed sites only</strong><small>Blocks every site that is not on the Whitelist below.</small></span></label>
+        </div>
+
+        <div class="detail-section">
+          <h3>Web page checking</h3>
+          <label class="toggle rule"><input type="checkbox" id="inspect-https" onchange="toggleInspection(this)"><span class="toggle-track"></span>
+            <span><strong>Check pages inside secure sites</strong><small>Needed to block a single page or a type of file. The filter opens secure pages in Chrome, Edge, Firefox and similar browsers on this PC. Banking, government and other private sites are not read, and page content is not saved. The PC's tray menu says this is on.</small></span></label>
+          <div id="inspect-rules" style="display:none">
+            <h4>Blocked files</h4>
+            <div class="cat-grid" id="file-kinds"></div>
+            <h4>Blocked pages</h4>
+            <div class="domain-list" id="blocked-pages"></div>
+            <form class="domain-add" onsubmit="addPage(event)">
+              <input type="text" class="form-input" id="page-input" placeholder="example.com/games" aria-label="Page address" required>
+              <button class="btn btn-primary btn-sm">Block page</button>
+            </form>
+            <h4>Private sites</h4>
+            <p class="hint">Never read, in addition to the built-in list.</p>
+            <div class="domain-list" id="private-sites"></div>
+            <form class="domain-add" onsubmit="addPrivateSite(event)">
+              <input type="text" class="form-input" id="private-input" placeholder="myclinic.com" aria-label="Private site" required>
+              <button class="btn btn-primary btn-sm">Add site</button>
+            </form>
+          </div>
         </div>
 
         <div class="detail-section">
@@ -216,6 +240,7 @@ const CATEGORIES = {
   Adult: 'Adult', Gambling: 'Gambling', Malware: 'Malware', Drugs: 'Drugs', Proxy: 'VPNs and proxies', SocialMedia: 'Social media',
   Streaming: 'Video and music', Gaming: 'Games', Dating: 'Dating', Chat: 'Chat', Violence: 'Violence',
 };
+const FILE_KINDS = { video: 'Video', audio: 'Music and audio', images: 'Pictures', programs: 'Programs' };
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MY_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 let currentDevice = null;
@@ -342,6 +367,7 @@ async function selectDevice(id) {
     document.getElementById('time-zone').textContent = (settings.timezone || MY_TIME_ZONE).replace(/_/g, ' ');
     document.getElementById('schedule-days').innerHTML = '<legend>Starting on</legend>' +
       DAYS.map((name, day) => `<label><input type="checkbox" value="${day}" checked> ${name}</label>`).join('');
+    renderInspection(settings);
     renderSchedules(settings.schedules || []);
     renderApps(settings.blocked_apps || []);
     renderDomainList('whitelist', settings.whitelisted_domains || []);
@@ -383,6 +409,55 @@ function renderRows(id, rows, empty, remove) {
   document.getElementById(id).innerHTML = rows.map((text, i) =>
     `<div class="domain-row"><span class="text">${escapeHtml(text)}</span><button class="btn btn-outline btn-sm" onclick="${remove}(${i})">Remove</button></div>`
   ).join('') || `<div class="empty-state">${empty}</div>`;
+}
+
+function renderInspection(settings) {
+  const on = settings.inspect_https === true;
+  const kinds = settings.blocked_files || [];
+  document.getElementById('inspect-https').checked = on;
+  document.getElementById('inspect-rules').style.display = on ? '' : 'none';
+  document.getElementById('file-kinds').innerHTML = Object.entries(FILE_KINDS).map(([kind, name]) => `<div class="cat-item">
+    <span>${name}</span>
+    <label class="toggle"><input type="checkbox" ${kinds.includes(kind) ? 'checked' : ''} onchange="toggleFileKind('${kind}', this.checked)"><span class="toggle-track"></span></label>
+  </div>`).join('');
+  renderRows('blocked-pages', settings.blocked_pages || [], 'No pages blocked.', 'removePage');
+  renderRows('private-sites', settings.private_sites || [], 'No sites added.', 'removePrivateSite');
+}
+
+async function changeInspection(changes) {
+  const saved = await saveSettings(changes);
+  if (saved) renderInspection(parseSettings(currentDevice));
+  return saved;
+}
+
+const toggleInspection = box => changeInspection({ inspect_https: box.checked });
+
+function toggleFileKind(kind, on) {
+  const kinds = (parseSettings(currentDevice).blocked_files || []).filter(k => k !== kind);
+  return changeInspection({ blocked_files: on ? [...kinds, kind] : kinds });
+}
+
+async function addTo(key, input, value) {
+  const list = parseSettings(currentDevice)[key] || [];
+  if (await changeInspection({ [key]: [...new Set([...list, value])] })) input.value = '';
+}
+
+const removeFrom = (key, index) => changeInspection({ [key]: parseSettings(currentDevice)[key].filter((_, i) => i !== index) });
+const removePage = index => removeFrom('blocked_pages', index);
+const removePrivateSite = index => removeFrom('private_sites', index);
+
+function addPage(event) {
+  event.preventDefault();
+  const input = document.getElementById('page-input');
+  const page = input.value.trim().replace(/^https?:\/\//i, '').replace(/\/$/, '');
+  if (!page.includes('/')) return ToastManager.error('Add the part after the slash. To block a whole site, use the Blacklist.');
+  return addTo('blocked_pages', input, page);
+}
+
+function addPrivateSite(event) {
+  event.preventDefault();
+  const input = document.getElementById('private-input');
+  return addTo('private_sites', input, input.value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''));
 }
 
 function renderSchedules(list) {

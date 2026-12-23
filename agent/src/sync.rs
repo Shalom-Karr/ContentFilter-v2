@@ -34,6 +34,14 @@ struct Policy {
     #[serde(default)]
     utc_offset_minutes: i32,
     safe_search: Option<bool>,
+    #[serde(default)]
+    inspect_https: bool,
+    #[serde(default)]
+    blocked_pages: Vec<String>,
+    #[serde(default)]
+    blocked_files: Vec<String>,
+    #[serde(default)]
+    private_sites: Vec<String>,
     pin_hash: Option<String>,
     max_pause_minutes: u32,
     pin_permissions: Vec<String>,
@@ -56,6 +64,10 @@ fn merge(current: &FilterConfig, revision: String, policy: Policy) -> FilterConf
         schedules: policy.schedules,
         utc_offset_minutes: policy.utc_offset_minutes,
         safe_search: policy.safe_search.unwrap_or(true),
+        inspect_https: policy.inspect_https,
+        blocked_pages: policy.blocked_pages,
+        blocked_files: policy.blocked_files,
+        private_sites: policy.private_sites,
         pin_hash: policy.pin_hash,
         max_pause_minutes: policy.max_pause_minutes,
         pin_permissions: policy.pin_permissions,

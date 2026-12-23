@@ -16,7 +16,7 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
 |-----------|----------|------|
 | `content-filter-agent.exe` | Rust (async, tokio) | Main filtering engine — DNS, WFP, process monitor, block page (HTTP + TLS), config hot-reload, logging |
 | `content-filter-watchdog.exe` | Rust (std threads) | Guardian — monitors agent, protects registry, verifies binary integrity |
-| `ShalomKarrFilterTray.exe` | Rust (Win32) | System tray app — status display, pause/resume toggle, dashboard shortcut |
+| `ShalomKarrFilterTray.exe` | Rust (Win32) | System tray app — status display, dashboard shortcut, uninstall |
 | Cloudflare Worker | TypeScript | Remote API + dashboard at `filter.shalomkarr.com` — device management, config sync, blocklists, admin/account pages |
 | `ShalomKarrFilterSetup.exe` | Rust (Win32 GUI) | Installer/uninstaller — activation key, service install, Add/Remove Programs, blocklist seeding |
 | Browser Extension | JavaScript (MV3) | Chrome/Edge/Firefox/Brave/Vivaldi/Opera/Zen extension — per-tab filter status, unblock request button |
@@ -192,6 +192,18 @@ Lookups go to Cloudflare's family service (`1.1.1.3`), which adds its own adult 
 ### No-internet hours
 
 The dashboard stores days, a start and an end, plus the manager's time zone. The server turns the time zone into `utc_offset_minutes` on every sync, because any Windows user can change the PC's own time zone. During these hours every site is blocked except whitelisted ones. The agent checks every 10 seconds, and open connections are ended.
+
+### Web page checking (HTTPS inspection)
+
+Off unless the dashboard turns it on (`inspect_https`). `agent/src/inspect` runs a proxy on `127.0.0.1:17443`, and browser policies point Chrome, Edge, Brave, Vivaldi, Opera, Firefox and Zen at it. It signs pages with this PC's own CA, the one the block page uses.
+
+- **Blocks** single pages (`host/path` starts, compared in one spelling so `/G%61mes` matches `/games`) and file types, by `Content-Type` and by the ending of the address for programs.
+- **Never reads** banks (UT1 list, refreshed daily), a built-in list of government, health and payment sites, and the manager's own private sites. If the bank list cannot be loaded, nothing is inspected.
+- **Bad certificates** are not hidden. The site is checked against the public roots first, and if that fails the connection is passed through so the browser shows its own warning.
+- **Site blocking still applies**, because the proxy looks names up through the DNS filter and its own traffic passes the same firewall rules.
+- **Limits:** programs that ignore the browser policies get site blocking only. Pages use HTTP/1.1. A site that sends video under another content type is not recognised.
+
+Page content is neither stored nor logged.
 
 ### Category lists
 
@@ -740,12 +752,10 @@ Every **15 minutes**, the agent compresses recent logs and uploads them to the b
 
 `ShalomKarrFilterTray.exe` is a lightweight Win32 app (no runtime) that sits in the system tray:
 
-- **Context menu:** Status (grayed info line), Open Dashboard, Pause/Resume Filtering, Exit
-- **Status dialog:** Shows filter state (active/paused), agent service status, watchdog service status (checked via `sc query`)
+- **Context menu:** status, a line when web pages are checked, Open Dashboard, Uninstall, Exit
+- **Status dialog:** Shows filter state (on/paused/not running, from the agent's local API), web page checking, agent service status, watchdog service status (checked via `sc query`)
 - **Dashboard shortcut:** Opens `filter.shalomkarr.com/admin` in default browser
-- **Pause/Resume:** Toggles DNS filtering via the agent's local API; PIN required if set by admin
 - **Auto-start:** Registered in `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` by installer
-- **Tooltip:** Updates dynamically ("ShalomKarr Filter - Active" / "ShalomKarr Filter - Paused")
 
 ---
 

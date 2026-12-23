@@ -27,7 +27,8 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **No-Internet Hours** — Days and times without internet; whitelisted sites still open. Uses the manager's time zone, not the PC's
 - **Blocked Apps** — Programs named in the dashboard are closed whenever they are opened, without a restart
 - **Config Sync + Log Upload** — Pulls latest config from backend every 2 minutes; uploads activity logs every 15 minutes
-- **System Tray App** — Shows filter status, pause/resume toggle, dashboard shortcut; starts at login
+- **Web Page Checking** — Optional and off by default. Opens HTTPS pages in managed browsers so single pages and file types (video, audio, pictures, programs) can be blocked. Banking, government and other private sites are not read, and page content is not saved
+- **System Tray App** — Shows the real filter status, whether web pages are checked, and a dashboard shortcut; starts at login
 - **Browser Extension** — MV3 extension force-installed via enterprise policy on Chrome, Edge, Brave, Vivaldi, Opera (CRX), Firefox, and Zen (XPI); shows per-tab filter status with one-click unblock requests
 - **Admin Dashboard** — Web UI at filter.shalomkarr.com/admin with device management, PIN config, activity logs, unblock request review
 - **Role-Based Access** — Super Admin + IT Partners (manually approved sub-admins who manage their own devices)
@@ -94,7 +95,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 | **dashboard** | HTML/CSS/JS | Admin UI — device config, partner management, activity logs, unblock requests |
 | **backend** | Go (chi + pgx) | Legacy backend (replaced by Workers for production) |
 | **block page** | HTML/CSS/JS | Embedded in agent binary; served on 127.0.0.1:80 |
-| **tray** | Rust (Win32) | System tray app — status display, pause toggle, dashboard link |
+| **tray** | Rust (Win32) | System tray app — status display, dashboard link, uninstall |
 | **extension** | JavaScript (MV3) | Chrome/Edge/Firefox/Brave/Vivaldi/Opera/Zen browser extension — per-tab status, unblock requests |
 | **blocklists** | Plain text | One domain per line; category-based files |
 

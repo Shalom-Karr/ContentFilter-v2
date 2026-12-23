@@ -3,9 +3,13 @@
 //! Page content is never stored or logged. Exempt sites, and sites whose certificate does not check
 //! out, are passed through untouched: the browser must see the real certificate and decide itself.
 
-use std::collections::HashMap;
+mod browsers;
+
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,13 +26,37 @@ use rustls::{ClientConfig, ServerConfig};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
-use tracing::debug;
+use tokio::sync::watch;
+use tracing::{debug, error, info, warn};
 
-use crate::blockpage::tls::CaAuthority;
-use crate::dns::{matcher, normalize_domain};
+use crate::blockpage::tls::{self, CaAuthority};
+use crate::config::FilterConfig;
+use crate::dns::{blocklist, matcher, normalize_domain};
+use crate::pause::PauseManager;
+use crate::shared_config::SharedConfig;
+
+pub use browsers::stop_proxy;
 
 pub const PROXY_ADDR: &str = "127.0.0.1:17443";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const CHECK_INTERVAL: Duration = Duration::from_secs(10);
+const LIST_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const BANKS_FILE: &str = r"C:\ProgramData\ContentFilter\blocklists\banks.txt";
+const BANKS_URL: &str = "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/bank/domains";
+/// Never read, on top of the downloaded list of banks. Whole endings such as `gov` count too.
+const PRIVATE_SITES: [&str; 26] = [
+    "gov", "mil", "bank", "health", "nhs.uk", "paypal.com", "venmo.com", "stripe.com", "intuit.com", "plaid.com",
+    "mychart.com", "mychart.org", "epic.com", "healow.com", "athenahealth.com", "followmyhealth.com", "patientportal.com",
+    "kaiserpermanente.org", "teladoc.com", "zocdoc.com", "betterhelp.com", "talkspace.com", "988lifeline.org",
+    "thehotline.org", "rainn.org", "1password.com",
+];
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Whether browsers on this PC are being inspected right now.
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type Body = BoxBody<Bytes, hyper::Error>;
@@ -40,10 +68,36 @@ pub struct Rules {
     /// Starts of content types, for example `video/`.
     pub blocked_types: Vec<String>,
     /// Banking, medical and similar sites, passed through unread.
-    pub exempt: std::collections::HashSet<String>,
+    pub exempt: HashSet<String>,
+    /// Endings of downloads, for sites that label every download the same.
+    pub blocked_endings: Vec<String>,
 }
 
 impl Rules {
+    fn from_config(config: &FilterConfig, banks: &[String]) -> Self {
+        let mut rules = Rules { blocked_pages: config.blocked_pages.clone(), ..Default::default() };
+        for kind in &config.blocked_files {
+            let (types, endings): (&[&str], &[&str]) = match kind.as_str() {
+                "video" => (
+                    &["video/", "application/vnd.apple.mpegurl", "application/x-mpegurl", "application/dash+xml", "application/vnd.yt-ump"],
+                    &[],
+                ),
+                "audio" => (&["audio/"], &[]),
+                "images" => (&["image/"], &[]),
+                "programs" => (
+                    &["application/x-msdownload", "application/x-msi", "application/vnd.microsoft.portable-executable", "application/x-msdos-program"],
+                    &[".exe", ".msi", ".msix", ".bat", ".cmd", ".ps1", ".vbs", ".scr"],
+                ),
+                _ => continue,
+            };
+            rules.blocked_types.extend(types.iter().map(|t| t.to_string()));
+            rules.blocked_endings.extend(endings.iter().map(|e| e.to_string()));
+        }
+        rules.exempt = PRIVATE_SITES.iter().map(|d| d.to_string()).chain(banks.iter().cloned()).collect();
+        rules.exempt.extend(config.private_sites.iter().map(|d| normalize_domain(d)));
+        rules
+    }
+
     fn is_exempt(&self, host: &str) -> bool {
         matcher::matches_any(host, |d| self.exempt.contains(d))
     }
@@ -54,6 +108,12 @@ impl Rules {
             page.strip_prefix(rule.as_str())
                 .is_some_and(|rest| rest.is_empty() || rule.ends_with('/') || rest.starts_with(['/', '?']))
         })
+    }
+
+    fn blocks_ending(&self, path: &str) -> bool {
+        let path = decode_path(path);
+        let path = path.split('?').next().unwrap_or_default();
+        self.blocked_endings.iter().any(|ending| path.ends_with(ending.as_str()))
     }
 
     fn blocks_type(&self, content_type: &str) -> bool {
@@ -95,11 +155,93 @@ fn decode_path(path: &str) -> String {
     out
 }
 
+/// The list of banks, refreshed daily. None until there is one: without it nothing may be inspected.
+async fn bank_list() -> Option<Vec<String>> {
+    let path = Path::new(BANKS_FILE);
+    let age = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok());
+    if age.is_none_or(|age| age > LIST_MAX_AGE) {
+        let download = async { crate::sync::http_client().get(BANKS_URL).send().await?.error_for_status()?.text().await };
+        match download.await {
+            Ok(text) if text.lines().count() > 1000 => {
+                if let Err(e) = std::fs::write(path, text) {
+                    warn!("Could not save the list of banks: {e}");
+                }
+            }
+            Ok(_) => warn!("The downloaded list of banks looks wrong, not using it"),
+            Err(e) => warn!("Could not download the list of banks: {e}"),
+        }
+    }
+    blocklist::parse_domain_file(path).ok().filter(|banks| !banks.is_empty())
+}
+
+pub async fn run(shared: Arc<SharedConfig>, pause: Arc<PauseManager>, shutdown_rx: &mut watch::Receiver<bool>) {
+    tokio::select! {
+        _ = follow_settings(&shared, &pause) => {}
+        _ = shutdown_rx.changed() => {}
+    }
+}
+
+async fn follow_settings(shared: &SharedConfig, pause: &PauseManager) {
+    let mut config_rx = shared.subscribe();
+    let mut inspector: Option<Arc<Inspector>> = None;
+    loop {
+        let config = config_rx.borrow_and_update().clone();
+        let banks = if config.inspect_https { bank_list().await } else { None };
+        match banks {
+            Some(banks) => {
+                // A pause lifts every rule; exempting nothing extra keeps running connections working.
+                let mut rules = Rules::from_config(&config, &banks);
+                if pause.is_paused().await {
+                    rules = Rules { exempt: rules.exempt, ..Default::default() };
+                }
+                if let Some(inspector) = &inspector {
+                    inspector.set_rules(rules);
+                } else {
+                    inspector = start(rules).await;
+                }
+                if inspector.is_some() {
+                    browsers::use_proxy();
+                    if !ACTIVE.swap(true, Ordering::Relaxed) {
+                        info!("Inspecting web pages in managed browsers");
+                    }
+                }
+            }
+            // The proxy keeps running: a browser that has not read its settings again still needs it.
+            None => {
+                if let Some(inspector) = &inspector {
+                    inspector.pass_everything();
+                }
+                if !browsers::stop_proxy() {
+                    warn!("Could not remove the browser proxy setting");
+                }
+                if ACTIVE.swap(false, Ordering::Relaxed) {
+                    info!("Web page inspection is off");
+                }
+            }
+        }
+        tokio::select! {
+            _ = config_rx.changed() => {}
+            _ = tokio::time::sleep(CHECK_INTERVAL) => {}
+        }
+    }
+}
+
+async fn start(rules: Rules) -> Option<Arc<Inspector>> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let upstream = upstream_tls(roots).inspect_err(|e| error!(%e, "Inspection TLS setup failed")).ok()?;
+    let listener = TcpListener::bind(PROXY_ADDR).await.inspect_err(|e| error!(%e, "Inspection port is taken")).ok()?;
+    let inspector = Arc::new(Inspector::new(tls::authority()?, upstream, rules));
+    tokio::spawn(inspector.clone().serve(listener));
+    Some(inspector)
+}
+
 pub struct Inspector {
     ca: Arc<CaAuthority>,
     upstream_tls: Arc<ClientConfig>,
     rules: Mutex<Arc<Rules>>,
     site_certs: Mutex<HashMap<String, Arc<ServerConfig>>>,
+    passing: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -111,11 +253,16 @@ struct Site {
 
 impl Inspector {
     pub fn new(ca: Arc<CaAuthority>, upstream_tls: Arc<ClientConfig>, rules: Rules) -> Self {
-        Self { ca, upstream_tls, rules: Mutex::new(Arc::new(rules)), site_certs: Mutex::default() }
+        Self { ca, upstream_tls, rules: Mutex::new(Arc::new(rules)), site_certs: Mutex::default(), passing: AtomicBool::new(false) }
     }
 
     pub fn set_rules(&self, rules: Rules) {
         *self.rules.lock().unwrap() = Arc::new(rules);
+        self.passing.store(false, Ordering::Relaxed);
+    }
+
+    fn pass_everything(&self) {
+        self.passing.store(true, Ordering::Relaxed);
     }
 
     fn rules(&self) -> Arc<Rules> {
@@ -178,11 +325,10 @@ impl Inspector {
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         // Checked before answering the browser, so a bad certificate is never replaced by a good one.
-        let upstream = if site.port == 443 || cfg!(test) {
-            if self.rules().is_exempt(&site.host) { None } else { self.connect(&site).await.ok() }
-        } else {
-            None
-        };
+        let read = (site.port == 443 || cfg!(test))
+            && !self.passing.load(Ordering::Relaxed)
+            && !self.rules().is_exempt(&site.host);
+        let upstream = if read { self.connect(&site).await.ok() } else { None };
         let Some(upstream) = upstream else {
             let mut raw = connect_tcp(&site).await?;
             tokio::io::copy_bidirectional(&mut client, &mut raw).await?;
@@ -243,6 +389,9 @@ impl Inspector {
         let rules = self.rules();
         if rules.blocks_page(&site.host, &path) {
             return message(StatusCode::FORBIDDEN, "This page is blocked by ShalomKarr Filter.");
+        }
+        if rules.blocks_ending(&path) {
+            return message(StatusCode::FORBIDDEN, "This type of file is blocked by ShalomKarr Filter.");
         }
         let Ok(uri) = path.parse() else { return message(StatusCode::BAD_REQUEST, "Bad address.") };
         *req.uri_mut() = uri;

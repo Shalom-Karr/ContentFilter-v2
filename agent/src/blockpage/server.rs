@@ -240,6 +240,7 @@ async fn handle_pause_status(pause: &PauseManager) -> String {
     let resp = serde_json::json!({
         "paused": active,
         "remaining_seconds": remaining,
+        "inspecting": crate::inspect::is_active(),
     });
     json_response(200, &resp.to_string())
 }

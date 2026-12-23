@@ -4,6 +4,7 @@ import { sha256Hex } from './middleware';
 
 // Must match FilterCategory in agent/src/config/mod.rs; an unknown name would fail the agent's parse.
 const CATEGORIES = ['Adult', 'Gambling', 'Malware', 'SocialMedia', 'Streaming', 'Gaming', 'Drugs', 'Violence', 'Proxy', 'Dating', 'Chat'];
+const FILE_KINDS = ['video', 'audio', 'images', 'programs'];
 export const DEFAULT_CATEGORIES = ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy'];
 
 export interface PauseCommand {
@@ -25,6 +26,10 @@ export interface DevicePolicy {
   blocked_apps: string[];
   whitelist_only: boolean;
   safe_search: boolean;
+  inspect_https: boolean;
+  blocked_pages: string[];
+  blocked_files: string[];
+  private_sites: string[];
   schedules: Schedule[];
   utc_offset_minutes: number;
   pin_hash: string | null;
@@ -52,6 +57,17 @@ export function utcOffsetMinutes(timeZone: unknown, now = new Date()): number {
     return sign ? Number(`${sign}1`) * (Number(hours) * 60 + Number(minutes)) : 0;
   } catch {
     return 0;
+  }
+}
+
+/** `host/path`, in the one spelling the agent compares with. Empty if there is no path: that is a whole site. */
+function normalizePage(input: string): string {
+  try {
+    const url = new URL(/^[a-z]+:\/\//i.test(input.trim()) ? input.trim() : `https://${input.trim()}`);
+    const path = decodeURIComponent(url.pathname).toLowerCase().replace(/\/+/g, '/').replace(/\/$/, '');
+    return path ? url.hostname.replace(/^www\./, '') + path + url.search.toLowerCase() : '';
+  } catch {
+    return '';
   }
 }
 
@@ -87,6 +103,10 @@ export async function buildPolicy(env: Env, device: Device): Promise<{ revision:
     blocked_apps: [...new Set(strings(settings.blocked_apps).map(appName).filter(Boolean))],
     whitelist_only: settings.whitelist_only === true,
     safe_search: settings.safe_search !== false,
+    inspect_https: settings.inspect_https === true,
+    blocked_pages: [...new Set(strings(settings.blocked_pages).map(normalizePage).filter(Boolean))],
+    blocked_files: strings(settings.blocked_files).filter(f => FILE_KINDS.includes(f)),
+    private_sites: [...new Set(strings(settings.private_sites).map(normalizeDomain).filter(Boolean))],
     schedules: schedules(settings.schedules),
     utc_offset_minutes: utcOffsetMinutes(settings.timezone),
     pin_hash: device.pin_hash,

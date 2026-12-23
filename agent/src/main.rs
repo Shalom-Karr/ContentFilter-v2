@@ -14,7 +14,7 @@ use windows_service::service_dispatcher;
 use content_filter_agent::config::FilterConfig;
 use content_filter_agent::dns::BlockedDomainCache;
 use content_filter_agent::shared_config::SharedConfig;
-use content_filter_agent::{blockpage, dns, heartbeat, lockdown, logging, pause, process, registry, sync, wfp};
+use content_filter_agent::{blockpage, dns, heartbeat, inspect, lockdown, logging, pause, process, registry, sync, wfp};
 
 const SERVICE_NAME: &str = "ContentFilterAgent";
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(20);
@@ -24,7 +24,7 @@ define_windows_service!(ffi_service_main, service_main);
 
 fn main() -> windows_service::Result<()> {
     if std::env::args().any(|a| a == "--cleanup") {
-        let ok = [dns::netcfg::cleanup(), wfp::manager::cleanup(), blockpage::tls::remove_ca_from_store()];
+        let ok = [dns::netcfg::cleanup(), wfp::manager::cleanup(), blockpage::tls::remove_ca_from_store(), inspect::stop_proxy()];
         std::process::exit(if ok.iter().all(|done| *done) { 0 } else { 1 });
     }
     // Run by the watchdog, which starts last: setup still needs access until then.
@@ -193,6 +193,16 @@ async fn run_subsystems(shared: Arc<SharedConfig>, shutdown_rx: watch::Receiver<
         let rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
             blockpage::tls::run_tls_block_page(sc, pm, bc, rx).await;
+        }));
+    }
+
+    // HTTPS inspection for managed browsers, when the dashboard turns it on
+    {
+        let sc = shared.clone();
+        let pm = pause_manager.clone();
+        let mut rx = shutdown_rx.clone();
+        tasks.push(tokio::spawn(async move {
+            inspect::run(sc, pm, &mut rx).await;
         }));
     }
 

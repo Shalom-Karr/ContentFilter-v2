@@ -116,6 +116,22 @@ test('safe search, schedules and apps reach the device in a usable form', async 
   assert.equal((await sync(d.token)).body.policy.utc_offset_minutes, 0);
 });
 
+test('page checking is off until asked for, and its rules are cleaned up', async () => {
+  const d = await newDevice('inspect');
+  assert.equal((await sync(d.token)).body.policy.inspect_https, false);
+  await call('PUT', `/devices/${d.id}`, jwt('owner'), {
+    settings: {
+      inspect_https: true, blocked_files: ['video', 'everything'], private_sites: ['https://Clinic.example/login'],
+      blocked_pages: ['https://www.News.example//Games/', 'news.example/g%61mes', 'news.example', 'not a page', 'a.example/watch?v=X1'],
+    },
+  });
+  const { policy } = (await sync(d.token)).body;
+  assert.equal(policy.inspect_https, true);
+  assert.deepEqual(policy.blocked_files, ['video']);
+  assert.deepEqual(policy.private_sites, ['clinic.example']);
+  assert.deepEqual(policy.blocked_pages, ['news.example/games', 'a.example/watch?v=x1']);
+});
+
 test('pause and resume reach the device as distinct commands', async () => {
   const d = await newDevice('pause');
   assert.equal((await sync(d.token)).body.pause, null);

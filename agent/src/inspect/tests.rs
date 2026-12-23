@@ -120,3 +120,17 @@ fn one_page_has_one_spelling() {
     assert_eq!(decode_path("//Games/./x/../%31?Q=A"), "/games/1?q=a");
     assert_eq!(decode_path("/../../a"), "/a");
 }
+
+#[test]
+fn private_sites_and_file_kinds_come_from_the_settings() {
+    let mut config = FilterConfig::safe_defaults();
+    config.private_sites = vec!["Clinic.example".into()];
+    config.blocked_files = vec!["programs".into(), "video".into(), "unknown".into()];
+    let rules = Rules::from_config(&config, &["chase.com".to_string()]);
+    for private in ["www.irs.gov", "secure.chase.com", "my.clinic.example"] {
+        assert!(rules.is_exempt(private), "{private}");
+    }
+    assert!(!rules.is_exempt("news.example") && !rules.is_exempt("government.example"));
+    assert!(rules.blocks_ending("/dl/Setup.EXE?x=1") && !rules.blocks_ending("/exe"));
+    assert!(rules.blocks_type("Video/MP4") && !rules.blocks_type("text/html"));
+}

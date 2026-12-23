@@ -51,6 +51,17 @@ pub struct FilterConfig {
     #[serde(default)]
     pub whitelist_only: bool,
     #[serde(default)]
+    pub inspect_https: bool,
+    /// `host/path` starts.
+    #[serde(default)]
+    pub blocked_pages: Vec<String>,
+    /// Any of `video`, `audio`, `images`, `programs`.
+    #[serde(default)]
+    pub blocked_files: Vec<String>,
+    /// Sites the manager does not want inspected.
+    #[serde(default)]
+    pub private_sites: Vec<String>,
+    #[serde(default)]
     pub device_token: String,
     #[serde(default)]
     pub revision: String,
@@ -130,6 +141,10 @@ impl FilterConfig {
             utc_offset_minutes: 0,
             safe_search: true,
             whitelist_only: false,
+            inspect_https: false,
+            blocked_pages: Vec::new(),
+            blocked_files: Vec::new(),
+            private_sites: Vec::new(),
             device_token: String::new(),
             revision: String::new(),
         }

@@ -18,7 +18,7 @@ const INTERNET_SETTINGS_PATH: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
 #[derive(Debug)]
-struct RegError(WIN32_ERROR);
+pub(crate) struct RegError(WIN32_ERROR);
 
 impl fmt::Display for RegError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -331,7 +331,7 @@ fn wide_to_string(wide: &[u16]) -> String {
         .into_owned()
 }
 
-fn create_and_write_string(hive: HKEY, subkey: &str, value_name: &str, data: &str) -> Result<(), RegError> {
+pub(crate) fn create_and_write_string(hive: HKEY, subkey: &str, value_name: &str, data: &str) -> Result<(), RegError> {
     unsafe {
         let mut key = HKEY::default();
         let subkey_wide = to_wide(subkey);
@@ -368,7 +368,7 @@ fn create_and_write_string(hive: HKEY, subkey: &str, value_name: &str, data: &st
     }
 }
 
-fn create_and_write_dword(hive: HKEY, subkey: &str, value_name: &str, data: u32) -> Result<(), RegError> {
+pub(crate) fn create_and_write_dword(hive: HKEY, subkey: &str, value_name: &str, data: u32) -> Result<(), RegError> {
     unsafe {
         let mut key = HKEY::default();
         let subkey_wide = to_wide(subkey);

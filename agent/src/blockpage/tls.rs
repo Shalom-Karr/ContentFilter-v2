@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair, SanType};
@@ -85,6 +85,19 @@ fn load_or_create_ca() -> Result<CaAuthority, Box<dyn std::error::Error>> {
     Ok(ca)
 }
 
+/// This PC's own authority. The block page and the inspection proxy share it.
+pub fn authority() -> Option<Arc<CaAuthority>> {
+    static CA: OnceLock<Option<Arc<CaAuthority>>> = OnceLock::new();
+    CA.get_or_init(|| match load_or_create_ca() {
+        Ok(ca) => Some(Arc::new(ca)),
+        Err(e) => {
+            error!("Failed to initialize TLS CA: {e}");
+            None
+        }
+    })
+    .clone()
+}
+
 fn install_ca_to_store(cert_path: &Path) {
     let path_str = cert_path.to_string_lossy();
     let output = std::process::Command::new("certutil")
@@ -152,13 +165,7 @@ pub async fn run_tls_block_page(
     blocked_cache: Arc<BlockedDomainCache>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    let ca = match load_or_create_ca() {
-        Ok(ca) => Arc::new(ca),
-        Err(e) => {
-            error!("Failed to initialize TLS CA: {e}");
-            return;
-        }
-    };
+    let Some(ca) = authority() else { return };
 
     let listener = match TcpListener::bind("127.0.0.1:443").await {
         Ok(l) => l,

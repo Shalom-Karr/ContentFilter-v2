@@ -380,7 +380,7 @@ pub async fn download_public_blocklists(dir: &Path, categories: &[FilterCategory
     changed
 }
 
-fn parse_domain_file(path: &Path) -> io::Result<Vec<String>> {
+pub(crate) fn parse_domain_file(path: &Path) -> io::Result<Vec<String>> {
     let file = std::fs::File::open(path)?;
     let reader = io::BufReader::new(file);
     let mut domains = Vec::new();
