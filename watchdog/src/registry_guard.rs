@@ -258,9 +258,75 @@ fn set_dns_nameserver(
 }
 
 fn capture_proxy_settings() -> Result<(u32, Option<String>), Box<dyn std::error::Error>> {
-    let enabled = read_registry_dword(HKEY_CURRENT_USER, PROXY_KEY, "ProxyEnable").unwrap_or(0);
-    let server = read_registry_string_direct(HKEY_CURRENT_USER, PROXY_KEY, "ProxyServer");
-    Ok((enabled, server))
+    if let Some(user_key) = open_logged_in_user_hkcu() {
+        let enabled = read_registry_dword(user_key, PROXY_KEY, "ProxyEnable").unwrap_or(0);
+        let server = read_registry_string_direct(user_key, PROXY_KEY, "ProxyServer");
+        unsafe { let _ = RegCloseKey(user_key); }
+        Ok((enabled, server))
+    } else {
+        let enabled = read_registry_dword(HKEY_CURRENT_USER, PROXY_KEY, "ProxyEnable").unwrap_or(0);
+        let server = read_registry_string_direct(HKEY_CURRENT_USER, PROXY_KEY, "ProxyServer");
+        Ok((enabled, server))
+    }
+}
+
+fn open_logged_in_user_hkcu() -> Option<HKEY> {
+    unsafe {
+        let users_key_path = wide_string("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList");
+        let mut profiles_key = HKEY::default();
+        let status = RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(users_key_path.as_ptr()),
+            0,
+            KEY_READ,
+            &mut profiles_key,
+        );
+        if status.is_err() {
+            return None;
+        }
+
+        let mut index = 0u32;
+        let mut result_key: Option<HKEY> = None;
+        loop {
+            let mut name_buf = vec![0u16; 256];
+            let mut name_len = name_buf.len() as u32;
+            let status = RegEnumKeyExW(
+                profiles_key,
+                index,
+                PWSTR(name_buf.as_mut_ptr()),
+                &mut name_len,
+                None,
+                PWSTR::null(),
+                None,
+                None,
+            );
+            if status.is_err() {
+                break;
+            }
+            let sid = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            if sid.starts_with("S-1-5-21-") {
+                let sid_path = wide_string(&sid);
+                let mut user_key = HKEY::default();
+                let open_status = RegOpenKeyExW(
+                    HKEY_USERS,
+                    PCWSTR(sid_path.as_ptr()),
+                    0,
+                    KEY_READ,
+                    &mut user_key,
+                );
+                if open_status.is_ok() {
+                    let _ = RegCloseKey(profiles_key);
+                    result_key = Some(user_key);
+                    break;
+                }
+            }
+            index += 1;
+        }
+        if result_key.is_none() {
+            let _ = RegCloseKey(profiles_key);
+        }
+        result_key
+    }
 }
 
 fn read_registry_dword(root: HKEY, subkey: &str, value_name: &str) -> Option<u32> {
@@ -354,17 +420,21 @@ fn set_proxy_settings(
     server: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     unsafe {
+        let root = open_logged_in_user_hkcu().unwrap_or(HKEY_CURRENT_USER);
         let key_path = wide_string(PROXY_KEY);
         let mut key = HKEY::default();
 
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
+        let open_result = RegOpenKeyExW(
+            root,
             PCWSTR(key_path.as_ptr()),
             0,
             KEY_SET_VALUE,
             &mut key,
-        )
-        .ok()?;
+        );
+        if root != HKEY_CURRENT_USER {
+            let _ = RegCloseKey(root);
+        }
+        open_result.ok()?;
 
         let enabled_name = wide_string("ProxyEnable");
         RegSetValueExW(

@@ -160,6 +160,7 @@ impl WfpManager {
         }
     }
 
+    #[allow(dead_code)]
     fn remove_non_persistent(&mut self) {
         let to_remove: Vec<u64> = self
             .rules
@@ -173,6 +174,21 @@ impl WfpManager {
             }
         }
         self.rules.retain(|r| r.rule.persistent);
+    }
+
+    pub fn remove_all_rules(&mut self) {
+        let ids: Vec<u64> = self.rules.iter().map(|r| r.filter_id).collect();
+        for id in ids {
+            if let Err(e) = self.engine.delete_filter(id) {
+                warn!(id, %e, "failed to remove filter during cleanup");
+            }
+        }
+        let count = self.rules.len();
+        self.rules.clear();
+        if let Err(e) = self.engine.delete_sublayer() {
+            warn!(%e, "failed to remove sublayer during cleanup");
+        }
+        info!(count, "removed all WFP rules and sublayer");
     }
 }
 
@@ -199,9 +215,9 @@ pub async fn run(
             }
             _ = shutdown.changed() => {
                 if *shutdown.borrow() {
-                    info!("WFP manager shutting down, persistent rules remain active");
+                    info!("WFP manager shutting down, removing all rules");
                     let mut mgr = manager.lock().await;
-                    mgr.remove_non_persistent();
+                    mgr.remove_all_rules();
                     break;
                 }
             }

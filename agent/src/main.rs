@@ -34,16 +34,21 @@ fn run_service(_args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     logging::init();
     info!("{SERVICE_NAME} starting");
 
-    let config = match FilterConfig::load() {
+    let mut config = match FilterConfig::load_or_create() {
         Ok(c) => {
-            info!("Loaded encrypted config");
+            info!("Config loaded (device_id: {})", c.device_id);
             c
         }
         Err(e) => {
-            info!("Config load failed ({e}), using safe defaults");
-            FilterConfig::safe_defaults()
+            warn!("Config load/create failed ({e}), using safe defaults");
+            let mut c = FilterConfig::safe_defaults();
+            let _ = c.ensure_device_id();
+            c
         }
     };
+    if config.device_id.is_empty() {
+        let _ = config.ensure_device_id();
+    }
     let config = Arc::new(config);
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);

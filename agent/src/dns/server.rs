@@ -293,6 +293,7 @@ fn read_domain_name(
     Ok((domain, end_pos.unwrap_or(pos)))
 }
 
+#[allow(dead_code)]
 fn encode_domain_name(domain: &str) -> Vec<u8> {
     let mut out = Vec::new();
     for label in domain.split('.') {

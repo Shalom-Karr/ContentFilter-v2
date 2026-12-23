@@ -223,7 +223,8 @@ impl WfpEngine {
         let name_w = to_wide(name);
 
         let mut conditions: Vec<FWPM_FILTER_CONDITION0> = Vec::new();
-        let mut addr_bytes: [u8; 16] = [0u8; 16];
+        #[allow(unused_assignments)]
+        let mut addr_bytes = [0u8; 16];
 
         if let Some(port_val) = port {
             conditions.push(FWPM_FILTER_CONDITION0 {

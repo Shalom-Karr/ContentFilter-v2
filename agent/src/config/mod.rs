@@ -144,6 +144,51 @@ impl FilterConfig {
         fs::write(Self::config_path(), encrypted).map_err(|e| ConfigError::Io(e.to_string()))?;
         Ok(())
     }
+
+    pub fn ensure_device_id(&mut self) -> Result<bool, ConfigError> {
+        if !self.device_id.is_empty() {
+            return Ok(false);
+        }
+        let fp = hardware_fingerprint()?;
+        self.device_id = fingerprint_to_device_id(&fp);
+        info!("Generated device_id from hardware fingerprint: {}", self.device_id);
+        self.save()?;
+        Ok(true)
+    }
+
+    pub fn load_or_create() -> Result<Self, ConfigError> {
+        match Self::load() {
+            Ok(c) => Ok(c),
+            Err(_) => {
+                let mut config = Self::safe_defaults();
+                let fp = hardware_fingerprint()?;
+                config.device_id = fingerprint_to_device_id(&fp);
+                config.save()?;
+                info!("Created new config with device_id: {}", config.device_id);
+                Ok(config)
+            }
+        }
+    }
+}
+
+fn fingerprint_to_device_id(fingerprint: &str) -> String {
+    use sha2::Digest;
+    let mut hasher = Sha256::new();
+    hasher.update(b"ContentFilter-device-id-");
+    hasher.update(fingerprint.as_bytes());
+    let hash = hasher.finalize();
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        u32::from_be_bytes(hash[0..4].try_into().unwrap()),
+        u16::from_be_bytes(hash[4..6].try_into().unwrap()),
+        u16::from_be_bytes(hash[6..8].try_into().unwrap()),
+        u16::from_be_bytes(hash[8..10].try_into().unwrap()),
+        u64::from_be_bytes({
+            let mut buf = [0u8; 8];
+            buf[2..8].copy_from_slice(&hash[10..16]);
+            buf
+        }),
+    )
 }
 
 #[derive(Debug, thiserror::Error)]

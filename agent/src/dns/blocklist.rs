@@ -135,6 +135,106 @@ fn category_filename(cat: FilterCategory) -> &'static str {
     }
 }
 
+fn public_blocklist_urls(cat: FilterCategory) -> Vec<&'static str> {
+    match cat {
+        FilterCategory::Adult => vec![
+            "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn/hosts",
+            "https://nsfw.oisd.nl/domainswild",
+        ],
+        FilterCategory::Gambling => vec![
+            "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/gambling/hosts",
+        ],
+        FilterCategory::Malware => vec![
+            "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
+            "https://small.oisd.nl/domainswild",
+        ],
+        FilterCategory::SocialMedia => vec![
+            "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/social/hosts",
+        ],
+        FilterCategory::Drugs => vec![],
+        FilterCategory::Streaming => vec![],
+        FilterCategory::Gaming => vec![],
+        FilterCategory::Violence => vec![],
+        FilterCategory::Proxy => vec![],
+    }
+}
+
+pub async fn download_public_blocklists(dir: &Path, categories: &[FilterCategory]) {
+    let _ = std::fs::create_dir_all(dir);
+
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            warn!("Failed to create HTTP client for blocklists: {e}");
+            return;
+        }
+    };
+
+    for &cat in categories {
+        let urls = public_blocklist_urls(cat);
+        if urls.is_empty() {
+            continue;
+        }
+
+        let path = dir.join(category_filename(cat));
+        if path.exists() {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                if let Ok(modified) = meta.modified() {
+                    let age = std::time::SystemTime::now()
+                        .duration_since(modified)
+                        .unwrap_or_default();
+                    if age < std::time::Duration::from_secs(86400) {
+                        info!(category = ?cat, "Blocklist fresh (<24h), skipping download");
+                        continue;
+                    }
+                }
+            }
+        }
+
+        let mut all_domains = Vec::new();
+        for url in urls {
+            info!(category = ?cat, url = %url, "Downloading blocklist");
+            match client.get(url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    match resp.text().await {
+                        Ok(text) => {
+                            for line in text.lines() {
+                                let line = line.trim();
+                                if line.is_empty() || line.starts_with('#') {
+                                    continue;
+                                }
+                                let domain = extract_domain(line);
+                                if !domain.is_empty()
+                                    && domain != "localhost"
+                                    && domain != "broadcasthost"
+                                    && domain != "local"
+                                {
+                                    all_domains.push(domain.to_string());
+                                }
+                            }
+                        }
+                        Err(e) => warn!(url = %url, error = %e, "Failed to read blocklist body"),
+                    }
+                }
+                Ok(resp) => warn!(url = %url, status = %resp.status(), "Blocklist download failed"),
+                Err(e) => warn!(url = %url, error = %e, "Blocklist download error"),
+            }
+        }
+
+        if !all_domains.is_empty() {
+            let count = all_domains.len();
+            if let Err(e) = std::fs::write(&path, all_domains.join("\n")) {
+                warn!(category = ?cat, error = %e, "Failed to write blocklist file");
+            } else {
+                info!(category = ?cat, count, "Saved blocklist");
+            }
+        }
+    }
+}
+
 fn parse_domain_file(path: &Path) -> io::Result<Vec<String>> {
     let file = std::fs::File::open(path)?;
     let reader = io::BufReader::new(file);

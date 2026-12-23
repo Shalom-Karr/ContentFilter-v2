@@ -1,6 +1,7 @@
 pub mod server;
 pub mod blocklist;
 pub mod matcher;
+pub mod netcfg;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -19,9 +20,10 @@ pub use matcher::normalize_domain;
 pub async fn run(config: Arc<FilterConfig>, pause: Arc<PauseManager>, shutdown_rx: &mut watch::Receiver<bool>) {
     info!("DNS filter starting (upstream: {})", config.dns_upstream);
 
+    netcfg::redirect_all_adapters();
+
     let blocklist = Arc::new(BlocklistManager::new());
 
-    // Populate from config
     for domain in &config.whitelisted_domains {
         blocklist.add_whitelist(domain);
     }
@@ -29,8 +31,10 @@ pub async fn run(config: Arc<FilterConfig>, pause: Arc<PauseManager>, shutdown_r
         blocklist.add_blacklist(domain);
     }
 
-    // Load any on-disk blocklist files
     let lists_dir = std::path::Path::new(r"C:\ProgramData\ContentFilter\blocklists");
+
+    blocklist::download_public_blocklists(lists_dir, &config.categories).await;
+
     if lists_dir.exists() {
         blocklist.load_directory(lists_dir, &config.categories);
     }
@@ -54,4 +58,7 @@ pub async fn run(config: Arc<FilterConfig>, pause: Arc<PauseManager>, shutdown_r
     if let Err(e) = server.run().await {
         error!(error = %e, "DNS server failed");
     }
+
+    info!("DNS filter stopping, restoring network DNS");
+    netcfg::restore_all_adapters();
 }

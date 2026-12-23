@@ -16,7 +16,7 @@ use windows_service::service_dispatcher;
 const SERVICE_NAME: &str = "ContentFilterWatchdog";
 const LOOP_INTERVAL: Duration = Duration::from_secs(5);
 const INTEGRITY_CHECK_INTERVAL: Duration = Duration::from_secs(30);
-const AGENT_EXE_PATH: &str = r"C:\Program Files\ContentFilter\FilterAgent.exe";
+const AGENT_EXE_PATH: &str = r"C:\Program Files\ShalomKarr Filter\content-filter-agent.exe";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Err(e) = service_dispatcher::start(SERVICE_NAME, ffi_service_main) {
