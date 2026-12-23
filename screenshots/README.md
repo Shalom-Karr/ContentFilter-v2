@@ -69,17 +69,28 @@
 
 ## Screenshots
 
-- `vmsvga-boot.png` — Windows 11 installing
-- `install-latest5.png` — Windows 11 desktop ready
-- `ga-done.png` — Guest Additions installed
-- `test01-register.png` — After registration test
-- `key-pasted.png` — Activation key in installer
-- `installing2.png` — Installer progress (activating, downloading)
-- `installing4.png` — Installation Complete screen
-- `uac-check.png` — UAC prompt for elevated install
-- `uac-accepted.png` — Admin PowerShell running
-- `install-progress2.png` — Installer GUI with activation key
-- `final-state.png` — Final VM state
-- `test11-pre-uninstall.png` — VM before uninstall
-- `test11-uninstall-complete.png` — VM after services deleted, DNS restored
-- `vm-recording-screen0.webm` — Video recording of entire test session
+### VM Setup
+![Windows 11 installing](vmsvga-boot.png)
+![Windows 11 desktop ready](install-latest5.png)
+![Guest Additions installed](ga-done.png)
+
+### Test 1: Registration
+![After registration test](test01-register.png)
+
+### Test 4: Installer
+![UAC prompt for elevated install](uac-check.png)
+![Admin PowerShell running](uac-accepted.png)
+![Activation key in installer](key-pasted.png)
+![Installer GUI with activation key](install-progress2.png)
+![Installer progress (activating, downloading)](installing2.png)
+![Installation Complete screen](installing4.png)
+
+### Test 6: DNS Filtering & Block Page
+![Final VM state showing filter active](final-state.png)
+
+### Test 11: Clean Uninstall
+![VM before uninstall](test11-pre-uninstall.png)
+![VM after services deleted, DNS restored](test11-uninstall-complete.png)
+
+### Video Recording
+VM screen recording: `vm-recording-screen0.webm` (109 MB, not in git)
