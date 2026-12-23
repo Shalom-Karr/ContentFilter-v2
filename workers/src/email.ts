@@ -9,7 +9,11 @@ interface EmailOptions {
 }
 
 export async function sendEmail(env: Env, opts: EmailOptions): Promise<boolean> {
-  if (!env.RESEND_API_KEY) return false;
+  if (!env.RESEND_API_KEY) {
+    console.error('sendEmail: RESEND_API_KEY not configured');
+    await auditEmailResult(env, opts.to, opts.subject, false, 'RESEND_API_KEY not configured');
+    return false;
+  }
 
   try {
     const resp = await fetch('https://api.resend.com/emails', {
@@ -25,10 +29,27 @@ export async function sendEmail(env: Env, opts: EmailOptions): Promise<boolean> 
         html: opts.html,
       }),
     });
+    if (!resp.ok) {
+      const text = await resp.text();
+      console.error(`sendEmail failed (${resp.status}): ${text}`);
+      await auditEmailResult(env, opts.to, opts.subject, false, `${resp.status}: ${text}`);
+    } else {
+      await auditEmailResult(env, opts.to, opts.subject, true);
+    }
     return resp.ok;
-  } catch {
+  } catch (e) {
+    console.error('sendEmail error:', e);
+    await auditEmailResult(env, opts.to, opts.subject, false, String(e));
     return false;
   }
+}
+
+async function auditEmailResult(env: Env, to: string, subject: string, success: boolean, error?: string): Promise<void> {
+  try {
+    const { logAudit } = await import('./audit');
+    const details = success ? `sent to ${to}: ${subject}` : `failed to ${to}: ${subject} — ${error}`;
+    await logAudit(env, success ? 'email_sent' : 'email_failed', { details });
+  } catch {}
 }
 
 export function accountApprovedEmail(name: string): EmailOptions & { to: '' } {

@@ -2,6 +2,7 @@ import { Env, Account } from './types';
 import { queryOne, queryAll, execute } from './db';
 import { adminAuth, roleGuard, jsonResponse } from './middleware';
 import { sendEmail, accountApprovedEmail, accountDeniedEmail } from './email';
+import { logAudit, getClientIp } from './audit';
 
 export async function listPartners(request: Request, env: Env): Promise<Response> {
   const auth = await adminAuth(request, env);
@@ -51,6 +52,7 @@ export async function approvePartner(request: Request, env: Env, partnerId: stri
 
   const tmpl = accountApprovedEmail(partner.name);
   await sendEmail(env, { ...tmpl, to: partner.email });
+  await logAudit(env, 'partner_approved', { accountId: account.id, targetType: 'account', targetId: partnerId, details: partner.email, ip: getClientIp(request) });
 
   return jsonResponse({ success: true, status: 'approved' });
 }
@@ -74,6 +76,7 @@ export async function denyPartner(request: Request, env: Env, partnerId: string)
 
   const tmpl = accountDeniedEmail(partner.name);
   await sendEmail(env, { ...tmpl, to: partner.email });
+  await logAudit(env, 'partner_denied', { accountId: account.id, targetType: 'account', targetId: partnerId, details: partner.email, ip: getClientIp(request) });
 
   return jsonResponse({ success: true, status: 'denied' });
 }

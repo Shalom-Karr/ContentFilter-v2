@@ -6,6 +6,7 @@ import { listPartners, approvePartner, denyPartner, suspendPartner, activatePart
 import { setPin, verifyDevicePin, createPause, getPauseStatus } from './pin';
 import { generateChallenge, verifyChallenge } from './uninstall';
 import { listBlocklist, addBlocklistEntry, deleteBlocklistEntry, getDeviceUnblockRequests, listAllUnblockRequests, reviewUnblockRequest } from './blocklists';
+import { listAuditLogs } from './audit';
 
 type RouteHandler = (request: Request, env: Env, ...args: string[]) => Promise<Response>;
 
@@ -47,6 +48,9 @@ const routes: Route[] = [
 
   // Global logs (admin)
   { method: 'GET', pattern: /^\/api\/logs$/, handler: listAllLogs },
+
+  // Audit log (super admin)
+  { method: 'GET', pattern: /^\/api\/audit-logs$/, handler: listAuditLogs },
 
   // Admin device management
   { method: 'GET', pattern: /^\/api\/devices$/, handler: listDevices },

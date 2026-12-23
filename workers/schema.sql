@@ -97,6 +97,17 @@ CREATE TABLE email_otps (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE audit_log (
+  id TEXT PRIMARY KEY,
+  account_id TEXT REFERENCES accounts(id),
+  action TEXT NOT NULL,
+  target_type TEXT,
+  target_id TEXT,
+  details TEXT,
+  ip_address TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE rate_limits (
   key TEXT PRIMARY KEY,
   attempts INTEGER NOT NULL DEFAULT 1,
@@ -105,6 +116,8 @@ CREATE TABLE rate_limits (
   locked_until TEXT
 );
 
+CREATE INDEX idx_audit_account ON audit_log(account_id);
+CREATE INDEX idx_audit_action ON audit_log(action);
 CREATE INDEX idx_blocklist_category ON blocklist_entries(category);
 CREATE INDEX idx_password_resets_account ON password_resets(account_id);
 CREATE INDEX idx_rate_limits_locked ON rate_limits(locked_until);

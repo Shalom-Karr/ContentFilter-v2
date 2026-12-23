@@ -3,6 +3,7 @@ import { generateId, queryOne, queryAll, execute } from './db';
 import { signJwt, jsonResponse, adminAuth } from './middleware';
 import { sendEmail, passwordResetEmail } from './email';
 import { checkRateLimit, recordFailedAttempt, clearRateLimit } from './ratelimit';
+import { logAudit, getClientIp } from './audit';
 
 const encoder = new TextEncoder();
 
@@ -57,28 +58,35 @@ export async function login(request: Request, env: Env): Promise<Response> {
   const account = await queryOne<Account>(
     env.DB, 'SELECT * FROM accounts WHERE email = ?', [email]
   );
+  const ip = getClientIp(request);
+
   if (!account) {
     await recordFailedAttempt(request, env, 'login', email);
+    await logAudit(env, 'login_failed', { details: `unknown email: ${email}`, ip });
     return jsonResponse({ error: 'Invalid credentials' }, 401);
   }
 
   const valid = await verifyPassword(body.password, account.password_hash);
   if (!valid) {
     await recordFailedAttempt(request, env, 'login', email);
+    await logAudit(env, 'login_failed', { accountId: account.id, details: 'wrong password', ip });
     return jsonResponse({ error: 'Invalid credentials' }, 401);
   }
 
   if (account.status === 'pending_verification') {
     await sendOtp(env, account.id, account.email, account.name, 'verify_email');
+    await logAudit(env, 'login_pending_verification', { accountId: account.id, ip });
     return jsonResponse({ requires_verification: true, email: account.email }, 200);
   }
 
   if (account.status === 'denied' || account.status === 'suspended') {
+    await logAudit(env, 'login_blocked', { accountId: account.id, details: `status: ${account.status}`, ip });
     return jsonResponse({ error: 'Account not active' }, 403);
   }
 
   await clearRateLimit(request, env, 'login', email);
   await sendOtp(env, account.id, account.email, account.name, 'login');
+  await logAudit(env, 'otp_sent', { accountId: account.id, details: 'login OTP', ip });
 
   return jsonResponse({ requires_otp: true, email: account.email });
 }
@@ -126,6 +134,9 @@ export async function register(request: Request, env: Env): Promise<Response> {
     body.organization ?? null, body.application_reason ?? null,
   ).run();
 
+  const ip = getClientIp(request);
+  await logAudit(env, 'account_registered', { accountId: id, details: `role: ${role}, org: ${body.organization ?? 'none'}`, ip });
+
   if (!isFirst) {
     await sendOtp(env, id, email, body.name, 'verify_email');
   }
@@ -168,6 +179,7 @@ export async function verifyEmail(request: Request, env: Env): Promise<Response>
   const newStatus = account.role === 'super_admin' ? 'approved' : 'pending';
   await execute(env.DB, 'UPDATE accounts SET status = ? WHERE id = ?', [newStatus, account.id]);
   await clearRateLimit(request, env, 'verify_email');
+  await logAudit(env, 'email_verified', { accountId: account.id, details: `new status: ${newStatus}`, ip: getClientIp(request) });
 
   const payload: JwtPayload = {
     sub: account.id,
@@ -250,6 +262,7 @@ export async function verifyLoginOtp(request: Request, env: Env): Promise<Respon
 
   await execute(env.DB, 'UPDATE email_otps SET used = 1 WHERE id = ?', [otp.id]);
   await clearRateLimit(request, env, 'verify_login');
+  await logAudit(env, 'login_success', { accountId: account.id, ip: getClientIp(request) });
 
   const payload: JwtPayload = {
     sub: account.id,

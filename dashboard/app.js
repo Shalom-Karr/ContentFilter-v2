@@ -278,6 +278,7 @@ function sidebarHTML() {
       <a href="partners.html" data-role="super_admin">${Icons.users} Partners</a>
       <a href="logs.html">${Icons.list} Logs</a>
       <a href="unblock-requests.html">${Icons.unlock} Unblock Requests</a>
+      <a href="audit.html" data-role="super_admin">${Icons.shield} Audit Log</a>
       <a href="setup.html">${Icons.monitor} Setup Device</a>
     </nav>
     <div class="sidebar-footer">ShalomKarr Filter v2</div>
