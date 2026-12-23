@@ -46,13 +46,62 @@ export async function createDevice(request: Request, env: Env): Promise<Response
   }
 
   const id = generateId();
+  const activationKey = generateActivationKey();
   await execute(
     env.DB,
-    `INSERT INTO devices (id, device_id, name, managed_by, settings) VALUES (?, ?, ?, ?, ?)`,
-    [id, body.device_id, body.name, account.id, JSON.stringify(body.settings ?? {})]
+    `INSERT INTO devices (id, device_id, name, managed_by, settings, activation_key) VALUES (?, ?, ?, ?, ?, ?)`,
+    [id, body.device_id, body.name, account.id, JSON.stringify(body.settings ?? {}), activationKey]
   );
 
-  return jsonResponse({ id, device_id: body.device_id, name: body.name, managed_by: account.id }, 201);
+  return jsonResponse({ id, device_id: body.device_id, name: body.name, managed_by: account.id, activation_key: activationKey }, 201);
+}
+
+function generateActivationKey(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function activateDevice(request: Request, env: Env): Promise<Response> {
+  const body = await request.json<{ activation_key: string; hostname?: string }>();
+  if (!body.activation_key) {
+    return jsonResponse({ error: 'activation_key required' }, 400);
+  }
+
+  const device = await queryOne<Device & { activation_key?: string; managed_by: string }>(
+    env.DB,
+    'SELECT * FROM devices WHERE activation_key = ?',
+    [body.activation_key]
+  );
+
+  if (!device) {
+    return jsonResponse({ error: 'Invalid activation key' }, 404);
+  }
+
+  if (body.hostname) {
+    await execute(
+      env.DB,
+      "UPDATE devices SET activation_key = NULL, last_heartbeat = datetime('now') WHERE id = ?",
+      [device.id]
+    );
+  } else {
+    await execute(
+      env.DB,
+      'UPDATE devices SET activation_key = NULL WHERE id = ?',
+      [device.id]
+    );
+  }
+
+  await execute(
+    env.DB,
+    "INSERT INTO activity_log (id, device_id, event_type, details) VALUES (?, ?, 'device_activated', ?)",
+    [generateId(), device.id, JSON.stringify({ hostname: body.hostname ?? 'unknown' })]
+  );
+
+  return jsonResponse({
+    device_id: device.device_id,
+    account_id: device.managed_by,
+  });
 }
 
 export async function getDevice(request: Request, env: Env, deviceId: string): Promise<Response> {

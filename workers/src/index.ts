@@ -1,7 +1,7 @@
 import { Env } from './types';
 import { jsonResponse, corsHeaders, handleCors } from './middleware';
 import { login, register, verifyEmail, sendLoginOtp, verifyLoginOtp, resendOtp, forgotPassword, resetPassword, changePassword, getProfile, updateProfile } from './auth';
-import { listDevices, createDevice, getDevice, updateDevice, deleteDevice, heartbeat, syncConfig, uploadLogs, getDeviceLogs } from './devices';
+import { listDevices, createDevice, getDevice, updateDevice, deleteDevice, heartbeat, syncConfig, uploadLogs, getDeviceLogs, activateDevice } from './devices';
 import { listPartners, approvePartner, denyPartner, suspendPartner, activatePartner } from './partners';
 import { setPin, verifyDevicePin, createPause, getPauseStatus } from './pin';
 import { generateChallenge, verifyChallenge } from './uninstall';
@@ -30,6 +30,9 @@ const routes: Route[] = [
   { method: 'GET', pattern: /^\/api\/account\/profile$/, handler: getProfile },
   { method: 'PUT', pattern: /^\/api\/account\/profile$/, handler: updateProfile },
   { method: 'POST', pattern: /^\/api\/account\/change-password$/, handler: changePassword },
+
+  // Device activation (public — installer calls this)
+  { method: 'POST', pattern: /^\/api\/devices\/activate$/, handler: activateDevice },
 
   // Device auth endpoints
   { method: 'POST', pattern: /^\/api\/devices\/heartbeat$/, handler: heartbeat },

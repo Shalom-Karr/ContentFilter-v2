@@ -22,6 +22,7 @@ CREATE TABLE devices (
   max_pause_minutes INTEGER DEFAULT 0,
   pin_permissions TEXT DEFAULT '[]',
   settings TEXT DEFAULT '{}',
+  activation_key TEXT,
   last_heartbeat TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
