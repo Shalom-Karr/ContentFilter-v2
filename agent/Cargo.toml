@@ -1,9 +1,10 @@
 [package]
 name = "content-filter-agent"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 
 [dependencies]
+filter-release = { path = "../release" }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

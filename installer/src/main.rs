@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 
+mod update;
+
 use std::ffi::OsStr;
 use std::mem;
 use std::os::windows::ffi::OsStrExt;
@@ -598,23 +600,14 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
 
     // Step 2 -- Download agent
     post_step(hwnd_raw, WM_STEP_BEGIN, 2);
-    download_file(
-        &format!("{}/content-filter-agent.exe", DOWNLOAD_BASE),
-        &format!(r"{}\content-filter-agent.exe", INSTALL_DIR),
-    )?;
+    let release = filter_release::verify(&download(filter_release::MANIFEST)?, &download(filter_release::SIGNATURE)?)?;
+    install_file(&release, "content-filter-agent.exe")?;
     post_step(hwnd_raw, WM_STEP_DONE, 2);
 
     // Step 3 -- Download watchdog + tray app
     post_step(hwnd_raw, WM_STEP_BEGIN, 3);
-    download_file(
-        &format!("{}/content-filter-watchdog.exe", DOWNLOAD_BASE),
-        &format!(r"{}\content-filter-watchdog.exe", INSTALL_DIR),
-    )?;
-    // Tray app is optional — don't fail install if missing
-    let _ = download_file(
-        &format!("{}/ShalomKarrFilterTray.exe", DOWNLOAD_BASE),
-        &format!(r"{}\ShalomKarrFilterTray.exe", INSTALL_DIR),
-    );
+    install_file(&release, "content-filter-watchdog.exe")?;
+    install_file(&release, "ShalomKarrFilterTray.exe")?;
     post_step(hwnd_raw, WM_STEP_DONE, 3);
 
     // Step 4 -- Write config and seed blocklists
@@ -691,28 +684,26 @@ fn protect_data_dir() -> Result<(), String> {
     icacls(&[&contents, "/reset", "/T"])
 }
 
-fn download_file(url: &str, dest: &str) -> Result<(), String> {
+fn download(name: &str) -> Result<Vec<u8>, String> {
+    let url = format!("{DOWNLOAD_BASE}/{name}");
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(120))
         .build()
         .map_err(|e| format!("HTTP client error: {}", e))?;
 
-    let resp = client
-        .get(url)
-        .send()
-        .map_err(|e| format!("Download request failed:\n{}", e))?;
-
+    let resp = client.get(&url).send().map_err(|e| format!("Download request failed:\n{}", e))?;
     if !resp.status().is_success() {
         return Err(format!("Download failed: HTTP {}\n{}", resp.status(), url));
     }
+    let bytes = resp.bytes().map_err(|e| format!("Failed to read download body: {}", e))?;
+    Ok(bytes.to_vec())
+}
 
-    let bytes = resp
-        .bytes()
-        .map_err(|e| format!("Failed to read download body: {}", e))?;
-
-    std::fs::write(dest, &bytes).map_err(|e| format!("Failed to write {}:\n{}", dest, e))?;
-
-    Ok(())
+fn install_file(release: &filter_release::Manifest, name: &str) -> Result<(), String> {
+    let data = download(name)?;
+    release.check_file(name, &data)?;
+    let dest = format!(r"{INSTALL_DIR}\{name}");
+    std::fs::write(&dest, data).map_err(|e| format!("Failed to write {}:\n{}", dest, e))
 }
 
 fn write_config(activation: &ActivateResponse) -> Result<(), String> {
@@ -777,7 +768,7 @@ fn register_uninstaller() -> Result<(), String> {
     let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "UninstallString", "/t", "REG_SZ", "/d", &uninstall_cmd_installed, "/f"]).output();
     let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayIcon", "/t", "REG_SZ", "/d", &dest, "/f"]).output();
     let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "Publisher", "/t", "REG_SZ", "/d", "ShalomKarr", "/f"]).output();
-    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayVersion", "/t", "REG_SZ", "/d", "0.4.0", "/f"]).output();
+    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayVersion", "/t", "REG_SZ", "/d", filter_release::VERSION, "/f"]).output();
     let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "NoModify", "/t", "REG_DWORD", "/d", "1", "/f"]).output();
     let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "NoRepair", "/t", "REG_DWORD", "/d", "1", "/f"]).output();
 
@@ -1118,25 +1109,15 @@ fn install_services() -> Result<(), String> {
         "ShalomKarr Content Filter Watchdog",
     ])?;
 
-    run_sc(&[
-        "failure",
-        "ContentFilterAgent",
-        "reset=",
-        "86400",
-        "actions=",
-        "restart/5000/restart/10000/restart/30000",
-    ])?;
-
-    run_sc(&[
-        "failure",
-        "ContentFilterWatchdog",
-        "reset=",
-        "86400",
-        "actions=",
-        "restart/5000/restart/10000/restart/30000",
-    ])?;
-
+    set_recovery();
     Ok(())
+}
+
+/// Windows restarts a service that ends unexpectedly.
+fn set_recovery() {
+    for name in ["ContentFilterAgent", "ContentFilterWatchdog"] {
+        let _ = run_sc(&["failure", name, "reset=", "86400", "actions=", "restart/5000/restart/10000/restart/30000"]);
+    }
 }
 
 fn start_services() -> Result<(), String> {
@@ -1452,6 +1433,12 @@ fn should_uninstall() -> bool {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, version] = args.as_slice() {
+        if flag == "/apply-update" {
+            return update::run(version);
+        }
+    }
     if !is_elevated() {
         relaunch_as_admin();
         return;

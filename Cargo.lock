@@ -217,11 +217,12 @@ dependencies = [
 
 [[package]]
 name = "content-filter-agent"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "chrono",
+ "filter-release",
  "hex",
  "http-body-util",
  "hyper",
@@ -247,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "content-filter-watchdog"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "hex",
  "sha2",
@@ -356,6 +357,16 @@ name = "fallible-streaming-iterator"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+
+[[package]]
+name = "filter-release"
+version = "0.5.0"
+dependencies = [
+ "hex",
+ "ring",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "find-msvc-tools"
@@ -1336,8 +1347,9 @@ dependencies = [
 
 [[package]]
 name = "shalomkarr-filter-setup"
-version = "0.2.0"
+version = "0.5.0"
 dependencies = [
+ "filter-release",
  "hostname",
  "reqwest",
  "serde",
@@ -1347,7 +1359,7 @@ dependencies = [
 
 [[package]]
 name = "shalomkarr-filter-tray"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "windows",
 ]

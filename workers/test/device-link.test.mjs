@@ -132,6 +132,16 @@ test('page checking is off until asked for, and its rules are cleaned up', async
   assert.deepEqual(policy.blocked_pages, ['news.example/games', 'a.example/watch?v=x1']);
 });
 
+test('the dashboard sees the version and can ask for an update', async () => {
+  const d = await newDevice('version');
+  await call('POST', '/devices/sync', d.token, { version: '0.5.0' });
+  await call('POST', '/devices/sync', d.token, { version: '<b>9</b>' });
+  assert.equal((await call('GET', `/devices/${d.id}`, jwt('owner'))).body.agent_version, '0.5.0');
+  assert.equal((await sync(d.token)).body.policy.update_requested, null);
+  await call('PUT', `/devices/${d.id}`, jwt('owner'), { settings: { update_requested: '2026-12-23T00:00:00Z' } });
+  assert.equal((await sync(d.token)).body.policy.update_requested, '2026-12-23T00:00:00Z');
+});
+
 test('pause and resume reach the device as distinct commands', async () => {
   const d = await newDevice('pause');
   assert.equal((await sync(d.token)).body.pause, null);

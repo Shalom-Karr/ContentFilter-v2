@@ -26,6 +26,7 @@ export interface DevicePolicy {
   blocked_apps: string[];
   whitelist_only: boolean;
   safe_search: boolean;
+  update_requested: string | null;
   inspect_https: boolean;
   blocked_pages: string[];
   blocked_files: string[];
@@ -103,6 +104,7 @@ export async function buildPolicy(env: Env, device: Device): Promise<{ revision:
     blocked_apps: [...new Set(strings(settings.blocked_apps).map(appName).filter(Boolean))],
     whitelist_only: settings.whitelist_only === true,
     safe_search: settings.safe_search !== false,
+    update_requested: typeof settings.update_requested === 'string' ? settings.update_requested : null,
     inspect_https: settings.inspect_https === true,
     blocked_pages: [...new Set(strings(settings.blocked_pages).map(normalizePage).filter(Boolean))],
     blocked_files: strings(settings.blocked_files).filter(f => FILE_KINDS.includes(f)),

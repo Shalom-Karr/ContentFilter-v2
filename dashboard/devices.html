@@ -60,6 +60,7 @@
           <div role="status">
             <div><span class="badge" id="filter-state"></span></div>
             <div id="policy-state" style="font-size:.8125rem;color:var(--text-muted);margin-top:.375rem"></div>
+            <div id="version-row" style="font-size:.8125rem;color:var(--text-muted);margin-top:.375rem"><span id="agent-version"></span> <button class="btn btn-outline btn-sm" id="update-btn" onclick="checkForUpdates()">Check for updates</button></div>
           </div>
           <div id="pause-controls" style="display:flex;align-items:center;gap:.5rem">
             <label for="pause-length" style="font-size:.875rem">Pause for</label>
@@ -291,8 +292,16 @@ function renderDeviceState(d) {
     : d.policy_applied ? 'This PC has your latest changes.'
     : isOnline(d) ? 'Sending your changes to this PC…'
     : 'This PC is offline. It gets your changes when it reconnects.';
+  document.getElementById('version-row').style.display = d.agent_version ? '' : 'none';
+  document.getElementById('agent-version').textContent = `Filter version ${d.agent_version}`;
   document.getElementById('pause-controls').style.display = paused ? 'none' : 'flex';
   document.getElementById('resume-btn').style.display = paused ? '' : 'none';
+}
+
+async function checkForUpdates() {
+  if (await saveSettings({ update_requested: new Date().toISOString() })) {
+    ToastManager.success('This PC will look for an update. The result appears in its activity.');
+  }
 }
 
 async function refreshDeviceState() {

@@ -748,6 +748,30 @@ Every **15 minutes**, the agent compresses recent logs and uploads them to the b
 
 ---
 
+## Updates
+
+A release is the four programs plus `update.json` (version and SHA-384 of each file) and `update.json.sig` (ECDSA P-384). The public key is built into the agent and setup from `release/update-key.pub`.
+
+1. The agent checks every 6 hours, or at once when "Check for updates" is pressed on the dashboard.
+2. It ignores versions that are not higher than its own, and refuses a list with a bad signature or a file that does not match. Refusals appear in the device activity as `update_rejected`.
+3. It downloads into the locked data folder and starts the new setup program with `/apply-update`.
+4. Setup keeps the old programs, stops both services, swaps the files and starts them again.
+5. The new version has 90 seconds to answer with its version and download through its own DNS and firewall, twice, 15 seconds apart. Otherwise the old programs come back and the dashboard shows `update_failed`. That version is not tried again for a day.
+
+Names cannot be looked up for the few seconds the services restart. If the PC loses power during a failed update, the old programs are not put back by themselves.
+
+Setup makes the same signature and file checks before it installs anything.
+
+### Making a release
+
+1. Raise `version` in the root `Cargo.toml` and build with `cargo build --locked --release --workspace`.
+2. Sign the folder: `target/release/release-sign sign <key file> target/release`.
+3. Upload the four programs, `update.json` and `update.json.sig` to the GitHub release.
+
+Keep the private key off GitHub and in more than one safe place. Without it, installed PCs cannot be updated.
+
+---
+
 ## System Tray App
 
 `ShalomKarrFilterTray.exe` is a lightweight Win32 app (no runtime) that sits in the system tray:

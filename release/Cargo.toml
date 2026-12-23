@@ -1,0 +1,14 @@
+[package]
+name = "filter-release"
+version.workspace = true
+edition = "2021"
+
+[[bin]]
+name = "release-sign"
+path = "src/main.rs"
+
+[dependencies]
+hex = { workspace = true }
+ring = "0.17"
+serde = { workspace = true }
+serde_json = { workspace = true }

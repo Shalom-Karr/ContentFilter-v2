@@ -236,8 +236,13 @@ export async function syncConfig(request: Request, env: Env): Promise<Response> 
   if (auth instanceof Response) return auth;
   const { device } = auth;
 
-  const body = await request.json<{ applied_revision?: string }>();
+  const body = await request.json<{ applied_revision?: string; version?: string }>();
   const applied = body.applied_revision || null;
+  const version = /^\d+\.\d+\.\d+$/.test(body.version ?? '') ? body.version : null;
+
+  if (version && version !== device.agent_version) {
+    await execute(env.DB, 'UPDATE devices SET agent_version = ? WHERE id = ?', [version, device.id]);
+  }
 
   if (applied && applied !== device.applied_revision) {
     await env.DB.batch([

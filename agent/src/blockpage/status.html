@@ -38,6 +38,7 @@
   <section>
     <dl>
       <div><dt>Device ID</dt><dd id="device">-</dd></div>
+      <div><dt>Version</dt><dd id="version">-</dd></div>
       <div><dt>Web page checking</dt><dd id="inspecting">-</dd></div>
     </dl>
     <p class="hint" id="inspect-note" hidden>Pages you open in your browser are checked for blocked pages and files. Banking, government and other private sites are not read. Page content is not saved.</p>
@@ -67,6 +68,7 @@
     get('detail').textContent = s.paused
       ? 'It turns itself back on in ' + Math.max(1, Math.ceil(s.remaining_seconds / 60)) + ' min.' : 'This PC is protected.';
     get('device').textContent = s.device_id || 'Not set';
+    get('version').textContent = s.version || '-';
     get('inspecting').textContent = s.inspecting ? 'On' : 'Off';
     show('inspect-note', s.inspecting);
     var canPause = s.max_pause_minutes > 0;

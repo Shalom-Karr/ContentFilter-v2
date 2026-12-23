@@ -258,6 +258,7 @@ async fn handle_pause_status(config: &FilterConfig, pause: &PauseManager) -> Str
         "remaining_seconds": remaining,
         "inspecting": crate::inspect::is_active(),
         "device_id": config.device_id,
+        "version": filter_release::VERSION,
         "max_pause_minutes": if config.pin_hash.is_some() && pin::check_permission(config, "pause") {
             config.max_pause_minutes
         } else {

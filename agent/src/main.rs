@@ -14,7 +14,7 @@ use windows_service::service_dispatcher;
 use content_filter_agent::config::FilterConfig;
 use content_filter_agent::dns::BlockedDomainCache;
 use content_filter_agent::shared_config::SharedConfig;
-use content_filter_agent::{blockpage, dns, heartbeat, inspect, lockdown, logging, pause, process, registry, sync, wfp};
+use content_filter_agent::{blockpage, dns, heartbeat, inspect, lockdown, logging, pause, process, registry, sync, update, wfp};
 
 const SERVICE_NAME: &str = "ContentFilterAgent";
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(20);
@@ -203,6 +203,15 @@ async fn run_subsystems(shared: Arc<SharedConfig>, shutdown_rx: watch::Receiver<
         let mut rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
             inspect::run(sc, pm, &mut rx).await;
+        }));
+    }
+
+    // Signed updates
+    {
+        let sc = shared.clone();
+        let mut rx = shutdown_rx.clone();
+        tasks.push(tokio::spawn(async move {
+            update::run(sc, &mut rx).await;
         }));
     }
 

@@ -34,6 +34,7 @@ struct Policy {
     #[serde(default)]
     utc_offset_minutes: i32,
     safe_search: Option<bool>,
+    update_requested: Option<String>,
     #[serde(default)]
     inspect_https: bool,
     #[serde(default)]
@@ -64,6 +65,7 @@ fn merge(current: &FilterConfig, revision: String, policy: Policy) -> FilterConf
         schedules: policy.schedules,
         utc_offset_minutes: policy.utc_offset_minutes,
         safe_search: policy.safe_search.unwrap_or(true),
+        update_requested: policy.update_requested,
         inspect_https: policy.inspect_https,
         blocked_pages: policy.blocked_pages,
         blocked_files: policy.blocked_files,
@@ -87,7 +89,7 @@ async fn fetch(client: &reqwest::Client, config: &FilterConfig, applied: &str) -
     let resp = client
         .post(format!("{}/api/devices/sync", config.api_endpoint))
         .bearer_auth(&config.device_token)
-        .json(&serde_json::json!({ "applied_revision": applied }))
+        .json(&serde_json::json!({ "applied_revision": applied, "version": filter_release::VERSION }))
         .send()
         .await
         .and_then(|r| r.error_for_status())

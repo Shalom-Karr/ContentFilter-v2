@@ -48,7 +48,7 @@ Changes were sent through the API the dashboard uses, not by clicking. Not run: 
 
 ### 1. Install
 - No code signing anywhere. The installer and all binaries are unsigned.
-- The installer downloads the agent, watchdog and tray from GitHub without checking a hash or signature.
+- The published release (v0.2.0) has no signature file, so the new setup refuses it until a signed release is published.
 
 ### 2. Dashboard control
 - The device link is rebuilt in code and covered by local tests, but is not deployed and not proven on a PC. It needs the database migration `workers/migrations/0001_device_link.sql` and a Worker deploy.
@@ -64,7 +64,7 @@ Changes were sent through the API the dashboard uses, not by clicking. Not run: 
 - Uninstall needs the server. A PC whose device was deleted from the dashboard cannot be uninstalled with a code.
 
 ### 5. Self-update
-- Not implemented.
+- Implemented and unit tested, not yet run in a VM. Category lists still come straight from their public sources, not through the signed channel.
 
 ### 6. Product
 - Icon-only buttons in the dashboard (theme toggle, remove domain) render without a visible icon.
