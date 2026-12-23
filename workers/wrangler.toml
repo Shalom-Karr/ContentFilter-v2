@@ -6,11 +6,8 @@ routes = [
   { pattern = "filter.shalomkarr.com/*", zone_name = "shalomkarr.com" }
 ]
 
-[assets]
-directory = "../dashboard"
-binding = "ASSETS"
-html_handling = "none"
-not_found_handling = "none"
+[site]
+bucket = "../dashboard"
 
 [[d1_databases]]
 binding = "DB"
