@@ -41,6 +41,8 @@ pub struct FilterConfig {
     pub pin_hash: Option<String>,
     pub max_pause_minutes: u32,
     pub pin_permissions: Vec<String>,
+    #[serde(default)]
+    pub whitelist_only: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -120,6 +122,7 @@ impl FilterConfig {
             pin_hash: None,
             max_pause_minutes: 0,
             pin_permissions: Vec::new(),
+            whitelist_only: false,
         }
     }
 

@@ -7,6 +7,7 @@ use tokio::sync::watch;
 use tracing::{debug, error, info};
 
 use crate::config::FilterConfig;
+use crate::dns::BlockedDomainCache;
 use crate::pause::pin;
 use crate::pause::PauseManager;
 
@@ -15,6 +16,7 @@ const BLOCK_PAGE_HTML: &str = include_str!("page.html");
 pub async fn run(
     config: Arc<FilterConfig>,
     pause: Arc<PauseManager>,
+    blocked_cache: Arc<BlockedDomainCache>,
     mut shutdown: watch::Receiver<bool>,
 ) {
     let listener = match TcpListener::bind("127.0.0.1:80").await {
@@ -36,7 +38,8 @@ pub async fn run(
                         debug!("Block page request from {addr}");
                         let cfg = config.clone();
                         let p = pause.clone();
-                        tokio::spawn(handle_connection(stream, cfg, p));
+                        let bc = blocked_cache.clone();
+                        tokio::spawn(handle_connection(stream, cfg, p, bc));
                     }
                     Err(e) => error!("Block page accept error: {e}"),
                 }
@@ -53,6 +56,7 @@ async fn handle_connection(
     mut stream: tokio::net::TcpStream,
     config: Arc<FilterConfig>,
     pause: Arc<PauseManager>,
+    blocked_cache: Arc<BlockedDomainCache>,
 ) {
     let mut buf = [0u8; 4096];
     let n = match stream.read(&mut buf).await {
@@ -72,7 +76,7 @@ async fn handle_connection(
         ("POST", "/api/pause") => handle_pause(&request, &config, &pause).await,
         ("GET", "/api/pause-status") => handle_pause_status(&pause).await,
         ("POST", "/api/request-unblock") => handle_request_unblock(&request, &config).await,
-        _ => handle_block_page(&request),
+        _ => handle_block_page(&request, &blocked_cache),
     };
 
     let _ = stream.write_all(response.as_bytes()).await;
@@ -80,8 +84,14 @@ async fn handle_connection(
 
 // --- Block page ---
 
-fn handle_block_page(request: &str) -> String {
-    let (domain, category) = parse_block_params(request);
+fn handle_block_page(request: &str, blocked_cache: &BlockedDomainCache) -> String {
+    let (domain, mut category) = parse_block_params(request);
+    // Look up real category from DNS blocked cache
+    if category == "Restricted" {
+        if let Some(cat) = blocked_cache.lookup(&domain) {
+            category = format!("{:?}", cat);
+        }
+    }
     let page = BLOCK_PAGE_HTML
         .replace(
             "var domain = params.get('domain') || host;",

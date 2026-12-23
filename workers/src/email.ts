@@ -32,6 +32,9 @@ export async function sendEmail(env: Env, opts: EmailOptions): Promise<boolean> 
     if (!resp.ok) {
       const text = await resp.text();
       console.error(`sendEmail failed (${resp.status}): ${text}`);
+      if (resp.status === 401 || resp.status === 403) {
+        console.error('RESEND_API_KEY is invalid or expired. Generate a new key at https://resend.com/api-keys and run: npx wrangler secret put RESEND_API_KEY');
+      }
       await auditEmailResult(env, opts.to, opts.subject, false, `${resp.status}: ${text}`);
     } else {
       await auditEmailResult(env, opts.to, opts.subject, true);

@@ -1,5 +1,5 @@
 [workspace]
-members = ["agent", "watchdog", "installer"]
+members = ["agent", "watchdog", "installer", "tray"]
 resolver = "2"
 
 [workspace.dependencies]

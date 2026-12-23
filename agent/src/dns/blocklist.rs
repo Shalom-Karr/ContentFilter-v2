@@ -2,16 +2,44 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead};
 use std::path::Path;
 use std::sync::RwLock;
+use std::time::Instant;
 
 use tracing::{info, warn};
 
 use crate::config::FilterCategory;
 use crate::dns::matcher;
 
+pub struct BlockedDomainCache {
+    entries: RwLock<HashMap<String, (FilterCategory, Instant)>>,
+}
+
+impl BlockedDomainCache {
+    pub fn new() -> Self {
+        Self {
+            entries: RwLock::new(HashMap::new()),
+        }
+    }
+
+    pub fn record(&self, domain: &str, category: FilterCategory) {
+        let normalized = matcher::normalize_domain(domain);
+        let mut entries = self.entries.write().unwrap();
+        entries.insert(normalized, (category, Instant::now()));
+        // Evict entries older than 5 minutes
+        entries.retain(|_, (_, ts)| ts.elapsed().as_secs() < 300);
+    }
+
+    pub fn lookup(&self, domain: &str) -> Option<FilterCategory> {
+        let normalized = matcher::normalize_domain(domain);
+        let entries = self.entries.read().unwrap();
+        entries.get(&normalized).map(|(cat, _)| *cat)
+    }
+}
+
 pub struct BlocklistManager {
     categories: RwLock<HashMap<FilterCategory, HashSet<String>>>,
     whitelist: RwLock<HashSet<String>>,
     blacklist: RwLock<HashSet<String>>,
+    whitelist_only: RwLock<bool>,
 }
 
 impl BlocklistManager {
@@ -20,6 +48,7 @@ impl BlocklistManager {
             categories: RwLock::new(HashMap::new()),
             whitelist: RwLock::new(HashSet::new()),
             blacklist: RwLock::new(HashSet::new()),
+            whitelist_only: RwLock::new(false),
         }
     }
 
@@ -67,6 +96,17 @@ impl BlocklistManager {
         Ok(count)
     }
 
+    pub fn clear(&self) {
+        self.categories.write().unwrap().clear();
+        self.whitelist.write().unwrap().clear();
+        self.blacklist.write().unwrap().clear();
+        *self.whitelist_only.write().unwrap() = false;
+    }
+
+    pub fn set_whitelist_only(&self, enabled: bool) {
+        *self.whitelist_only.write().unwrap() = enabled;
+    }
+
     pub fn add_whitelist(&self, domain: &str) {
         self.whitelist
             .write()
@@ -83,17 +123,25 @@ impl BlocklistManager {
 
     /// Check whether a domain is blocked.
     /// Returns None if allowed, Some(category) if blocked.
-    /// Priority: whitelist (allow) > blacklist (block) > categories.
+    /// In whitelist-only mode: everything is blocked unless whitelisted.
+    /// Normal mode priority: whitelist (allow) > blacklist (block) > categories.
     pub fn is_blocked(&self, domain: &str) -> Option<FilterCategory> {
         let whitelist = self.whitelist.read().unwrap();
-        if matcher::matches_any(domain, |d| whitelist.contains(d)) {
+        let is_whitelisted = matcher::matches_any(domain, |d| whitelist.contains(d));
+        drop(whitelist);
+
+        if is_whitelisted {
             return None;
         }
-        drop(whitelist);
+
+        // In whitelist-only mode, block everything not whitelisted
+        if *self.whitelist_only.read().unwrap() {
+            return Some(FilterCategory::Adult);
+        }
 
         let blacklist = self.blacklist.read().unwrap();
         if matcher::matches_any(domain, |d| blacklist.contains(d)) {
-            return Some(FilterCategory::Malware); // blacklist -> generic block
+            return Some(FilterCategory::Malware);
         }
         drop(blacklist);
 
@@ -225,11 +273,22 @@ pub async fn download_public_blocklists(dir: &Path, categories: &[FilterCategory
         }
 
         if !all_domains.is_empty() {
-            let count = all_domains.len();
-            if let Err(e) = std::fs::write(&path, all_domains.join("\n")) {
+            // Merge with existing curated entries instead of overwriting
+            let mut merged: std::collections::HashSet<String> = all_domains.into_iter().collect();
+            if path.exists() {
+                if let Ok(existing) = parse_domain_file(&path) {
+                    for d in existing {
+                        merged.insert(d);
+                    }
+                }
+            }
+            let count = merged.len();
+            let mut sorted: Vec<_> = merged.into_iter().collect();
+            sorted.sort();
+            if let Err(e) = std::fs::write(&path, sorted.join("\n")) {
                 warn!(category = ?cat, error = %e, "Failed to write blocklist file");
             } else {
-                info!(category = ?cat, count, "Saved blocklist");
+                info!(category = ?cat, count, "Saved merged blocklist");
             }
         }
     }

@@ -15,6 +15,18 @@ use windows_service::service_dispatcher;
 
 const SERVICE_NAME: &str = "ContentFilterWatchdog";
 const LOOP_INTERVAL: Duration = Duration::from_secs(5);
+
+fn harden_service_acl() {
+    let sddl = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;AU)";
+    let output = std::process::Command::new("sc")
+        .args(["sdset", SERVICE_NAME, sddl])
+        .output();
+    match output {
+        Ok(o) if o.status.success() => info!("Watchdog service ACL hardened"),
+        Ok(o) => tracing::warn!("Failed to harden watchdog ACL: {}", String::from_utf8_lossy(&o.stderr)),
+        Err(e) => tracing::warn!("Failed to run sc sdset: {e}"),
+    }
+}
 const INTEGRITY_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const AGENT_EXE_PATH: &str = r"C:\Program Files\ShalomKarr Filter\content-filter-agent.exe";
 
@@ -62,6 +74,7 @@ fn run_service() -> Result<(), Box<dyn std::error::Error>> {
     })?;
 
     info!("{SERVICE_NAME} started");
+    harden_service_acl();
 
     run_watchdog_loop(Some(&shutdown_rx))?;
 

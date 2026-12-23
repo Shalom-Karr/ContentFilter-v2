@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::mem;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use std::thread;
@@ -15,6 +16,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
     InitCommonControlsEx, DRAWITEMSTRUCT, ICC_PROGRESS_CLASS, INITCOMMONCONTROLSEX,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 // ---------------------------------------------------------------------------
@@ -537,17 +539,23 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
     )?;
     post_step(hwnd_raw, WM_STEP_DONE, 2);
 
-    // Step 3 -- Download watchdog
+    // Step 3 -- Download watchdog + tray app
     post_step(hwnd_raw, WM_STEP_BEGIN, 3);
     download_file(
         &format!("{}/content-filter-watchdog.exe", DOWNLOAD_BASE),
         &format!(r"{}\content-filter-watchdog.exe", INSTALL_DIR),
     )?;
+    // Tray app is optional — don't fail install if missing
+    let _ = download_file(
+        &format!("{}/ShalomKarrFilterTray.exe", DOWNLOAD_BASE),
+        &format!(r"{}\ShalomKarrFilterTray.exe", INSTALL_DIR),
+    );
     post_step(hwnd_raw, WM_STEP_DONE, 3);
 
-    // Step 4 -- Write config.json
+    // Step 4 -- Write config and seed blocklists
     post_step(hwnd_raw, WM_STEP_BEGIN, 4);
     write_config(&activation.device_id, &activation.account_id)?;
+    seed_blocklists()?;
     post_step(hwnd_raw, WM_STEP_DONE, 4);
 
     // Step 5 -- Install Windows services
@@ -558,6 +566,23 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
     // Step 6 -- Start services
     post_step(hwnd_raw, WM_STEP_BEGIN, 6);
     start_services()?;
+    register_uninstaller().unwrap_or_else(|e| {
+        tracing_note(&format!("Warning: failed to register uninstaller: {e}"));
+    });
+    // Register tray app to run at login for all users
+    let tray_path = format!(r"{}\ShalomKarrFilterTray.exe", INSTALL_DIR);
+    if Path::new(&tray_path).exists() {
+        let _ = Command::new("reg").args([
+            "add", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+            "/v", "ShalomKarrFilter",
+            "/t", "REG_SZ",
+            "/d", &format!("\"{}\"", tray_path),
+            "/f",
+        ]).output();
+    }
+    create_start_menu_shortcut().unwrap_or_else(|e| {
+        tracing_note(&format!("Warning: failed to create Start Menu entry: {e}"));
+    });
     post_step(hwnd_raw, WM_STEP_DONE, 6);
 
     Ok(())
@@ -607,6 +632,139 @@ fn write_config(device_id: &str, account_id: &str) -> Result<(), String> {
 
     let path = Path::new(DATA_DIR).join("config.json");
     std::fs::write(&path, &json).map_err(|e| format!("Failed to write config.json:\n{}", e))?;
+
+    Ok(())
+}
+
+fn seed_blocklists() -> Result<(), String> {
+    let blocklists = [
+        ("gambling.txt", include_str!("../../blocklists/gambling.txt")),
+    ];
+    for (filename, content) in &blocklists {
+        let dest = Path::new(BLOCKLISTS_DIR).join(filename);
+        if !dest.exists() {
+            std::fs::write(&dest, content)
+                .map_err(|e| format!("Failed to write {filename}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn register_uninstaller() -> Result<(), String> {
+    let exe_path = std::env::current_exe()
+        .map_err(|e| format!("Cannot determine exe path: {e}"))?;
+    let exe_str = exe_path.to_string_lossy();
+    let _uninstall_cmd = format!("\"{}\" /uninstall", exe_str);
+
+    // Copy installer to install dir for uninstall
+    let dest = format!(r"{}\ShalomKarrFilterSetup.exe", INSTALL_DIR);
+    let _ = std::fs::copy(&exe_path, &dest);
+    let uninstall_cmd_installed = format!("\"{}\" /uninstall", dest);
+
+    let key_path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter";
+    let output = Command::new("reg")
+        .args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayName", "/t", "REG_SZ", "/d", "ShalomKarr Filter", "/f"])
+        .output()
+        .map_err(|e| format!("reg add failed: {e}"))?;
+    if !output.status.success() {
+        return Err("Failed to register DisplayName".into());
+    }
+
+    let _ = Command::new("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "UninstallString", "/t", "REG_SZ", "/d", &uninstall_cmd_installed, "/f"]).output();
+    let _ = Command::new("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayIcon", "/t", "REG_SZ", "/d", &dest, "/f"]).output();
+    let _ = Command::new("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "Publisher", "/t", "REG_SZ", "/d", "ShalomKarr", "/f"]).output();
+    let _ = Command::new("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayVersion", "/t", "REG_SZ", "/d", "0.4.0", "/f"]).output();
+    let _ = Command::new("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "NoModify", "/t", "REG_DWORD", "/d", "1", "/f"]).output();
+    let _ = Command::new("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "NoRepair", "/t", "REG_DWORD", "/d", "1", "/f"]).output();
+
+    Ok(())
+}
+
+fn run_uninstall() {
+    // Set maintenance flag so watchdog won't restart agent
+    let _ = std::fs::write(r"C:\ProgramData\ContentFilter\maintenance.flag", "uninstall");
+
+    // Stop services
+    let _ = Command::new("sc").args(["stop", "ContentFilterAgent"]).output();
+    let _ = Command::new("sc").args(["stop", "ContentFilterWatchdog"]).output();
+    std::thread::sleep(Duration::from_secs(3));
+
+    // Kill processes if still running
+    let _ = Command::new("taskkill").args(["/F", "/IM", "content-filter-agent.exe"]).output();
+    let _ = Command::new("taskkill").args(["/F", "/IM", "content-filter-watchdog.exe"]).output();
+    let _ = Command::new("taskkill").args(["/F", "/IM", "ShalomKarrFilterTray.exe"]).output();
+    std::thread::sleep(Duration::from_secs(1));
+
+    // Delete services
+    let _ = Command::new("sc").args(["delete", "ContentFilterAgent"]).output();
+    let _ = Command::new("sc").args(["delete", "ContentFilterWatchdog"]).output();
+
+    // Remove files
+    let _ = std::fs::remove_dir_all(DATA_DIR);
+    // Remove binaries (but not the uninstaller itself — it's running)
+    let install_path = Path::new(INSTALL_DIR);
+    if install_path.exists() {
+        for entry in std::fs::read_dir(install_path).into_iter().flatten() {
+            if let Ok(entry) = entry {
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                // Don't delete the running uninstaller
+                if !name_str.contains("Setup") {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+
+    // Remove registry entries
+    let _ = Command::new("reg").args([
+        "delete",
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter",
+        "/f",
+    ]).output();
+    let _ = Command::new("reg").args([
+        "delete",
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+        "/v", "ShalomKarrFilter",
+        "/f",
+    ]).output();
+
+    // Remove Start Menu shortcut
+    let start_menu = format!(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\ShalomKarr Filter");
+    let _ = std::fs::remove_dir_all(&start_menu);
+
+    // Restore DNS settings
+    let _ = Command::new("netsh").args(["interface", "ip", "set", "dns", "name=Ethernet", "source=dhcp"]).output();
+    let _ = Command::new("netsh").args(["interface", "ip", "set", "dns", "name=Wi-Fi", "source=dhcp"]).output();
+    let _ = Command::new("ipconfig").args(["/flushdns"]).output();
+
+    let t = wide("ShalomKarr Filter has been uninstalled.\n\nYour DNS settings have been restored.");
+    let c = wide("Uninstall Complete");
+    unsafe {
+        MessageBoxW(HWND::default(), PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONINFORMATION);
+    }
+
+    // Schedule self-delete after exit
+    let _self_path = std::env::current_exe().unwrap_or_default();
+    let _ = Command::new("cmd")
+        .args(["/C", "timeout", "/t", "3", "/nobreak", ">", "nul", "&", "rd", "/s", "/q", INSTALL_DIR])
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .spawn();
+}
+
+fn tracing_note(_msg: &str) {
+    // Logging stub — messages are ignored in the GUI installer
+}
+
+fn create_start_menu_shortcut() -> Result<(), String> {
+    let start_dir = r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\ShalomKarr Filter";
+    std::fs::create_dir_all(start_dir)
+        .map_err(|e| format!("Failed to create Start Menu dir: {e}"))?;
+
+    // Create a simple .url shortcut to the dashboard
+    let shortcut = format!("{start_dir}\\ShalomKarr Filter Dashboard.url");
+    std::fs::write(&shortcut, "[InternetShortcut]\nURL=https://filter.shalomkarr.com/admin/index.html\n")
+        .map_err(|e| format!("Failed to write shortcut: {e}"))?;
 
     Ok(())
 }
@@ -736,6 +894,13 @@ unsafe extern "system" fn wnd_proc(
         WM_CREATE => {
             state.hinstance = GetModuleHandleW(PCWSTR::null()).unwrap_or_default();
             create_controls(hwnd, state);
+            // Auto-focus the activation key field
+            let _ = SetFocus(state.edit_key);
+            // Pre-fill from /KEY= command line argument
+            if let Some(key) = get_key_from_args() {
+                let w = wide(&key);
+                let _ = SetWindowTextW(state.edit_key, PCWSTR(w.as_ptr()));
+            }
             LRESULT(0)
         }
 
@@ -928,7 +1093,36 @@ unsafe extern "system" fn wnd_proc(
 // Entry point
 // ---------------------------------------------------------------------------
 
+fn get_key_from_args() -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    for arg in &args[1..] {
+        let upper = arg.to_uppercase();
+        if upper.starts_with("/KEY=") || upper.starts_with("--KEY=") {
+            return Some(arg.splitn(2, '=').nth(1)?.trim().to_string());
+        }
+    }
+    // Check for --uninstall flag
+    None
+}
+
+fn should_uninstall() -> bool {
+    std::env::args().any(|a| a.eq_ignore_ascii_case("/uninstall") || a.eq_ignore_ascii_case("--uninstall"))
+}
+
 fn main() {
+    if should_uninstall() {
+        if !is_elevated() {
+            let t = wide("Uninstall requires administrator privileges.");
+            let c = wide("ShalomKarr Filter");
+            unsafe {
+                MessageBoxW(HWND::default(), PCWSTR(t.as_ptr()), PCWSTR(c.as_ptr()), MB_OK | MB_ICONERROR);
+            }
+            std::process::exit(1);
+        }
+        run_uninstall();
+        return;
+    }
+
     if !is_elevated() {
         let t = wide(
             "This installer requires administrator privileges.\n\n\

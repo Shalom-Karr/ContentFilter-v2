@@ -17,13 +17,20 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Process Monitoring** — Detects and kills bypass tools by name, path, or SHA-256 hash; loads config-defined blocked apps; monitors VPN/Tor install directories
 - **Registry & Hosts Guard** — Reverts unauthorized changes to DNS settings, proxy config, and the hosts file within seconds
 - **Block Page + PIN API** — Branded block page at `filter.shalomkarr.com` with PIN verification, temporary pause, and unblock request endpoints on 127.0.0.1:80
+- **TLS Block Page** — Self-signed CA with per-domain certificate generation; HTTPS-only blocked sites show a block page on 127.0.0.1:443 instead of "connection refused"
 - **PIN System** — Admin-set device PIN for temporary pause (DNS only — WFP security rules stay active); configurable max duration and permissions
 - **Tamper-Resistant Watchdog** — Separate binary that monitors the agent; mutual heartbeat restarts either if killed
 - **Encrypted Config** — AES-256-GCM encryption with hardware-fingerprint-derived key (PBKDF2, 600K rounds)
-- **Config Sync + Log Upload** — Pulls latest config from backend every 5 minutes; uploads activity logs every 15 minutes
+- **Config Hot-Reload** — Config changes from dashboard take effect within 2 minutes without service restart; watch-channel broadcasts to all subsystems
+- **Whitelist-Only Mode** — Optional mode that blocks all sites except those explicitly whitelisted
+- **Config Sync + Log Upload** — Pulls latest config from backend every 2 minutes; uploads activity logs every 15 minutes
+- **System Tray App** — Shows filter status, pause/resume toggle, dashboard shortcut; starts at login
+- **Browser Extension** — Chrome/Edge MV3 extension showing per-tab filter status with one-click unblock requests
 - **Admin Dashboard** — Web UI at filter.shalomkarr.com/admin with device management, PIN config, activity logs, unblock request review
 - **Role-Based Access** — Super Admin + IT Partners (manually approved sub-admins who manage their own devices)
 - **Uninstall Protection** — Challenge/response codes (HMAC-SHA256, 8-digit, 1-hour expiry); PIN allows temporary pause but cannot uninstall
+- **Proper Uninstaller** — Add/Remove Programs integration, maintenance mode for clean stop, DNS restoration
+- **Static CRT** — No VC++ runtime dependency; runs on any Windows 10/11 machine out of the box
 - **Activity Logging** — SQLite logs with upload tracking; 30-day retention
 
 ## Architecture
@@ -66,11 +73,11 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
                                           |
                                           v
                                 +---------+---------+
-                                |   Backend API     |
-                                |   (Go + Postgres) |
-                                |   Config sync     |
-                                |   Log upload      |
-                                |   Admin dashboard |
+                                | Backend API       |
+                                | (CF Workers + D1) |
+                                | Config sync       |
+                                | Log upload        |
+                                | Admin dashboard   |
                                 +-------------------+
 ```
 
@@ -84,6 +91,8 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 | **dashboard** | HTML/CSS/JS | Admin UI — device config, partner management, activity logs, unblock requests |
 | **backend** | Go (chi + pgx) | Legacy backend (replaced by Workers for production) |
 | **block page** | HTML/CSS/JS | Embedded in agent binary; served on 127.0.0.1:80 |
+| **tray** | Rust (Win32) | System tray app — status display, pause toggle, dashboard link |
+| **extension** | JavaScript (MV3) | Chrome/Edge browser extension — per-tab status, unblock requests |
 | **blocklists** | Plain text | One domain per line; category-based files |
 
 ## Project Structure
@@ -103,11 +112,13 @@ ContentFilter-v2/
 │       ├── lib.rs                      # Module declarations
 │       ├── config/
 │       │   └── mod.rs                  # FilterConfig, encryption, hardware fingerprint
+│       ├── shared_config.rs            # watch::channel-based config broadcaster
 │       ├── dns/
 │       │   ├── mod.rs                  # DNS subsystem entry point
 │       │   ├── server.rs               # UDP/TCP DNS listener + forwarder
-│       │   ├── blocklist.rs            # Category-based blocklist manager
-│       │   └── matcher.rs              # Domain tree walking matcher
+│       │   ├── blocklist.rs            # Category-based blocklist manager + blocked domain cache
+│       │   ├── matcher.rs              # Domain tree walking matcher
+│       │   └── netcfg.rs               # Network adapter DNS redirect/restore
 │       ├── wfp/
 │       │   ├── mod.rs                  # WFP subsystem entry point
 │       │   ├── engine.rs               # Safe WFP API wrapper (windows crate)
@@ -123,6 +134,7 @@ ContentFilter-v2/
 │       ├── blockpage/
 │       │   ├── mod.rs                  # Block page server entry point
 │       │   ├── server.rs               # HTTP server on 127.0.0.1:80
+│       │   ├── tls.rs                  # TLS block page on :443 with per-domain certs
 │       │   └── page.html               # Branded block page (embedded)
 │       ├── heartbeat/
 │       │   └── mod.rs                  # Named-event heartbeat with watchdog
@@ -136,6 +148,15 @@ ContentFilter-v2/
 │       ├── registry_guard.rs           # DNS/proxy/hosts file guard
 │       ├── file_integrity.rs           # SHA-256 binary verification
 │       └── heartbeat.rs               # Named-event heartbeat with agent
+├── tray/
+│   ├── Cargo.toml                      # System tray binary crate
+│   └── src/
+│       └── main.rs                     # Win32 Shell_NotifyIcon tray app
+├── extension/
+│   ├── manifest.json                   # Chrome/Edge MV3 manifest
+│   ├── background.js                   # Service worker for badge updates
+│   ├── popup.html                      # Extension popup UI
+│   └── popup.js                        # Popup logic (status, unblock)
 ├── dashboard/                              # Admin web UI
 │   ├── login.html                      # Login page
 │   ├── register.html                   # IT Partner registration
@@ -176,13 +197,16 @@ ContentFilter-v2/
 
 ## Quick Start
 
-### Install (MSI)
+### Install
 
-Download `ShalomKarrFilterSetup.msi` from the [latest release](https://github.com/Shalom-Karr/ContentFilter-v2/releases) and run it. The installer:
+Download `ShalomKarrFilterSetup.exe` from the [latest release](https://github.com/Shalom-Karr/ContentFilter-v2/releases) and run as administrator. The installer:
+- Prompts for an activation key (get one from the admin dashboard)
 - Installs agent + watchdog to `C:\Program Files\ShalomKarr Filter\`
-- Creates blocklist directory at `C:\ProgramData\ContentFilter\blocklists\`
+- Seeds curated blocklists at `C:\ProgramData\ContentFilter\blocklists\`
 - Registers both Windows services (auto-start)
-- Starts filtering immediately
+- Registers in Add/Remove Programs for clean uninstall
+- Creates Start Menu shortcut to dashboard
+- Supports `/KEY=<key>` for silent activation
 
 ### Build from Source
 

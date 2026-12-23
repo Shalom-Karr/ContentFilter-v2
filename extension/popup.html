@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      width: 320px;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 16px;
+    }
+    h1 {
+      font-size: 15px;
+      font-weight: 600;
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    h1 .dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .dot.active { background: #10b981; }
+    .dot.paused { background: #f59e0b; }
+    .dot.error { background: #ef4444; }
+    .status-card {
+      background: #1e293b;
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .status-card .label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: #94a3b8;
+      margin-bottom: 4px;
+    }
+    .status-card .value {
+      font-size: 14px;
+      font-weight: 500;
+    }
+    .domain {
+      font-family: 'SF Mono', 'Consolas', monospace;
+      font-size: 13px;
+      color: #93c5fd;
+      word-break: break-all;
+    }
+    button {
+      width: 100%;
+      padding: 10px;
+      border: none;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    button:hover { opacity: 0.85; }
+    .btn-unblock {
+      background: #3b82f6;
+      color: white;
+      margin-bottom: 8px;
+    }
+    .btn-dashboard {
+      background: #334155;
+      color: #e2e8f0;
+    }
+    .btn-unblock:disabled {
+      background: #475569;
+      cursor: not-allowed;
+      opacity: 0.5;
+    }
+    #message {
+      font-size: 12px;
+      color: #10b981;
+      margin-top: 8px;
+      text-align: center;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <h1><span class="dot" id="statusDot"></span> ShalomKarr Filter</h1>
+
+  <div class="status-card">
+    <div class="label">Status</div>
+    <div class="value" id="statusText">Checking...</div>
+  </div>
+
+  <div class="status-card">
+    <div class="label">Current Site</div>
+    <div class="domain" id="currentDomain">-</div>
+  </div>
+
+  <button class="btn-unblock" id="unblockBtn" disabled>Request Unblock</button>
+  <button class="btn-dashboard" id="dashboardBtn">Open Dashboard</button>
+  <div id="message"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

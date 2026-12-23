@@ -7,3 +7,4 @@ pub mod logging;
 pub mod heartbeat;
 pub mod blockpage;
 pub mod pause;
+pub mod shared_config;

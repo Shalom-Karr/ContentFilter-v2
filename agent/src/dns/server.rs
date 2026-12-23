@@ -6,7 +6,7 @@ use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
 
-use crate::dns::blocklist::BlocklistManager;
+use crate::dns::blocklist::{BlockedDomainCache, BlocklistManager};
 use crate::pause::PauseManager;
 
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
@@ -21,6 +21,7 @@ pub struct DnsServer {
     upstream_primary: SocketAddr,
     upstream_secondary: SocketAddr,
     blocklist: Arc<BlocklistManager>,
+    blocked_cache: Arc<BlockedDomainCache>,
     pause: Arc<PauseManager>,
     shutdown: watch::Receiver<bool>,
 }
@@ -33,6 +34,17 @@ impl DnsServer {
         pause: Arc<PauseManager>,
         shutdown: watch::Receiver<bool>,
     ) -> Self {
+        Self::with_cache(bind_addr, upstream, blocklist, Arc::new(BlockedDomainCache::new()), pause, shutdown)
+    }
+
+    pub fn with_cache(
+        bind_addr: SocketAddr,
+        upstream: &str,
+        blocklist: Arc<BlocklistManager>,
+        blocked_cache: Arc<BlockedDomainCache>,
+        pause: Arc<PauseManager>,
+        shutdown: watch::Receiver<bool>,
+    ) -> Self {
         let primary: SocketAddr = format!("{upstream}:53")
             .parse()
             .unwrap_or_else(|_| "1.1.1.3:53".parse().unwrap());
@@ -42,6 +54,7 @@ impl DnsServer {
             upstream_primary: primary,
             upstream_secondary: secondary,
             blocklist,
+            blocked_cache,
             pause,
             shutdown,
         }
@@ -53,21 +66,23 @@ impl DnsServer {
         info!(addr = %self.bind_addr, "DNS server listening");
 
         let blocklist = self.blocklist.clone();
+        let blocked_cache = self.blocked_cache.clone();
         let pause = self.pause.clone();
         let primary = self.upstream_primary;
         let secondary = self.upstream_secondary;
         let mut shutdown_udp = self.shutdown.clone();
         let udp_handle = tokio::spawn(async move {
-            run_udp(udp, blocklist, pause, primary, secondary, &mut shutdown_udp).await;
+            run_udp(udp, blocklist, blocked_cache, pause, primary, secondary, &mut shutdown_udp).await;
         });
 
         let blocklist = self.blocklist.clone();
+        let blocked_cache = self.blocked_cache.clone();
         let pause = self.pause.clone();
         let primary = self.upstream_primary;
         let secondary = self.upstream_secondary;
         let mut shutdown_tcp = self.shutdown.clone();
         let tcp_handle = tokio::spawn(async move {
-            run_tcp(tcp, blocklist, pause, primary, secondary, &mut shutdown_tcp).await;
+            run_tcp(tcp, blocklist, blocked_cache, pause, primary, secondary, &mut shutdown_tcp).await;
         });
 
         tokio::select! {
@@ -81,6 +96,7 @@ impl DnsServer {
 async fn run_udp(
     socket: UdpSocket,
     blocklist: Arc<BlocklistManager>,
+    blocked_cache: Arc<BlockedDomainCache>,
     pause: Arc<PauseManager>,
     primary: SocketAddr,
     secondary: SocketAddr,
@@ -97,9 +113,10 @@ async fn run_udp(
                         let packet = buf[..len].to_vec();
                         let sock = socket.clone();
                         let bl = blocklist.clone();
+                        let bc = blocked_cache.clone();
                         let pm = pause.clone();
                         tokio::spawn(async move {
-                            match handle_query(&packet, &bl, &pm, primary, secondary).await {
+                            match handle_query(&packet, &bl, &bc, &pm, primary, secondary).await {
                                 Ok(response) => {
                                     if let Err(e) = sock.send_to(&response, src).await {
                                         error!(error = %e, "UDP send failed");
@@ -129,6 +146,7 @@ async fn run_udp(
 async fn run_tcp(
     listener: TcpListener,
     blocklist: Arc<BlocklistManager>,
+    blocked_cache: Arc<BlockedDomainCache>,
     pause: Arc<PauseManager>,
     primary: SocketAddr,
     secondary: SocketAddr,
@@ -140,9 +158,10 @@ async fn run_tcp(
                 match result {
                     Ok((stream, peer)) => {
                         let bl = blocklist.clone();
+                        let bc = blocked_cache.clone();
                         let pm = pause.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = handle_tcp_client(stream, peer, &bl, &pm, primary, secondary).await {
+                            if let Err(e) = handle_tcp_client(stream, peer, &bl, &bc, &pm, primary, secondary).await {
                                 error!(peer = %peer, error = %e, "TCP client error");
                             }
                         });
@@ -166,6 +185,7 @@ async fn handle_tcp_client(
     mut stream: tokio::net::TcpStream,
     peer: SocketAddr,
     blocklist: &BlocklistManager,
+    blocked_cache: &BlockedDomainCache,
     pause: &PauseManager,
     primary: SocketAddr,
     secondary: SocketAddr,
@@ -185,7 +205,7 @@ async fn handle_tcp_client(
         let mut msg = vec![0u8; msg_len];
         stream.read_exact(&mut msg).await?;
 
-        let response = handle_query(&msg, blocklist, pause, primary, secondary)
+        let response = handle_query(&msg, blocklist, blocked_cache, pause, primary, secondary)
             .await
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
 
@@ -199,6 +219,7 @@ async fn handle_tcp_client(
 async fn handle_query(
     packet: &[u8],
     blocklist: &BlocklistManager,
+    blocked_cache: &BlockedDomainCache,
     pause: &PauseManager,
     primary: SocketAddr,
     secondary: SocketAddr,
@@ -215,6 +236,7 @@ async fn handle_query(
     if !pause.is_paused().await {
         if let Some(category) = blocklist.is_blocked(&domain) {
             info!(domain = %domain, category = ?category, "Blocked");
+            blocked_cache.record(&domain, category);
             return Ok(build_blocked_response(packet, id, question_end));
         }
     }
