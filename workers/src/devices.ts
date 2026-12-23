@@ -313,6 +313,17 @@ export async function listAllLogs(request: Request, env: Env): Promise<Response>
     params.push(eventType);
   }
 
+  const from = url.searchParams.get('from');
+  const before = url.searchParams.get('before');
+  if (from) {
+    where += ' AND datetime(a.created_at) >= datetime(?)';
+    params.push(from);
+  }
+  if (before) {
+    where += ' AND datetime(a.created_at) < datetime(?)';
+    params.push(before);
+  }
+
   const logs = await queryAll(
     env.DB,
     `SELECT a.*, d.name as device_name FROM activity_log a LEFT JOIN devices d ON a.device_id = d.id WHERE 1=1${where} ORDER BY a.created_at DESC LIMIT ? OFFSET ?`,

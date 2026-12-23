@@ -175,6 +175,7 @@ ContentFilter-v2/
 │   ├── logs.html                       # Filterable activity logs
 │   ├── unblock-requests.html           # Unblock request review
 │   ├── app.js                          # Shared JS (API client, auth, roles)
+│   ├── events.js                       # Plain names for what a PC reports
 │   └── style.css                       # Dark mode theme, responsive layout
 ├── workers/                                # Cloudflare Workers API (production)
 │   ├── wrangler.toml                   # Cloudflare config + D1 binding

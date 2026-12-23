@@ -9,6 +9,7 @@
 <body>
 <div class="layout">
   <script src="app.js"></script>
+<script src="events.js"></script>
   <script>document.write(sidebarHTML())</script>
   <div class="main">
     <script>document.write(topbarHTML())</script>
@@ -83,14 +84,12 @@
       tbody.innerHTML = '<tr><td colspan="4" class="empty-state">No recent activity</td></tr>';
     } else {
       tbody.innerHTML = list.map(l => {
-        let details = l.details || '';
-        try { const p = JSON.parse(details); details = p.domain || p.url || p.hostname || JSON.stringify(p); } catch {}
         const badge = l.event_type === 'blocked' ? 'badge-red' : l.event_type === 'allowed' ? 'badge-green' : 'badge-muted';
         return `<tr>
           <td>${timeAgo(l.created_at)}</td>
           <td>${escapeHtml(l.device_name || l.device_id || '--')}</td>
-          <td><span class="badge ${badge}">${escapeHtml(l.event_type)}</span></td>
-          <td>${escapeHtml(details)}</td>
+          <td><span class="badge ${badge}">${escapeHtml(eventName(l.event_type))}</span></td>
+          <td>${escapeHtml(eventDetails(l.details))}</td>
         </tr>`;
       }).join('');
     }

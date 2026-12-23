@@ -187,6 +187,9 @@ test('device logs are visible in the dashboard', async () => {
   await call('POST', '/devices/logs', d.token, { logs: [{ event_type: 'blocked', details: '{"domain":"bad.example"}', timestamp: '2026-01-01 00:00:00' }] });
   const logs = (await call('GET', `/devices/${d.id}/logs`, jwt('owner'))).body;
   assert.ok(logs.some(l => l.event_type === 'blocked' && l.details.includes('bad.example')));
+  const between = async (from, before) => (await call('GET', `/logs?device_id=${d.id}&event_type=blocked&from=${from}&before=${before}`, jwt('owner'))).body.length;
+  assert.equal(await between('2025-12-31T00:00:00.000Z', '2026-01-01T00:00:00.000Z'), 0);
+  assert.equal(await between('2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z'), 1);
 });
 
 const redeem = (d, code) => call('POST', '/devices/uninstall', d.token, { code });

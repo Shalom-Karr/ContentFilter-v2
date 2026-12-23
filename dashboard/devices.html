@@ -25,6 +25,7 @@
 <body>
 <div class="layout">
   <script src="app.js"></script>
+<script src="events.js"></script>
   <script>document.write(sidebarHTML())</script>
   <div class="main">
     <script>document.write(topbarHTML())</script>
@@ -549,7 +550,7 @@ function renderDomainList(type, domains) {
     return;
   }
   container.innerHTML = domains.map(d =>
-    `<div class="domain-row"><span class="domain">${escapeHtml(d)}</span><button class="btn-icon btn-ghost" onclick="removeDomain('${type}','${escapeHtml(d)}')" title="Remove">${Icons.x}</button></div>`
+    `<div class="domain-row"><span class="domain">${escapeHtml(d)}</span><button class="btn btn-outline btn-sm" data-domain="${escapeHtml(d)}" onclick="removeDomain('${type}', this.dataset.domain)">Remove</button></div>`
   ).join('');
 }
 
@@ -684,13 +685,11 @@ async function loadDeviceLogs(id) {
       return;
     }
     tbody.innerHTML = list.map(l => {
-      let details = l.details || '';
-      try { const p = JSON.parse(details); details = p.domain || p.url || details; } catch {}
       const badge = l.event_type === 'blocked' ? 'badge-red' : l.event_type === 'allowed' ? 'badge-green' : 'badge-muted';
       return `<tr>
         <td>${timeAgo(l.created_at)}</td>
-        <td><span class="badge ${badge}">${escapeHtml(l.event_type)}</span></td>
-        <td>${escapeHtml(details)}</td>
+        <td><span class="badge ${badge}">${escapeHtml(eventName(l.event_type))}</span></td>
+        <td>${escapeHtml(eventDetails(l.details))}</td>
       </tr>`;
     }).join('');
   } catch {

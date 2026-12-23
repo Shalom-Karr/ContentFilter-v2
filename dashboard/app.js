@@ -210,10 +210,9 @@ function formatDate(dateStr) {
   });
 }
 
+// Quotes too: some of this text goes inside attributes.
 function escapeHtml(str) {
-  const div = document.createElement('div');
-  div.textContent = str;
-  return div.innerHTML;
+  return String(str ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 }
 
 function setLoading(btn, loading) {
@@ -299,10 +298,10 @@ function topbarHTML() {
       <h1 class="page-title" id="page-title"></h1>
     </div>
     <div class="topbar-right">
-      <button class="btn-icon btn-ghost" id="theme-toggle" title="Toggle theme">${Icons.sun}</button>
+      <button class="btn btn-ghost btn-sm" id="theme-toggle" title="Light or dark colours">${Icons.sun} Theme</button>
       <span class="user-name"></span>
       <span class="user-role badge badge-blue"></span>
-      <button class="btn btn-ghost btn-sm" onclick="API.logout()" title="Logout">${Icons.logout}</button>
+      <button class="btn btn-ghost btn-sm" onclick="API.logout()" title="Log out">${Icons.logout} Log out</button>
     </div>
   </div>`;
 }

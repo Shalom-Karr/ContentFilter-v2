@@ -1,0 +1,28 @@
+// Plain words for what a PC reports. Unknown events are shown as they are.
+const EVENT_NAMES = {
+  blocked: 'Site blocked', allowed: 'Site allowed', app_blocked: 'Program closed',
+  pause: 'Filter paused', resume: 'Filter resumed', policy_applied: 'Settings received',
+  device_activated: 'PC connected', remote_command: 'Command run',
+  updating: 'Update started', updated: 'Updated', update_failed: 'Update failed', update_rejected: 'Update refused',
+  update_check: 'Checked for updates', lists_rejected: 'Site lists refused',
+  pause_requested: 'Pause sent', resume_requested: 'Resume sent',
+  uninstall_authorized: 'Uninstall approved', uninstall_attempt: 'Wrong uninstall code',
+  bypass_attempt: 'Bypass attempt stopped', dns_changed: 'DNS setting was changed',
+  firewall_changed: 'Firewall was changed', hosts_file_tamper: 'Hosts file was changed',
+};
+
+function eventName(type) {
+  return EVENT_NAMES[type] || String(type || '').replace(/_/g, ' ');
+}
+
+function eventDetails(details) {
+  if (!details) return '';
+  try {
+    const p = JSON.parse(details);
+    if (p === null || typeof p !== 'object') return String(p);
+    if (p.type) return [eventName(p.type), p.details].filter(Boolean).join(': ');
+    if (p.app) return [p.app, p.reason].filter(Boolean).join(': ');
+    return p.domain || p.url || p.hostname || p.message ||
+      Object.entries(p).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(', ');
+  } catch { return details || ''; }
+}
