@@ -106,7 +106,7 @@ The first and most important layer. Every website visit starts with a DNS lookup
 
 ### How it works
 
-1. **WFP redirects all DNS traffic** (port 53 UDP/TCP) to our local resolver, except queries originating from our own process (which are permitted at a higher weight so the agent can forward to upstream).
+1. **On startup, all network adapters' DNS is set to 127.0.0.1** via `netsh`. Original settings are backed up and restored on shutdown. Additionally, **WFP blocks all outbound DNS** (port 53 UDP/TCP) except queries from our own process (which are permitted at a higher weight so the agent can forward to upstream). This double layer means apps that hardcode DNS servers still can't bypass the filter.
 
 2. **Local DNS resolver** binds to `127.0.0.1:53` and handles both UDP and TCP.
 
@@ -137,6 +137,12 @@ SocialMedia → HashSet { ... }
 Gaming      → HashSet { ... }
 Custom      → HashSet { ... }
 ```
+
+**Public blocklists:** On startup, the agent downloads blocklists from public sources:
+- **Steven Black hosts** — unified hosts, porn, gambling, social media variants
+- **OISD** — open-source security blocklist (small and nsfw tiers)
+
+Downloaded lists are cached for 24 hours in `C:\ProgramData\ContentFilter\blocklists\`.
 
 **Loading:** Reads `.txt` files from `C:\ProgramData\ContentFilter\blocklists\`. Supports formats:
 - Bare domain: `example.com`
@@ -209,7 +215,8 @@ Installed atomically in a WFP transaction on startup:
 - Rules are created as **persistent** (survive engine restarts)
 - Every **5 minutes**, the manager enumerates active rules and compares against the expected set
 - Any missing rules are reinstalled immediately
-- On service shutdown, persistent rules are **left in place** (tamper resistance)
+- On service shutdown, all rules and the sublayer are **removed** (clean uninstall — internet works again)
+- During normal operation, the dual-service watchdog keeps the agent running, so rules stay active
 
 ### Safe wrapper
 
@@ -263,8 +270,8 @@ Prevents bypassing the filter by changing system network settings.
 | Setting | Registry Location | Attack it prevents |
 |---------|-------------------|--------------------|
 | DNS servers | `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\*\NameServer` | Pointing DNS to an unfiltered resolver |
-| Proxy enable | `HKCU\...\Internet Settings\ProxyEnable` | Enabling a web proxy to bypass DNS |
-| Proxy server | `HKCU\...\Internet Settings\ProxyServer` | Setting a proxy address |
+| Proxy enable | `HKU\<user-SID>\...\Internet Settings\ProxyEnable` | Enabling a web proxy to bypass DNS |
+| Proxy server | `HKU\<user-SID>\...\Internet Settings\ProxyServer` | Setting a proxy address |
 | Hosts file | `C:\Windows\System32\drivers\etc\hosts` | Mapping blocked domains to real IPs |
 
 ### How it works
@@ -273,8 +280,17 @@ Prevents bypassing the filter by changing system network settings.
 2. **Every 3 seconds**, poll and compare current values against baseline
 3. **If changed:** revert immediately by writing the known-good values back
 4. **Hosts file:** stored as a SHA-256 hash + content backup in memory; if the hash changes, the file is overwritten with the backup
+5. **Proxy guard** opens the logged-in user's HKCU via `HKEY_USERS\S-1-5-21-*` (not SYSTEM's HKCU, which is what `HKEY_CURRENT_USER` resolves to when running as a service)
 
 Both the agent and watchdog run independent registry guards — even if one is killed, the other continues protecting.
+
+### DNS network adapter management
+
+The agent's `dns::netcfg` module handles Windows adapter DNS:
+
+1. **On startup:** enumerates all active network adapters via `netsh`, saves their current DNS settings to `C:\ProgramData\ContentFilter\dns_backup.json`, then sets all adapters to `127.0.0.1`
+2. **On shutdown:** restores original DNS from the backup file (DHCP or static)
+3. **Failsafe:** if no backup exists on restore, adapters are reset to DHCP
 
 ---
 
@@ -344,11 +360,11 @@ The watchdog is intentionally minimal. Even if an attacker finds a way to crash 
 
 ### File integrity
 
-The watchdog computes SHA-256 of `content-filter-agent.exe` on startup and stores it as a baseline. Every 30 seconds, it re-hashes the file and compares. If the hash changes (binary was replaced or patched), it logs a critical alert.
+The watchdog computes SHA-256 of `C:\Program Files\ShalomKarr Filter\content-filter-agent.exe` on startup and stores it as a baseline. Every 30 seconds, it re-hashes the file and compares. If the hash changes (binary was replaced or patched), it logs a critical alert.
 
-### WFP rule persistence
+### WFP rule lifecycle
 
-WFP filter rules are created as persistent (not tied to the engine session). Even if both services are killed, the WFP rules remain active in the kernel until explicitly removed. The 5-minute auto-repair cycle reinstalls any rules that were removed.
+WFP filter rules are created as persistent (not tied to the engine session). During normal operation, even if the agent process crashes, the WFP rules remain active in the kernel. The 5-minute auto-repair cycle reinstalls any rules that were removed. On clean shutdown (service stop or uninstall), all rules and the sublayer are explicitly removed so internet access works normally.
 
 ### Registry protection
 
@@ -375,34 +391,25 @@ Stored at `C:\ProgramData\ContentFilter\config.enc`.
 {
   "device_id": "a1b2c3d4...",
   "account_id": "uuid",
-  "api_endpoint": "https://api.filter.shalomkarr.com",
-  "dns_upstream": ["1.1.1.3", "1.0.0.3"],
-  "block_page_ip": "127.0.0.1",
-  "update_interval_minutes": 30,
-  "log_upload_interval_minutes": 15,
-  "categories": {
-    "Adult": true,
-    "Gambling": true,
-    "SocialMedia": false,
-    "Gaming": false,
-    "Malware": true,
-    "Custom": true
-  },
+  "api_endpoint": "https://filter.shalomkarr.com",
+  "dns_upstream": "1.1.1.3",
+  "categories": ["Adult", "Gambling", "Malware", "Drugs", "Proxy"],
   "whitelisted_domains": [],
   "blacklisted_domains": [],
-  "blocked_apps": [ ... ],
-  "schedules": [ ... ],
-  "pin_hash": "sha256...",
-  "max_pause_minutes": 60
+  "blocked_apps": [],
+  "schedules": [],
+  "pin_hash": null,
+  "max_pause_minutes": 0,
+  "pin_permissions": []
 }
 ```
 
 ### Encryption scheme
 
 1. **Hardware fingerprint** = SHA-256 of (CPU ProcessorId + disk SerialNumber + motherboard SerialNumber), collected via WMI
-2. **Key derivation** = PBKDF2(fingerprint, salt, 100,000 iterations) → 256-bit key
+2. **Key derivation** = PBKDF2-SHA256(fingerprint, SHA-256(app-salt + fingerprint), 600,000 iterations) → 256-bit key
 3. **Encryption** = AES-256-GCM (authenticated encryption)
-4. **File format** = `[16-byte salt][12-byte nonce][ciphertext + 16-byte auth tag]`
+4. **File format** = `[12-byte nonce][ciphertext + 16-byte auth tag]`
 
 This means the config can only be decrypted on the same hardware. Copying the file to another machine won't work.
 
@@ -473,54 +480,65 @@ A static password can be shared, written down, or guessed. The challenge/respons
 
 ---
 
-## Backend API (Go)
+## Backend API (Cloudflare Workers + D1)
 
 ### Stack
 
-- **Router:** chi (lightweight, idiomatic Go)
-- **Database:** PostgreSQL via pgx (connection pooling)
-- **Auth:** JWT (HS256, 24h expiry) for admin; HMAC signature for devices
-- **Deployment:** Docker multi-stage build (alpine-based, ~15 MB image)
+- **Runtime:** Cloudflare Workers (TypeScript)
+- **Database:** Cloudflare D1 (SQLite at the edge)
+- **Auth:** JWT (HS256, 24h expiry) for admin/users; device ID header for devices
+- **Email:** Resend API (free tier, 3K emails/month) for OTP codes and notifications
+- **Deployment:** `wrangler deploy` to `filter.shalomkarr.com`
 
 ### Endpoints
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| `POST` | `/api/auth/register` | None | Create admin account |
-| `POST` | `/api/auth/login` | None | Login, get JWT |
-| `POST` | `/api/devices/register` | None | Register device (reg key) |
-| `POST` | `/api/devices/{id}/validate` | Device | Validate registration |
-| `GET` | `/api/devices/{id}/settings` | Device | Pull config |
-| `PUT` | `/api/devices/{id}/settings` | Admin | Update config |
-| `POST` | `/api/devices/{id}/heartbeat` | Device | Heartbeat + status |
-| `POST` | `/api/devices/{id}/logs` | Device | Upload activity logs |
-| `GET` | `/api/accounts/{id}/devices` | Admin | List devices |
-| `GET` | `/api/blocklists/{category}` | Device | Download blocklist |
-| `POST` | `/api/blocklists/{category}` | Admin | Add domains |
-| `DELETE` | `/api/blocklists/{cat}/{domain}` | Admin | Remove domain |
-| `POST` | `/api/uninstall/challenge` | Device | Submit challenge code |
-| `POST` | `/api/uninstall/verify` | Admin | Get response code |
-
-### Device authentication
-
-Devices authenticate via HMAC-SHA256 signatures:
-
-1. Device includes headers: `X-Device-ID`, `X-Timestamp`, `X-Signature`
-2. Signature = `HMAC-SHA256(method + path + timestamp + body, symmetricKey)`
-3. Server verifies the signature and checks the timestamp is within 5 minutes (prevents replay attacks)
+| `POST` | `/api/auth/register` | None | Create user account (pending email verify) |
+| `POST` | `/api/auth/login` | None | Login → password check → sends OTP email |
+| `POST` | `/api/auth/verify-email` | None | Verify email with 6-digit code |
+| `POST` | `/api/auth/verify-login-otp` | None | Complete login with email OTP → JWT |
+| `POST` | `/api/auth/forgot-password` | None | Send password reset code |
+| `POST` | `/api/auth/reset-password` | None | Reset password with code |
+| `GET` | `/api/account/profile` | JWT | Get user profile |
+| `PUT` | `/api/account/profile` | JWT | Update profile |
+| `POST` | `/api/account/change-password` | JWT | Change password |
+| `GET` | `/api/devices` | JWT | List user's devices |
+| `POST` | `/api/devices` | JWT | Create/enroll a device |
+| `GET` | `/api/devices/{id}` | JWT | Get device details |
+| `PUT` | `/api/devices/{id}` | JWT | Update device config |
+| `DELETE` | `/api/devices/{id}` | JWT | Remove device |
+| `POST` | `/api/devices/heartbeat` | Device | Heartbeat + status |
+| `POST` | `/api/devices/sync` | Device | Pull latest config |
+| `POST` | `/api/devices/logs` | Device | Upload activity logs |
+| `POST` | `/api/devices/{id}/challenge` | JWT | Generate uninstall challenge |
+| `POST` | `/api/devices/{id}/verify-challenge` | JWT | Verify uninstall response |
+| `GET` | `/api/partners` | Super Admin | List partner accounts |
+| `PUT` | `/api/partners/{id}/approve` | Super Admin | Approve partner |
 
 ### Rate limiting
 
-In-memory per-IP rate limiter: 100 requests per minute per IP. Automatically cleans up stale entries.
+D1-backed rate limiting: 5 attempts per 15-min window per IP+email, 30-min lockout. Applied to all auth endpoints.
 
-### Database schema
+### User roles
+
+| Role | Permissions |
+|------|------------|
+| `super_admin` | Manage all accounts, approve/deny partners |
+| `it_partner` | Manage own devices and assigned user devices |
+| `user` | Manage own devices only |
+
+### Database schema (D1)
 
 ```sql
-accounts          (id UUID PK, email UNIQUE, password_hash, totp_secret, created_at)
-devices           (id UUID PK, account_id FK, name, fingerprint, symmetric_key, settings JSONB, last_seen, created_at)
-device_logs       (id UUID PK, device_id FK, log_type, data JSONB, timestamp)
-blocklists        (id UUID PK, category, domain, created_at, UNIQUE(category, domain))
-uninstall_challenges (id UUID PK, device_id FK, challenge_code, response_code, expires_at, used BOOLEAN)
+accounts          (id TEXT PK, email UNIQUE, name, organization, password_hash, role, status, created_at)
+devices           (id TEXT PK, account_id FK, name, device_id, last_seen, categories, settings)
+device_logs       (id TEXT PK, device_id FK, log_type, data, timestamp)
+blocklist         (id TEXT PK, account_id FK, category, domain, UNIQUE(account_id, domain))
+unblock_requests  (id TEXT PK, device_id FK, domain, reason, status, reviewed_by, created_at)
+email_otps        (id TEXT PK, account_id, code, purpose, expires_at, used)
+password_resets   (id TEXT PK, account_id, code, expires_at, used)
+rate_limits       (key TEXT PK, attempts, first_attempt, last_attempt, locked_until)
 ```
 
 ---
@@ -561,11 +579,11 @@ Every **15 minutes**, the agent compresses recent logs and uploads them to the b
 | **VPN blocking** | Varies | Blocks OpenVPN, WireGuard, L2TP, PPTP, IKEv2, SSH, SOCKS, WARP, Tor |
 | **Self-healing** | Basic watchdog | Dual-service mutual monitoring + WFP auto-repair + registry revert |
 | **File integrity** | Rare | SHA-256 binary verification every 30 seconds |
-| **Config encryption** | Varies | AES-256-GCM with hardware-bound key (PBKDF2, 600K rounds) |
+| **Config encryption** | Varies | AES-256-GCM with hardware-bound key (PBKDF2, 600K rounds on device) |
 | **Block page** | Basic | Branded (filter.shalomkarr.com) with dark mode + PIN API |
 | **Backend** | Proprietary | Open source Cloudflare Workers API with D1 database |
 | **Source code** | Closed source | Open source (MIT license) |
 | **Binary size** | ~10 MB installer + .NET runtime | ~7 MB standalone (no runtime needed) |
 | **Memory footprint** | ~50-100 MB (.NET GC) | ~2-5 MB (no garbage collector) |
-| **Installer** | Commercial packaging | MSI (WiX, free) |
+| **Installer** | Commercial packaging | Native Win32 GUI EXE (ShalomKarrFilterSetup.exe) |
 | **Cost** | Subscription | Free (Cloudflare free tier) |

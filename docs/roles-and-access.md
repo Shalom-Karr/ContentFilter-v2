@@ -20,8 +20,6 @@ The organization owner. Full control over everything.
 | Manage IT Partners | Approve/deny/suspend partner applications |
 | Manage all devices | View and configure any device in the org |
 | Org-wide blocklists | Add/remove domains across all devices |
-| Billing & settings | Organization-level configuration |
-| Create filtering profiles | Reusable config templates |
 | View all logs | Activity across every device |
 | Handle uninstalls | Challenge/response for any device |
 
@@ -42,8 +40,18 @@ A managed administrator account. Must be **manually approved** by a Super Admin 
 - See other partners' devices
 - Create other IT Partner accounts
 - Modify org-wide blocklists
-- Access billing or org settings
+- Access org settings
 - Delete the organization
+
+### User
+
+A self-service account. Registers at `filter.shalomkarr.com/account`, verifies email via 6-digit OTP, and is auto-approved.
+
+| Permission | Details |
+|-----------|---------|
+| Add own devices | Register and manage their own devices |
+| View own logs | Activity logs for their devices only |
+| Handle uninstalls | Challenge/response for their devices only |
 
 ### Device User
 
@@ -60,97 +68,144 @@ The person using the filtered device. No dashboard access.
 - Modify blocklists
 - Uninstall (requires challenge/response through admin or IT partner)
 
-## IT Partner Approval Flow
+## Registration Flows
+
+### User (self-service)
 
 ```
-1. Person visits filter.shalomkarr.com/register
-2. Selects "IT Partner" account type
-3. Fills in: name, email, organization, reason
-4. Account created with status: PENDING
+1. Person visits filter.shalomkarr.com/account
+2. Fills in: name, email, password
+3. Account created with role: user, status: pending_verification
+4. 6-digit OTP sent to email via Resend
+5. Person enters OTP code
+6. Account status → approved (auto-approved)
+7. JWT issued → full access to manage own devices
+```
 
-5. Super Admin receives notification (email + dashboard alert)
-6. Super Admin reviews at /admin/partners
-7. Super Admin clicks Approve or Deny
+### IT Partner (admin-approved)
+
+```
+1. Person visits filter.shalomkarr.com/account
+2. Fills in: name, email, organization, reason
+3. Account created with role: it_partner, status: pending
+4. Super Admin reviews at /admin/partners
+5. Super Admin clicks Approve or Deny
 
    If APPROVED:
-     → Account status: ACTIVE
-     → Partner gets email: "Your account is approved"
+     → Account status: approved
+     → Partner gets email notification via Resend
      → Partner can log in and manage devices
 
    If DENIED:
-     → Account status: DENIED
-     → Partner gets email: "Your application was not approved"
-     → Cannot log in (sees "Application denied" message)
+     → Account status: denied
+     → Partner gets email notification via Resend
+     → Cannot log in
+```
+
+### Login (all roles, 2FA required)
+
+```
+1. Person enters email + password
+2. If valid → 6-digit OTP sent to email
+3. Person enters OTP code
+4. JWT issued (HS256, 24h expiry)
 ```
 
 ## Account Statuses
 
 | Status | Can log in | Can manage devices | Transition |
 |--------|-----------|-------------------|------------|
-| **pending** | Yes (limited — sees "Awaiting approval") | No | → approved / denied |
-| **approved** | Yes (full IT Partner access) | Yes (own devices) | → suspended |
+| **pending_verification** | No | No | → approved (after email OTP) |
+| **pending** | No | No | → approved / denied (IT Partner review) |
+| **approved** | Yes (full access) | Yes (own devices, or all for super_admin) | → suspended |
 | **denied** | No | No | → approved (admin reconsiders) |
-| **suspended** | No | No (devices remain, management locked) | → approved (reactivated) |
+| **suspended** | No (even super_admin) | No (devices remain, management locked) | → approved (reactivated) |
 
 ## Database Schema
 
 ### accounts table
 
 ```sql
-ALTER TABLE accounts ADD COLUMN role TEXT NOT NULL DEFAULT 'it_partner';
--- Values: 'super_admin', 'it_partner'
-
-ALTER TABLE accounts ADD COLUMN parent_id UUID REFERENCES accounts(id);
--- Which super admin created/approved this partner (NULL for super admins)
-
-ALTER TABLE accounts ADD COLUMN status TEXT NOT NULL DEFAULT 'pending';
--- Values: 'pending', 'approved', 'denied', 'suspended'
-
-ALTER TABLE accounts ADD COLUMN organization TEXT;
--- Partner's organization name
-
-ALTER TABLE accounts ADD COLUMN application_reason TEXT;
--- Why they want to be a partner
-
-ALTER TABLE accounts ADD COLUMN reviewed_at TIMESTAMPTZ;
--- When the super admin reviewed the application
-
-ALTER TABLE accounts ADD COLUMN reviewed_by UUID REFERENCES accounts(id);
--- Which super admin reviewed it
+CREATE TABLE accounts (
+  id TEXT PRIMARY KEY,
+  email TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  organization TEXT,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'user',      -- 'super_admin', 'it_partner', 'user'
+  status TEXT NOT NULL DEFAULT 'pending_verification',  -- 'pending_verification', 'pending', 'approved', 'denied', 'suspended'
+  created_at TEXT NOT NULL
+);
 ```
 
 ### devices table
 
 ```sql
-ALTER TABLE devices ADD COLUMN managed_by UUID REFERENCES accounts(id);
--- Which IT partner manages this device (NULL = managed by super admin directly)
+CREATE TABLE devices (
+  id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL,
+  name TEXT,
+  device_id TEXT,
+  last_seen TEXT,
+  categories TEXT,
+  settings TEXT
+);
+```
+
+### auth tables
+
+```sql
+CREATE TABLE email_otps (id TEXT PK, account_id TEXT, code TEXT, purpose TEXT, expires_at TEXT, used INTEGER DEFAULT 0, created_at TEXT);
+CREATE TABLE password_resets (id TEXT PK, account_id TEXT, code TEXT, expires_at TEXT, used INTEGER DEFAULT 0, created_at TEXT);
+CREATE TABLE rate_limits (key TEXT PK, attempts INTEGER DEFAULT 1, first_attempt TEXT, last_attempt TEXT, locked_until TEXT);
 ```
 
 ## API Endpoints
 
+### Auth (public)
+
+```
+POST   /api/auth/register              — Create account (pending_verification)
+POST   /api/auth/login                 — Password check → sends OTP
+POST   /api/auth/verify-email          — Verify email OTP → approve + JWT
+POST   /api/auth/send-login-otp        — Resend login OTP
+POST   /api/auth/verify-login-otp      — Verify login OTP → JWT
+POST   /api/auth/resend-otp            — Resend any OTP
+POST   /api/auth/forgot-password       — Send password reset code
+POST   /api/auth/reset-password        — Reset password with code
+```
+
+### Account (JWT required)
+
+```
+GET    /api/account/profile             — Get own profile
+PUT    /api/account/profile             — Update name/organization
+POST   /api/account/change-password     — Change password
+```
+
 ### Partner Management (Super Admin only)
 
 ```
-GET    /api/admin/partners              — List all partner applications (filterable by status)
-GET    /api/admin/partners/:id          — Get partner details
-PUT    /api/admin/partners/:id/approve  — Approve partner application
-PUT    /api/admin/partners/:id/deny     — Deny partner application
-PUT    /api/admin/partners/:id/suspend  — Suspend active partner
-PUT    /api/admin/partners/:id/activate — Reactivate suspended partner
+GET    /api/partners                    — List all partner applications
+PUT    /api/partners/:id/approve        — Approve partner (sends email)
+PUT    /api/partners/:id/deny           — Deny partner (sends email)
+PUT    /api/partners/:id/suspend        — Suspend active partner
+PUT    /api/partners/:id/activate       — Reactivate suspended partner
 ```
 
-### Device Management (IT Partner)
+### Device Management (JWT required, RLS-filtered)
 
 ```
-GET    /api/devices                     — List devices managed by this partner
-POST   /api/devices/register            — Register new device (by Device ID)
-GET    /api/devices/:id/settings        — Get device config (own devices only)
-PUT    /api/devices/:id/settings        — Update device config (own devices only)
-PUT    /api/devices/:id/pin             — Set device PIN (own devices only)
-GET    /api/devices/:id/logs            — View device logs (own devices only)
+GET    /api/devices                     — List own devices (admin sees all)
+POST   /api/devices                     — Create/enroll a device
+GET    /api/devices/:id                 — Get device details
+PUT    /api/devices/:id                 — Update device config
+DELETE /api/devices/:id                 — Remove device
+PUT    /api/devices/:id/pin             — Set device PIN
+GET    /api/devices/:id/logs            — View device logs
 ```
 
-All IT Partner endpoints automatically filter by `managed_by = current_user_id`. An IT Partner cannot access a device they don't manage — the API returns 404 (not 403, to avoid leaking device existence).
+All endpoints enforce row-level security: users see only their own devices, `super_admin` sees all. Suspended accounts are blocked regardless of role.
 
 ## PIN System
 
