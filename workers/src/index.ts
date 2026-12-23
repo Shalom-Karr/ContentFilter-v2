@@ -1,11 +1,11 @@
 import { Env } from './types';
 import { jsonResponse, corsHeaders, handleCors } from './middleware';
 import { login, register, verifyEmail, sendLoginOtp, verifyLoginOtp, resendOtp, forgotPassword, resetPassword, changePassword, getProfile, updateProfile } from './auth';
-import { dashboardStats, listDevices, createDevice, getDevice, updateDevice, deleteDevice, heartbeat, syncConfig, uploadLogs, getDeviceLogs, listAllLogs, activateDevice } from './devices';
+import { dashboardStats, listDevices, createDevice, getDevice, updateDevice, deleteDevice, syncConfig, uploadLogs, getDeviceLogs, listAllLogs, activateDevice } from './devices';
 import { listPartners, approvePartner, denyPartner, suspendPartner, activatePartner } from './partners';
-import { setPin, verifyDevicePin, createPause, getPauseStatus } from './pin';
+import { setPin, pauseDevice, resumeDevice } from './pin';
 import { generateChallenge, verifyChallenge } from './uninstall';
-import { listBlocklist, addBlocklistEntry, deleteBlocklistEntry, getDeviceUnblockRequests, listAllUnblockRequests, reviewUnblockRequest } from './blocklists';
+import { listBlocklist, addBlocklistEntry, deleteBlocklistEntry, createUnblockRequest, getDeviceUnblockRequests, listAllUnblockRequests, reviewUnblockRequest } from './blocklists';
 import { listAuditLogs } from './audit';
 
 type RouteHandler = (request: Request, env: Env, ...args: string[]) => Promise<Response>;
@@ -36,12 +36,9 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/api\/devices\/activate$/, handler: activateDevice },
 
   // Device auth endpoints
-  { method: 'POST', pattern: /^\/api\/devices\/heartbeat$/, handler: heartbeat },
   { method: 'POST', pattern: /^\/api\/devices\/sync$/, handler: syncConfig },
   { method: 'POST', pattern: /^\/api\/devices\/logs$/, handler: uploadLogs },
-  { method: 'POST', pattern: /^\/api\/devices\/verify-pin$/, handler: verifyDevicePin },
-  { method: 'POST', pattern: /^\/api\/devices\/pause$/, handler: createPause },
-  { method: 'GET', pattern: /^\/api\/devices\/pause$/, handler: getPauseStatus },
+  { method: 'POST', pattern: /^\/api\/devices\/unblock-request$/, handler: createUnblockRequest },
 
   // Dashboard stats
   { method: 'GET', pattern: /^\/api\/dashboard\/stats$/, handler: dashboardStats },
@@ -59,6 +56,8 @@ const routes: Route[] = [
   { method: 'PUT', pattern: /^\/api\/devices\/([^/]+)$/, handler: updateDevice },
   { method: 'DELETE', pattern: /^\/api\/devices\/([^/]+)$/, handler: deleteDevice },
   { method: 'PUT', pattern: /^\/api\/devices\/([^/]+)\/pin$/, handler: setPin },
+  { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/pause$/, handler: pauseDevice },
+  { method: 'DELETE', pattern: /^\/api\/devices\/([^/]+)\/pause$/, handler: resumeDevice },
   { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/challenge$/, handler: generateChallenge },
   { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/verify-challenge$/, handler: verifyChallenge },
   { method: 'GET', pattern: /^\/api\/devices\/([^/]+)\/logs$/, handler: getDeviceLogs },
@@ -112,6 +111,11 @@ export default {
         }
         return response;
       }
+    }
+
+    // A missing API route must not look like success to the agent.
+    if (path.startsWith('/api/')) {
+      return jsonResponse({ error: 'Not found' }, 404);
     }
 
     // Serve dashboard under /admin/*

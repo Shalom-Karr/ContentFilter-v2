@@ -144,6 +144,7 @@ fn is_valid_hex_key(s: &str) -> bool {
 struct ActivateResponse {
     device_id: String,
     account_id: String,
+    device_token: String,
 }
 
 fn activate_key(key: &str) -> Result<ActivateResponse, String> {
@@ -554,7 +555,7 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
 
     // Step 4 -- Write config and seed blocklists
     post_step(hwnd_raw, WM_STEP_BEGIN, 4);
-    write_config(&activation.device_id, &activation.account_id)?;
+    write_config(&activation)?;
     seed_blocklists()?;
     post_step(hwnd_raw, WM_STEP_DONE, 4);
 
@@ -616,10 +617,11 @@ fn download_file(url: &str, dest: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn write_config(device_id: &str, account_id: &str) -> Result<(), String> {
+fn write_config(activation: &ActivateResponse) -> Result<(), String> {
     let config = serde_json::json!({
-        "device_id": device_id,
-        "account_id": account_id,
+        "device_id": activation.device_id,
+        "account_id": activation.account_id,
+        "device_token": activation.device_token,
         "api_endpoint": "https://filter.shalomkarr.com",
         "dns_upstream": "1.1.1.3",
         "categories": ["Adult", "Gambling", "Malware", "Drugs", "Proxy"],

@@ -1,6 +1,7 @@
 import { Env, Account, Device, BlocklistEntry, UnblockRequest } from './types';
 import { generateId, queryOne, queryAll, execute } from './db';
-import { adminAuth, roleGuard, jsonResponse } from './middleware';
+import { adminAuth, deviceAuth, roleGuard, jsonResponse } from './middleware';
+import { normalizeDomain } from './policy';
 
 export async function listBlocklist(request: Request, env: Env): Promise<Response> {
   const auth = await adminAuth(request, env);
@@ -71,6 +72,33 @@ export async function deleteBlocklistEntry(request: Request, env: Env, entryId: 
 
   await execute(env.DB, 'DELETE FROM blocklist_entries WHERE id = ?', [entryId]);
   return jsonResponse({ success: true });
+}
+
+export async function createUnblockRequest(request: Request, env: Env): Promise<Response> {
+  const auth = await deviceAuth(request, env);
+  if (auth instanceof Response) return auth;
+  const { device } = auth;
+
+  const body = await request.json<{ domain?: string; reason?: string }>();
+  const domain = normalizeDomain(body.domain ?? '');
+  if (!/^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/.test(domain)) {
+    return jsonResponse({ error: 'Valid domain required' }, 400);
+  }
+
+  const pending = await queryOne<UnblockRequest>(
+    env.DB,
+    "SELECT id FROM unblock_requests WHERE device_id = ? AND domain = ? AND status = 'pending'",
+    [device.id, domain]
+  );
+  if (pending) return jsonResponse({ id: pending.id });
+
+  const id = generateId();
+  await execute(
+    env.DB,
+    'INSERT INTO unblock_requests (id, device_id, domain, reason) VALUES (?, ?, ?, ?)',
+    [id, device.id, domain, (body.reason ?? '').slice(0, 500)]
+  );
+  return jsonResponse({ id }, 201);
 }
 
 export async function getDeviceUnblockRequests(request: Request, env: Env, deviceId: string): Promise<Response> {

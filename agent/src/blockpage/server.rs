@@ -1,7 +1,8 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Deserialize;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tracing::{debug, error, info};
@@ -10,11 +11,16 @@ use crate::config::FilterConfig;
 use crate::dns::BlockedDomainCache;
 use crate::pause::pin;
 use crate::pause::PauseManager;
+use crate::shared_config::SharedConfig;
+use crate::sync::http_client;
 
 const BLOCK_PAGE_HTML: &str = include_str!("page.html");
 
+const MAX_REQUEST: usize = 64 * 1024;
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub async fn run(
-    config: Arc<FilterConfig>,
+    shared: Arc<SharedConfig>,
     pause: Arc<PauseManager>,
     blocked_cache: Arc<BlockedDomainCache>,
     mut shutdown: watch::Receiver<bool>,
@@ -36,10 +42,10 @@ pub async fn run(
                 match result {
                     Ok((stream, addr)) => {
                         debug!("Block page request from {addr}");
-                        let cfg = config.clone();
+                        let cfg = shared.current();
                         let p = pause.clone();
                         let bc = blocked_cache.clone();
-                        tokio::spawn(handle_connection(stream, cfg, p, bc));
+                        tokio::spawn(async move { serve(stream, &cfg, &p, &bc).await });
                     }
                     Err(e) => error!("Block page accept error: {e}"),
                 }
@@ -52,34 +58,63 @@ pub async fn run(
     }
 }
 
-async fn handle_connection(
-    mut stream: tokio::net::TcpStream,
-    config: Arc<FilterConfig>,
-    pause: Arc<PauseManager>,
-    blocked_cache: Arc<BlockedDomainCache>,
+/// Answers one request. Used for both plain HTTP and TLS connections.
+pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    config: &FilterConfig,
+    pause: &PauseManager,
+    blocked_cache: &BlockedDomainCache,
 ) {
-    let mut buf = [0u8; 4096];
-    let n = match stream.read(&mut buf).await {
-        Ok(0) | Err(_) => return,
-        Ok(n) => n,
+    let Ok(Some(request)) = tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream)).await else {
+        return;
     };
+    let response = respond(&request, config, pause, blocked_cache).await;
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.shutdown().await;
+}
 
-    let request = String::from_utf8_lossy(&buf[..n]);
+async fn read_request<S: AsyncRead + Unpin>(stream: &mut S) -> Option<String> {
+    let mut data = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = stream.read(&mut chunk).await.ok()?;
+        data.extend_from_slice(&chunk[..n]);
+        if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
+            let body_len: usize = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0);
+            if data.len() - (end + 4) >= body_len {
+                return Some(String::from_utf8_lossy(&data).into_owned());
+            }
+        }
+        if n == 0 || data.len() > MAX_REQUEST {
+            return None;
+        }
+    }
+}
+
+async fn respond(
+    request: &str,
+    config: &FilterConfig,
+    pause: &PauseManager,
+    blocked_cache: &BlockedDomainCache,
+) -> String {
     let first_line = request.lines().next().unwrap_or("");
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_path = parts.next().unwrap_or("/");
     let path = raw_path.split('?').next().unwrap_or(raw_path);
 
-    let response = match (method, path) {
-        ("POST", "/api/verify-pin") => handle_verify_pin(&request, &config),
-        ("POST", "/api/pause") => handle_pause(&request, &config, &pause).await,
-        ("GET", "/api/pause-status") => handle_pause_status(&pause).await,
-        ("POST", "/api/request-unblock") => handle_request_unblock(&request, &config).await,
-        _ => handle_block_page(&request, &blocked_cache),
-    };
-
-    let _ = stream.write_all(response.as_bytes()).await;
+    match (method, path) {
+        ("POST", "/api/verify-pin") => handle_verify_pin(request, config),
+        ("POST", "/api/pause") => handle_pause(request, config, pause).await,
+        ("GET", "/api/pause-status") => handle_pause_status(pause).await,
+        ("POST", "/api/request-unblock") => handle_request_unblock(request, config).await,
+        _ => handle_block_page(request, blocked_cache),
+    }
 }
 
 // --- Block page ---
@@ -198,7 +233,7 @@ async fn handle_pause_status(pause: &PauseManager) -> String {
     let active = pause.is_paused().await;
     let remaining = pause.remaining_seconds().await;
     let resp = serde_json::json!({
-        "active": active,
+        "paused": active,
         "remaining_seconds": remaining,
     });
     json_response(200, &resp.to_string())
@@ -207,8 +242,8 @@ async fn handle_pause_status(pause: &PauseManager) -> String {
 async fn handle_request_unblock(request: &str, config: &FilterConfig) -> String {
     #[derive(Deserialize)]
     struct Req {
-        pin: String,
         domain: String,
+        #[serde(default)]
         reason: String,
     }
 
@@ -218,28 +253,13 @@ async fn handle_request_unblock(request: &str, config: &FilterConfig) -> String 
         Err(_) => return json_response(400, r#"{"error":"invalid request"}"#),
     };
 
-    let hash = match &config.pin_hash {
-        Some(h) => h,
-        None => return json_response(403, r#"{"error":"no pin configured"}"#),
-    };
-
-    if !pin::verify_pin(&req.pin, hash) {
-        return json_response(403, r#"{"error":"invalid pin"}"#);
-    }
-
-    if !pin::check_permission(config, "request_unblock") {
-        return json_response(403, r#"{"error":"request_unblock not permitted"}"#);
-    }
-
-    let url = format!("{}/api/unblock-request", config.api_endpoint);
+    let url = format!("{}/api/devices/unblock-request", config.api_endpoint);
     let payload = serde_json::json!({
-        "device_id": config.device_id,
         "domain": req.domain,
         "reason": req.reason,
     });
 
-    let client = reqwest::Client::new();
-    match client.post(&url).json(&payload).send().await {
+    match http_client().post(&url).bearer_auth(&config.device_token).json(&payload).send().await {
         Ok(resp) if resp.status().is_success() => {
             json_response(200, r#"{"submitted":true}"#)
         }
@@ -319,4 +339,30 @@ fn escape_js(s: &str) -> String {
         .replace('"', "\\\"")
         .replace('<', "\\x3c")
         .replace('>', "\\x3e")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::FilterCategory;
+
+    #[tokio::test]
+    async fn serves_the_block_page_when_headers_exceed_one_read() {
+        let cache = BlockedDomainCache::new();
+        cache.record("bet.example", FilterCategory::Gambling);
+        let (mut client, server) = tokio::io::duplex(1024);
+        let request = format!("GET / HTTP/1.1\r\nCookie: {}\r\nHost: bet.example\r\n\r\n", "x".repeat(9000));
+
+        let config = FilterConfig::safe_defaults();
+        let pause = PauseManager::new();
+        let talk = async {
+            client.write_all(request.as_bytes()).await.unwrap();
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).await.unwrap();
+            reply
+        };
+        let (_, reply) = tokio::join!(serve(server, &config, &pause, &cache), talk);
+        assert!(reply.contains("var domain = 'bet.example'"));
+        assert!(reply.contains("var category = 'Gambling'"));
+    }
 }

@@ -188,8 +188,13 @@ function truncate(str, len = 12) {
   return str.substring(0, len) + '...';
 }
 
+// The API returns SQLite times such as "2026-01-01 00:00:00", which are UTC but carry no zone.
+function parseDate(dateStr) {
+  return new Date(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(dateStr) ? dateStr.replace(' ', 'T') + 'Z' : dateStr);
+}
+
 function timeAgo(dateStr) {
-  const diff = Date.now() - new Date(dateStr).getTime();
+  const diff = Date.now() - parseDate(dateStr).getTime();
   const mins = Math.floor(diff / 60000);
   if (mins < 1) return 'just now';
   if (mins < 60) return `${mins}m ago`;
@@ -200,7 +205,7 @@ function timeAgo(dateStr) {
 }
 
 function formatDate(dateStr) {
-  return new Date(dateStr).toLocaleDateString('en-US', {
+  return parseDate(dateStr).toLocaleDateString('en-US', {
     year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
   });
 }

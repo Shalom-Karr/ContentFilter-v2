@@ -459,10 +459,12 @@ If the config file is missing, corrupt, or cannot be decrypted, the agent falls 
 
 Dashboard config changes take effect within 2 minutes without restarting the service:
 
-1. **Config sync loop** — Every 2 minutes, the agent pulls the latest config from `GET /api/devices/{id}/settings`
-2. **SharedConfig** — A `tokio::sync::watch::channel<Arc<FilterConfig>>` broadcaster. When new config arrives, `shared.update(new_config)` sends it to all subscribers
-3. **DNS subsystem** — `dns::run_with_reload()` watches the `SharedConfig` receiver. On change, it calls `load_blocklists()` to reload category files, custom domains, and whitelist from the new config
-4. **Auto-whitelist** — The API endpoint domain (`filter.shalomkarr.com`) is automatically whitelisted so config sync always works, even in whitelist-only mode
+1. **Sync loop** (`agent/src/sync.rs`): every 30 seconds the agent calls `POST /api/devices/sync`
+2. **SharedConfig**: when the returned revision differs, the new policy is saved and broadcast on a `tokio::sync::watch` channel
+3. **DNS filter**: `dns::run()` builds the new blocklist in full, swaps it in, then marks the revision as applied
+4. **Confirmation**: the agent calls sync again with the applied revision, and the dashboard shows that the PC has the latest changes
+
+5. **Auto-whitelist** — The API endpoint domain (`filter.shalomkarr.com`) is automatically whitelisted so config sync always works, even in whitelist-only mode
 
 ### Whitelist-only mode
 
@@ -541,7 +543,7 @@ The same EXE handles uninstall when invoked with `/uninstall` or `--uninstall`:
 
 ### Admin-set device PIN
 
-The admin sets a 4-6 digit PIN for each device via the dashboard. The PIN hash is stored in the device config (synced from backend).
+The admin sets a 4-6 digit PIN for each device via the dashboard. The PIN hash (PBKDF2-SHA512, 100K iterations) is stored in the device config (synced from backend). Five wrong tries lock PIN entry for a minute.
 
 ### What the PIN can do
 
@@ -629,20 +631,18 @@ A static password can be shared, written down, or guessed. The challenge/respons
 | `GET` | `/api/logs` | JWT | Global activity logs with device_id/event_type filtering |
 | `GET` | `/api/devices` | JWT | List user's devices |
 | `POST` | `/api/devices` | JWT | Create device → returns activation_key |
-| `POST` | `/api/devices/activate` | None | Installer activates with key → gets device_id + account_id |
+| `POST` | `/api/devices/activate` | None | Installer activates with key → gets device_id, account_id and device_token |
 | `GET` | `/api/devices/{id}` | JWT | Get device details |
 | `PUT` | `/api/devices/{id}` | JWT | Update device config (name, settings, pin_permissions, max_pause_minutes) |
 | `DELETE` | `/api/devices/{id}` | JWT | Remove device |
 | `PUT` | `/api/devices/{id}/pin` | JWT | Set/update PIN, pause permissions, max pause duration |
 | `GET` | `/api/devices/{id}/logs` | JWT | Device-specific activity logs |
 | `GET` | `/api/devices/{id}/unblock-requests` | JWT | Device-specific unblock requests |
-| `POST` | `/api/devices/heartbeat` | Device | Heartbeat + status |
-| `POST` | `/api/devices/sync` | Device | Pull latest config |
+| `POST` | `/api/devices/sync` | Device | Send the applied revision, get the current policy, its revision and any pause command. Also marks the device as seen |
 | `POST` | `/api/devices/logs` | Device | Upload activity logs |
-| `POST` | `/api/devices/verify-pin` | Device | Verify PIN → returns permissions |
-| `POST` | `/api/devices/pause` | Device | Create timed pause (requires PIN) |
-| `GET` | `/api/devices/pause` | Device | Get current pause status |
-| `GET` | `/api/devices/{id}/settings` | Device | Pull latest FilterConfig for config hot-reload |
+| `POST` | `/api/devices/unblock-request` | Device | Ask the admin to allow a domain |
+| `POST` | `/api/devices/{id}/pause` | JWT | Pause filtering for `minutes` (1 to 1440) |
+| `DELETE` | `/api/devices/{id}/pause` | JWT | Resume filtering |
 | `POST` | `/api/devices/{id}/challenge` | JWT | Generate uninstall challenge |
 | `POST` | `/api/devices/{id}/verify-challenge` | JWT | Verify uninstall response |
 | `GET` | `/api/partners` | JWT | List partner accounts (filterable by status) |
@@ -655,6 +655,8 @@ A static password can be shared, written down, or guessed. The challenge/respons
 | `GET` | `/api/blocklist` | JWT | List blocklist entries (filterable by category) |
 | `POST` | `/api/blocklist` | Super Admin | Add blocklist entry |
 | `DELETE` | `/api/blocklist/{id}` | Super Admin | Remove blocklist entry |
+
+**Device auth:** `Authorization: Bearer <device_token>`. The token is issued once at activation and only its SHA-256 is stored. PINs are checked on the PC, so they work offline.
 
 ### Rate limiting
 

@@ -37,19 +37,31 @@ impl PauseManager {
         if duration_minutes == 0 {
             return Err("Duration must be > 0".into());
         }
-        let expires = Utc::now() + chrono::Duration::minutes(duration_minutes as i64);
+        self.pause_until(Utc::now() + chrono::Duration::minutes(duration_minutes as i64)).await;
+        Ok(())
+    }
+
+    pub async fn pause_until(&self, expires: DateTime<Utc>) {
         let mut state = self.state.write().await;
         state.active = true;
         state.expires_at = Some(expires);
-        info!(duration_minutes, expires = %expires, "Pause activated");
-        Ok(())
+        info!(expires = %expires, "Pause activated");
+        if let Some(l) = crate::logging::logger() {
+            l.log_service_event("pause", &format!("Paused until {}", expires.to_rfc3339()));
+        }
     }
 
     pub async fn cancel_pause(&self) {
         let mut state = self.state.write().await;
+        if !state.active {
+            return;
+        }
         state.active = false;
         state.expires_at = None;
-        info!("Pause cancelled");
+        info!("Pause ended");
+        if let Some(l) = crate::logging::logger() {
+            l.log_service_event("resume", "Filtering resumed");
+        }
     }
 
     pub async fn remaining_seconds(&self) -> u64 {

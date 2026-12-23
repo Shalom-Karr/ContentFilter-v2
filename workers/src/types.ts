@@ -30,6 +30,9 @@ export interface Device {
   pin_permissions: string;
   settings: string;
   last_heartbeat: string | null;
+  token_hash: string | null;
+  applied_revision: string | null;
+  applied_at: string | null;
   created_at: string;
 }
 

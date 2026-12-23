@@ -45,6 +45,10 @@ pub struct FilterConfig {
     pub pin_permissions: Vec<String>,
     #[serde(default)]
     pub whitelist_only: bool,
+    #[serde(default)]
+    pub device_token: String,
+    #[serde(default)]
+    pub revision: String,
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +129,8 @@ impl FilterConfig {
             max_pause_minutes: 0,
             pin_permissions: Vec::new(),
             whitelist_only: false,
+            device_token: String::new(),
+            revision: String::new(),
         }
     }
 

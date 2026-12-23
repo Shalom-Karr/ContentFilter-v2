@@ -1,0 +1,154 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHmac, pbkdf2Sync } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
+import { build } from 'esbuild';
+import { Miniflare } from 'miniflare';
+
+const root = new URL('..', import.meta.url);
+const SECRET = 'test-secret';
+let mf, db;
+
+const b64 = v => Buffer.from(v).toString('base64').replace(/=+$/, '');
+
+function jwt(sub) {
+  const data = `${b64(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))}.${b64(JSON.stringify({ sub, exp: Date.now() / 1000 + 600 }))}`;
+  return `${data}.${b64(createHmac('sha256', SECRET).update(data).digest())}`;
+}
+
+async function call(method, path, token, body) {
+  const res = await mf.dispatchFetch(`http://filter.test/api${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) },
+    body: body && JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json() };
+}
+
+async function newDevice(name) {
+  const created = await call('POST', '/devices', jwt('owner'), { device_id: name, name });
+  assert.equal(created.status, 201);
+  const activated = await call('POST', '/devices/activate', null, { activation_key: created.body.activation_key });
+  assert.equal(activated.status, 200);
+  return { id: created.body.id, key: created.body.activation_key, token: activated.body.device_token };
+}
+
+const sync = (token, applied_revision) => call('POST', '/devices/sync', token, { applied_revision });
+
+before(async () => {
+  const out = await build({
+    entryPoints: [new URL('src/index.ts', root).pathname.replace(/^\/([A-Za-z]:)/, '$1')],
+    bundle: true, format: 'esm', write: false, target: 'es2022',
+  });
+  mf = new Miniflare({
+    modules: true, script: out.outputFiles[0].text, compatibilityDate: '2024-09-23',
+    bindings: { JWT_SECRET: SECRET }, d1Databases: ['DB'],
+  });
+  db = await mf.getD1Database('DB');
+  const migrations = readdirSync(new URL('migrations/', root)).sort().map(f => `migrations/${f}`);
+  for (const file of ['schema.sql', ...migrations]) {
+    const sql = readFileSync(new URL(file, root), 'utf8').replace(/^--.*$/gm, '');
+    for (const stmt of sql.split(';').map(s => s.trim()).filter(Boolean)) await db.prepare(stmt).run();
+  }
+  for (const id of ['owner', 'stranger']) {
+    await db.prepare("INSERT INTO accounts (id, email, password_hash, name, status) VALUES (?, ?, 'x', ?, 'approved')")
+      .bind(id, `${id}@example.test`, id).run();
+  }
+});
+
+after(() => mf?.dispose());
+
+test('activation key works once and yields a usable token', async () => {
+  const d = await newDevice('activation');
+  assert.equal((await call('POST', '/devices/activate', null, { activation_key: d.key })).status, 404);
+  assert.equal((await sync(d.token)).status, 200);
+  assert.equal((await sync('wrong')).status, 401);
+  assert.equal((await call('POST', '/devices/sync', null, {})).status, 401);
+});
+
+test('a new device gets the default categories', async () => {
+  const d = await newDevice('defaults');
+  assert.deepEqual((await sync(d.token)).body.policy.categories, ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy']);
+});
+
+test('a dashboard change reaches the device and is confirmed back', async () => {
+  const d = await newDevice('policy');
+  const first = (await sync(d.token)).body.revision;
+  assert.equal((await sync(d.token, first)).body.revision, first);
+
+  await call('PUT', `/devices/${d.id}`, jwt('owner'), {
+    settings: { categories: ['Adult', 'NotACategory'], blacklisted_domains: ['https://GitHub.com/x', '*.example.org'] },
+  });
+  const next = (await sync(d.token, first)).body;
+  assert.notEqual(next.revision, first);
+  assert.deepEqual(next.policy.categories, ['Adult']);
+  assert.deepEqual(next.policy.blacklisted_domains, ['github.com', 'example.org']);
+
+  assert.equal((await call('GET', `/devices/${d.id}`, jwt('owner'))).body.policy_applied, false);
+  await sync(d.token, next.revision);
+  const seen = (await call('GET', `/devices/${d.id}`, jwt('owner'))).body;
+  assert.equal(seen.policy_applied, true);
+  assert.equal(seen.token_hash, undefined);
+  assert.equal(seen.pin_hash, undefined);
+});
+
+test('pause and resume reach the device as distinct commands', async () => {
+  const d = await newDevice('pause');
+  assert.equal((await sync(d.token)).body.pause, null);
+  assert.equal((await call('POST', `/devices/${d.id}/pause`, jwt('owner'), { minutes: 15 })).status, 201);
+  const paused = (await sync(d.token)).body.pause;
+  assert.ok(Date.parse(paused.expires_at) > Date.now());
+  assert.equal((await call('DELETE', `/devices/${d.id}/pause`, jwt('owner'))).status, 200);
+  const resumed = (await sync(d.token)).body.pause;
+  assert.equal(resumed.expires_at, null);
+  assert.notEqual(resumed.id, paused.id);
+  assert.equal((await call('POST', `/devices/${d.id}/pause`, jwt('owner'), { minutes: 0 })).status, 400);
+});
+
+test('a dashboard PIN reaches the device in the format the agent verifies', async () => {
+  const d = await newDevice('pin');
+  assert.equal((await call('PUT', `/devices/${d.id}/pin`, jwt('owner'), { pin: '1234', pin_permissions: ['pause'] })).status, 200);
+  const { policy } = (await sync(d.token)).body;
+  const [scheme, salt, hash] = policy.pin_hash.split(':');
+  assert.equal(scheme, 'sha512');
+  assert.equal(hash, pbkdf2Sync('1234', Buffer.from(salt, 'base64'), 100000, 64, 'sha512').toString('base64'));
+  assert.deepEqual(policy.pin_permissions, ['pause']);
+});
+
+test('another partner cannot control the device', async () => {
+  const d = await newDevice('ownership');
+  assert.equal((await call('POST', `/devices/${d.id}/pause`, jwt('stranger'), { minutes: 15 })).status, 403);
+  assert.equal((await call('DELETE', `/devices/${d.id}/pause`, jwt('stranger'))).status, 403);
+  assert.equal((await call('PUT', `/devices/${d.id}/pin`, jwt('stranger'), { pin: '1234' })).status, 403);
+});
+
+test('an approved unblock request becomes an allowed domain', async () => {
+  const d = await newDevice('unblock');
+  const asked = await call('POST', '/devices/unblock-request', d.token, { domain: 'blocked.example', reason: 'homework' });
+  assert.equal(asked.status, 201);
+  assert.equal((await call('POST', '/devices/unblock-request', d.token, { domain: 'blocked.example' })).body.id, asked.body.id);
+  assert.equal((await call('POST', '/devices/unblock-request', d.token, { domain: 'not a domain' })).status, 400);
+  await call('PUT', `/unblock-requests/${asked.body.id}`, jwt('owner'), { status: 'approved' });
+  assert.deepEqual((await sync(d.token)).body.policy.whitelisted_domains, ['blocked.example']);
+});
+
+test('device logs are visible in the dashboard', async () => {
+  const d = await newDevice('logs');
+  await call('POST', '/devices/logs', d.token, { logs: [{ event_type: 'blocked', details: '{"domain":"bad.example"}', timestamp: '2026-01-01 00:00:00' }] });
+  const logs = (await call('GET', `/devices/${d.id}/logs`, jwt('owner'))).body;
+  assert.ok(logs.some(l => l.event_type === 'blocked' && l.details.includes('bad.example')));
+});
+
+test('an uninstall code from earlier today is expired', async () => {
+  const d = await newDevice('expiry');
+  const { id } = (await call('POST', `/devices/${d.id}/challenge`, jwt('owner'))).body;
+  const past = new Date(Date.now() - 1000).toISOString();
+  await db.prepare('UPDATE uninstall_challenges SET expires_at = ? WHERE id = ?').bind(past, id).run();
+  const row = await db.prepare('SELECT response_code FROM uninstall_challenges WHERE id = ?').bind(id).first();
+  const res = await call('POST', `/devices/${d.id}/verify-challenge`, jwt('owner'), { challenge_id: id, response_code: row.response_code });
+  assert.equal(res.status, 404);
+});
+
+test('an unknown API route is a 404, not the block page', async () => {
+  assert.equal((await call('GET', '/devices/x/settings')).status, 404);
+});

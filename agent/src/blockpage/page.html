@@ -148,7 +148,7 @@
       <span class="info-label">Time</span>
       <span class="info-value" id="blocked-time">—</span>
     </div>
-    <a class="unblock-btn" id="unblock-link" href="#">Request Unblock</a>
+    <button type="button" class="unblock-btn" id="unblock-btn">Request Unblock</button>
   </div>
   <div class="footer">
     <a href="https://filter.shalomkarr.com">filter.shalomkarr.com</a>
@@ -166,8 +166,23 @@
   document.getElementById('blocked-domain').textContent = domain;
   document.getElementById('blocked-category').textContent = category;
   document.getElementById('blocked-time').textContent = new Date().toLocaleString();
-  document.getElementById('unblock-link').href =
-    'https://filter.shalomkarr.com/request-unblock?domain=' + encodeURIComponent(domain);
+  var btn = document.getElementById('unblock-btn');
+  btn.onclick = function() {
+    btn.disabled = true;
+    btn.textContent = 'Sending...';
+    fetch('/api/request-unblock', {
+      method: 'POST',
+      credentials: 'omit',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ domain: domain, reason: 'Requested from the block page' })
+    }).then(function(r) {
+      if (!r.ok) throw new Error();
+      btn.textContent = 'Request sent';
+    }).catch(function() {
+      btn.disabled = false;
+      btn.textContent = 'Could not send. Try again';
+    });
+  };
 })();
 </script>
 </body>

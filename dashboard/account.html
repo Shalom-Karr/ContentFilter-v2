@@ -391,8 +391,13 @@ async function api(method, path, body) {
 
 function esc(s) { const d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
 
+// The API returns SQLite times such as "2026-01-01 00:00:00", which are UTC but carry no zone.
+function parseDate(ts) {
+  return new Date(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(ts) ? ts.replace(' ', 'T') + 'Z' : ts);
+}
+
 function timeAgo(ts) {
-  const s = Math.floor((Date.now() - new Date(ts).getTime()) / 1000);
+  const s = Math.floor((Date.now() - parseDate(ts).getTime()) / 1000);
   if (s < 60) return s + 's ago';
   if (s < 3600) return Math.floor(s/60) + 'm ago';
   if (s < 86400) return Math.floor(s/3600) + 'h ago';
@@ -400,7 +405,7 @@ function timeAgo(ts) {
 }
 
 function formatDate(ts) {
-  return new Date(ts).toLocaleDateString('en-US', { year:'numeric', month:'long', day:'numeric' });
+  return parseDate(ts).toLocaleDateString('en-US', { year:'numeric', month:'long', day:'numeric' });
 }
 
 function toast(msg, type) {
@@ -705,7 +710,7 @@ async function loadDevices() {
       return;
     }
     list.innerHTML = devices.map(d => {
-      const online = d.last_heartbeat && (Date.now() - new Date(d.last_heartbeat).getTime() < 300000);
+      const online = d.last_heartbeat && (Date.now() - parseDate(d.last_heartbeat).getTime() < 300000);
       let settings = {};
       try { settings = typeof d.settings === 'string' ? JSON.parse(d.settings) : (d.settings || {}); } catch {}
       const cats = settings.categories || [];

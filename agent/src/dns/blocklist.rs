@@ -20,12 +20,14 @@ impl BlockedDomainCache {
         }
     }
 
-    pub fn record(&self, domain: &str, category: FilterCategory) {
+    /// Returns true if this domain was not already blocked in the last five minutes.
+    pub fn record(&self, domain: &str, category: FilterCategory) -> bool {
         let normalized = matcher::normalize_domain(domain);
         let mut entries = self.entries.write().unwrap();
-        entries.insert(normalized, (category, Instant::now()));
+        let previous = entries.insert(normalized, (category, Instant::now()));
         // Evict entries older than 5 minutes
         entries.retain(|_, (_, ts)| ts.elapsed().as_secs() < 300);
+        previous.map_or(true, |(_, ts)| ts.elapsed().as_secs() >= 300)
     }
 
     pub fn lookup(&self, domain: &str) -> Option<FilterCategory> {
@@ -96,11 +98,16 @@ impl BlocklistManager {
         Ok(count)
     }
 
-    pub fn clear(&self) {
-        self.categories.write().unwrap().clear();
-        self.whitelist.write().unwrap().clear();
-        self.blacklist.write().unwrap().clear();
-        *self.whitelist_only.write().unwrap() = false;
+    /// Swap in a fully loaded policy, so no query is ever answered from a half-loaded one.
+    pub fn replace_with(&self, next: BlocklistManager) {
+        let mut categories = self.categories.write().unwrap();
+        let mut whitelist = self.whitelist.write().unwrap();
+        let mut blacklist = self.blacklist.write().unwrap();
+        let mut whitelist_only = self.whitelist_only.write().unwrap();
+        *categories = next.categories.into_inner().unwrap();
+        *whitelist = next.whitelist.into_inner().unwrap();
+        *blacklist = next.blacklist.into_inner().unwrap();
+        *whitelist_only = next.whitelist_only.into_inner().unwrap();
     }
 
     pub fn set_whitelist_only(&self, enabled: bool) {
@@ -207,8 +214,10 @@ fn public_blocklist_urls(cat: FilterCategory) -> Vec<&'static str> {
     }
 }
 
-pub async fn download_public_blocklists(dir: &Path, categories: &[FilterCategory]) {
+/// Refreshes stale lists on disk. Returns true if any file changed.
+pub async fn download_public_blocklists(dir: &Path, categories: &[FilterCategory]) -> bool {
     let _ = std::fs::create_dir_all(dir);
+    let mut changed = false;
 
     let client = match reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
@@ -217,7 +226,7 @@ pub async fn download_public_blocklists(dir: &Path, categories: &[FilterCategory
         Ok(c) => c,
         Err(e) => {
             warn!("Failed to create HTTP client for blocklists: {e}");
-            return;
+            return false;
         }
     };
 
@@ -289,9 +298,11 @@ pub async fn download_public_blocklists(dir: &Path, categories: &[FilterCategory
                 warn!(category = ?cat, error = %e, "Failed to write blocklist file");
             } else {
                 info!(category = ?cat, count, "Saved merged blocklist");
+                changed = true;
             }
         }
     }
+    changed
 }
 
 fn parse_domain_file(path: &Path) -> io::Result<Vec<String>> {
@@ -321,13 +332,14 @@ fn extract_domain(line: &str) -> &str {
     }
 
     let parts: Vec<&str> = line.split_whitespace().collect();
-    if parts.len() >= 2 && (parts[0] == "0.0.0.0" || parts[0] == "127.0.0.1") {
+    let domain = if parts.len() >= 2 && (parts[0] == "0.0.0.0" || parts[0] == "127.0.0.1") {
         parts[1]
     } else if parts.len() == 1 {
         parts[0]
     } else {
         ""
-    }
+    };
+    domain.strip_prefix("*.").unwrap_or(domain)
 }
 
 #[cfg(test)]
@@ -341,6 +353,18 @@ mod tests {
         assert_eq!(extract_domain("127.0.0.1 ads.example.com"), "ads.example.com");
         assert_eq!(extract_domain("  0.0.0.0 example.com  # comment"), "example.com");
         assert_eq!(extract_domain("# comment"), "");
+        assert_eq!(extract_domain("*.example.com"), "example.com");
+    }
+
+    #[test]
+    fn replacing_the_policy_drops_the_old_one() {
+        let live = BlocklistManager::new();
+        live.add_blacklist("old.example");
+        let next = BlocklistManager::new();
+        next.add_blacklist("github.com");
+        live.replace_with(next);
+        assert!(live.is_blocked("www.github.com").is_some());
+        assert!(live.is_blocked("old.example").is_none());
     }
 
     #[test]

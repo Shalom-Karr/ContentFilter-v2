@@ -19,22 +19,17 @@ Points are taken from the phase headings of the build plan.
 - No code signing anywhere. The installer and all binaries are unsigned.
 - The installer downloads the agent, watchdog and tray from GitHub without checking a hash or signature.
 
-### 2. Dashboard control: does not work at all
-- The agent polls `GET /api/devices/{id}/settings` (`agent/src/main.rs`). The Worker has no such route. The request falls through to the block page, which answers 200 with HTML, so no dashboard change can reach a PC.
-- The Worker's real sync route, `POST /api/devices/sync`, returns a different shape from the `FilterConfig` the agent parses.
-- Device routes require an HMAC made with the server's own `JWT_SECRET` (`workers/src/middleware.ts`). A device cannot have that key, and activation issues no device credential, so no device can authenticate.
-- Logs go to `POST /api/devices/{id}/logs`, also missing. The agent reads the 200 as success and marks the logs uploaded, so they are lost.
-- Unblock requests go to `/api/unblock-request`, also missing. The user is told the request was submitted.
-- The agent never calls the heartbeat route, so devices never show as active.
-- The Worker stores PINs as PBKDF2 and the agent verifies bcrypt, so a dashboard PIN can never match on the PC.
-- The dashboard has no pause or resume action, and the agent sends no applied-confirmation.
-- The poll interval is 120 seconds, which leaves no margin under a 2-minute limit.
+### 2. Dashboard control
+- The device link is rebuilt in code and covered by local tests, but is not deployed and not proven on a PC. It needs the database migration `workers/migrations/0001_device_link.sql` and a Worker deploy.
+- PCs installed before this change have no device token and must be activated again.
+- WFP, the process monitor and the registry guard still use the startup config, so `blocked_apps` changes need a restart.
+- The dashboard has no controls for `whitelist_only` or `blocked_apps`.
 
 ### 3. Tamper resistance
 - Services do not run in Safe Mode.
 - File permissions on `C:\ProgramData\ContentFilter` are not restricted, while the watchdog honours `maintenance.flag` in that folder. If a non-admin can create that file, the agent will not be restarted.
 - The block page CA private key is written to disk without a restrictive ACL.
-- WFP, process monitor and registry guard are implemented but have not been tested against the bypass script. They receive the startup config only, so later policy changes do not reach them.
+- WFP, process monitor and registry guard are implemented but have not been tested against the bypass script. 
 
 ### 4. Uninstall
 - `run_uninstall` in the installer never asks for a code. Any admin can remove the filter.
@@ -46,12 +41,17 @@ Points are taken from the phase headings of the build plan.
 
 ### 6. Product
 - The tray Pause item changes a local flag and does not pause anything.
-- Unit tests cover DNS and config only.
+- Icon-only buttons in the dashboard (theme toggle, remove domain) render without a visible icon.
 - No feature has been proven on Windows 10.
 
 ## Fixed
 
 - 2026-12-23: the config key could be derived only once per process (`CoInitializeSecurity` returned `0x80010119` the second time), so saving a synced config always failed. If encryption failed at startup, the agent also dropped the installed policy and ran on defaults. This is the likely cause of `github.com` not being blocked in the v0.3.0 test, not yet confirmed on a VM. Covered by a unit test.
+
+- 2026-12-23: dashboard changes, logs, unblock requests and PINs could not travel between the server and a PC. The agent called routes that did not exist, no device could authenticate, and the PIN hash formats differed. Each device now gets its own token, syncs every 30 seconds and confirms what it applied.
+- 2026-12-23: the HTTPS block page panicked on every connection because rustls had two crypto providers and none selected. It also failed on browser hellos larger than 1 KB.
+- 2026-12-23: the dashboard read UTC times as local time, so in US time zones an offline PC showed as online for hours.
+- 2026-12-23: uninstall challenges stayed valid until midnight UTC instead of one hour.
 
 ## Corrections to the v0.3.0 test report (`screenshots/README.md`)
 

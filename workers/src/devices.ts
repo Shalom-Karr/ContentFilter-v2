@@ -1,6 +1,7 @@
 import { Env, Account, Device } from './types';
 import { generateId, queryOne, queryAll, execute } from './db';
-import { adminAuth, deviceAuth, roleGuard, jsonResponse } from './middleware';
+import { adminAuth, deviceAuth, jsonResponse, sha256Hex } from './middleware';
+import { buildPolicy } from './policy';
 
 export async function dashboardStats(request: Request, env: Env): Promise<Response> {
   const auth = await adminAuth(request, env);
@@ -62,6 +63,7 @@ export async function listDevices(request: Request, env: Env): Promise<Response>
     pin_permissions: JSON.parse(d.pin_permissions),
     settings: JSON.parse(d.settings),
     pin_hash: undefined,
+    token_hash: undefined,
   })));
 }
 
@@ -85,7 +87,7 @@ export async function createDevice(request: Request, env: Env): Promise<Response
   }
 
   const id = generateId();
-  const activationKey = generateActivationKey();
+  const activationKey = randomHex(16);
   await execute(
     env.DB,
     `INSERT INTO devices (id, device_id, name, managed_by, settings, activation_key) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -95,8 +97,8 @@ export async function createDevice(request: Request, env: Env): Promise<Response
   return jsonResponse({ id, device_id: body.device_id, name: body.name, managed_by: account.id, activation_key: activationKey }, 201);
 }
 
-function generateActivationKey(): string {
-  const bytes = new Uint8Array(16);
+function randomHex(byteCount: number): string {
+  const bytes = new Uint8Array(byteCount);
   crypto.getRandomValues(bytes);
   return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 }
@@ -117,18 +119,14 @@ export async function activateDevice(request: Request, env: Env): Promise<Respon
     return jsonResponse({ error: 'Invalid activation key' }, 404);
   }
 
-  if (body.hostname) {
-    await execute(
-      env.DB,
-      "UPDATE devices SET activation_key = NULL, last_heartbeat = datetime('now') WHERE id = ?",
-      [device.id]
-    );
-  } else {
-    await execute(
-      env.DB,
-      'UPDATE devices SET activation_key = NULL WHERE id = ?',
-      [device.id]
-    );
+  const deviceToken = randomHex(32);
+  const claimed = await execute(
+    env.DB,
+    "UPDATE devices SET activation_key = NULL, token_hash = ?, last_heartbeat = datetime('now') WHERE id = ? AND activation_key = ?",
+    [await sha256Hex(deviceToken), device.id, body.activation_key]
+  );
+  if (!claimed.meta.changes) {
+    return jsonResponse({ error: 'Invalid activation key' }, 404);
   }
 
   await execute(
@@ -140,6 +138,7 @@ export async function activateDevice(request: Request, env: Env): Promise<Respon
   return jsonResponse({
     device_id: device.device_id,
     account_id: device.managed_by,
+    device_token: deviceToken,
   });
 }
 
@@ -155,11 +154,15 @@ export async function getDevice(request: Request, env: Env, deviceId: string): P
     return jsonResponse({ error: 'Access denied' }, 403);
   }
 
+  const { revision, policy, pause } = await buildPolicy(env, device);
   return jsonResponse({
     ...device,
     pin_permissions: JSON.parse(device.pin_permissions),
-    settings: JSON.parse(device.settings),
+    settings: { ...JSON.parse(device.settings), categories: policy.categories },
     pin_hash: undefined,
+    token_hash: undefined,
+    policy_applied: device.applied_revision === revision,
+    paused_until: pause?.expires_at ?? null,
   });
 }
 
@@ -228,51 +231,26 @@ export async function deleteDevice(request: Request, env: Env, deviceId: string)
   return jsonResponse({ success: true });
 }
 
-export async function heartbeat(request: Request, env: Env): Promise<Response> {
-  const auth = await deviceAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const { device } = auth;
-
-  await execute(
-    env.DB,
-    "UPDATE devices SET last_heartbeat = datetime('now') WHERE id = ?",
-    [device.id]
-  );
-
-  return jsonResponse({ status: 'ok' });
-}
-
 export async function syncConfig(request: Request, env: Env): Promise<Response> {
   const auth = await deviceAuth(request, env);
   if (auth instanceof Response) return auth;
   const { device } = auth;
 
-  const pauses = await queryAll(
-    env.DB,
-    "SELECT * FROM device_pauses WHERE device_id = ? AND cancelled = 0 AND expires_at > datetime('now')",
-    [device.id]
-  );
+  const body = await request.json<{ applied_revision?: string }>();
+  const applied = body.applied_revision || null;
 
-  const blocklist = await queryAll(
-    env.DB,
-    'SELECT category, domain FROM blocklist_entries'
-  );
+  if (applied && applied !== device.applied_revision) {
+    await env.DB.batch([
+      env.DB.prepare("UPDATE devices SET last_heartbeat = datetime('now'), applied_revision = ?, applied_at = datetime('now') WHERE id = ?")
+        .bind(applied, device.id),
+      env.DB.prepare("INSERT INTO activity_log (id, device_id, event_type, details) VALUES (?, ?, 'policy_applied', ?)")
+        .bind(generateId(), device.id, JSON.stringify({ revision: applied })),
+    ]);
+  } else {
+    await execute(env.DB, "UPDATE devices SET last_heartbeat = datetime('now') WHERE id = ?", [device.id]);
+  }
 
-  const approvedDomains = await queryAll(
-    env.DB,
-    "SELECT domain FROM unblock_requests WHERE device_id = ? AND status = 'approved'",
-    [device.id]
-  );
-
-  return jsonResponse({
-    settings: JSON.parse(device.settings),
-    pin_permissions: JSON.parse(device.pin_permissions),
-    max_pause_minutes: device.max_pause_minutes,
-    is_paused: pauses.length > 0,
-    pause: pauses[0] ?? null,
-    blocklist,
-    approved_domains: approvedDomains.map((d: any) => d.domain),
-  });
+  return jsonResponse(await buildPolicy(env, device));
 }
 
 export async function uploadLogs(request: Request, env: Env): Promise<Response> {

@@ -14,7 +14,7 @@ use windows_service::service_dispatcher;
 use content_filter_agent::config::FilterConfig;
 use content_filter_agent::dns::BlockedDomainCache;
 use content_filter_agent::shared_config::SharedConfig;
-use content_filter_agent::{blockpage, dns, heartbeat, logging, pause, process, registry, wfp};
+use content_filter_agent::{blockpage, dns, heartbeat, logging, pause, process, registry, sync, wfp};
 
 const SERVICE_NAME: &str = "ContentFilterAgent";
 const SERVICE_TYPE: ServiceType = ServiceType::OWN_PROCESS;
@@ -132,12 +132,12 @@ async fn run_subsystems(shared: Arc<SharedConfig>, shutdown_rx: watch::Receiver<
 
     // DNS interceptor (receives config updates via watch channel)
     {
-        let config_rx = shared.subscribe();
+        let sc = shared.clone();
         let pm = pause_manager.clone();
         let bc = blocked_cache.clone();
         let mut rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
-            dns::run_with_reload(config_rx, pm, bc, &mut rx).await;
+            dns::run(sc, pm, bc, &mut rx).await;
         }));
     }
 
@@ -179,39 +179,42 @@ async fn run_subsystems(shared: Arc<SharedConfig>, shutdown_rx: watch::Receiver<
 
     // Block page + API server
     {
-        let cfg = config.clone();
+        let sc = shared.clone();
         let pm = pause_manager.clone();
         let bc = blocked_cache.clone();
         let rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
-            blockpage::run(cfg, pm, bc, rx).await;
+            blockpage::run(sc, pm, bc, rx).await;
         }));
     }
 
     // TLS block page (HTTPS blocked sites)
     {
+        let sc = shared.clone();
+        let pm = pause_manager.clone();
         let bc = blocked_cache.clone();
         let rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
-            blockpage::tls::run_tls_block_page(bc, rx).await;
+            blockpage::tls::run_tls_block_page(sc, pm, bc, rx).await;
         }));
     }
 
-    // Config sync (now updates SharedConfig which broadcasts to DNS)
+    // Dashboard policy sync
     {
         let sc = shared.clone();
+        let pm = pause_manager.clone();
         let mut rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
-            config_sync_loop(sc, &mut rx).await;
+            sync::run(sc, pm, &mut rx).await;
         }));
     }
 
     // Log upload
     {
-        let cfg = config.clone();
+        let sc = shared.clone();
         let mut rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
-            log_upload_loop(cfg, &mut rx).await;
+            sync::run_log_upload(sc, &mut rx).await;
         }));
     }
 
@@ -231,100 +234,5 @@ async fn run_subsystems(shared: Arc<SharedConfig>, shutdown_rx: watch::Receiver<
 
     for task in tasks {
         let _ = task.await;
-    }
-}
-
-async fn config_sync_loop(
-    shared: Arc<SharedConfig>,
-    shutdown_rx: &mut watch::Receiver<bool>,
-) {
-    let mut interval = tokio::time::interval(Duration::from_secs(120));
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .unwrap_or_default();
-
-    loop {
-        tokio::select! {
-            _ = interval.tick() => {
-                let config = shared.current();
-                if config.api_endpoint.is_empty() || config.device_id.is_empty() {
-                    continue;
-                }
-
-                let url = format!("{}/api/devices/{}/settings", config.api_endpoint, config.device_id);
-                match client.get(&url)
-                    .header("X-Device-ID", &config.device_id)
-                    .send()
-                    .await
-                {
-                    Ok(resp) if resp.status().is_success() => {
-                        match resp.json::<FilterConfig>().await {
-                            Ok(new_config) => {
-                                if let Err(e) = new_config.save() {
-                                    error!("Failed to persist synced config: {e}");
-                                } else {
-                                    info!("Config synced from backend, broadcasting update");
-                                    shared.update(new_config);
-                                }
-                            }
-                            Err(e) => warn!("Config parse error: {e}"),
-                        }
-                    }
-                    Ok(resp) => warn!("Config sync HTTP {}", resp.status()),
-                    Err(e) => warn!("Config sync failed: {e}"),
-                }
-            }
-            _ = shutdown_rx.changed() => {
-                info!("Config sync shutting down");
-                return;
-            }
-        }
-    }
-}
-
-async fn log_upload_loop(
-    config: Arc<FilterConfig>,
-    shutdown_rx: &mut watch::Receiver<bool>,
-) {
-    let mut interval = tokio::time::interval(Duration::from_secs(900));
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .unwrap_or_default();
-
-    loop {
-        tokio::select! {
-            _ = interval.tick() => {
-                if config.api_endpoint.is_empty() || config.device_id.is_empty() {
-                    continue;
-                }
-
-                let Some(logger) = logging::logger() else { continue };
-                let entries = logger.recent_entries(500);
-                if entries.is_empty() {
-                    continue;
-                }
-
-                let url = format!("{}/api/devices/{}/logs", config.api_endpoint, config.device_id);
-                match client.post(&url)
-                    .header("X-Device-ID", &config.device_id)
-                    .json(&entries)
-                    .send()
-                    .await
-                {
-                    Ok(resp) if resp.status().is_success() => {
-                        logger.mark_uploaded(entries.len());
-                        info!("Uploaded {} log entries", entries.len());
-                    }
-                    Ok(resp) => warn!("Log upload HTTP {}", resp.status()),
-                    Err(e) => warn!("Log upload failed: {e}"),
-                }
-            }
-            _ = shutdown_rx.changed() => {
-                info!("Log upload shutting down");
-                return;
-            }
-        }
     }
 }

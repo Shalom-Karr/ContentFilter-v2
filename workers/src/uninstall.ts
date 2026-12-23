@@ -73,7 +73,7 @@ export async function verifyChallenge(request: Request, env: Env, deviceId: stri
 
   const challenge = await queryOne<UninstallChallenge>(
     env.DB,
-    "SELECT * FROM uninstall_challenges WHERE id = ? AND device_id = ? AND used = 0 AND expires_at > datetime('now')",
+    "SELECT * FROM uninstall_challenges WHERE id = ? AND device_id = ? AND used = 0 AND datetime(expires_at) > datetime('now')",
     [body.challenge_id, device.id]
   );
   if (!challenge) {

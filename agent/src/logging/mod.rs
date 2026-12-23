@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use rusqlite::{params, Connection};
+use serde::Serialize;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -15,6 +16,26 @@ const RETENTION_DAYS: i64 = 30;
 pub struct ActivityLogger {
     conn: Mutex<Connection>,
 }
+
+/// One local record waiting to be sent, in the shape the API expects.
+#[derive(Serialize)]
+pub struct PendingLog {
+    #[serde(skip)]
+    table: &'static str,
+    #[serde(skip)]
+    id: i64,
+    event_type: String,
+    details: String,
+    timestamp: String,
+}
+
+// Allowed DNS lookups stay on the PC; only blocks, bypass attempts and service events are uploaded.
+const UPLOAD_QUERIES: [(&str, &str); 4] = [
+    ("dns_queries", "SELECT id, timestamp, 'blocked', json_object('domain', domain, 'category', result) FROM dns_queries WHERE uploaded = 0 AND blocked = 1 ORDER BY id LIMIT ?1"),
+    ("blocked_apps", "SELECT id, timestamp, 'app_blocked', json_object('app', exe_name, 'reason', reason) FROM blocked_apps WHERE uploaded = 0 ORDER BY id LIMIT ?1"),
+    ("bypass_attempts", "SELECT id, timestamp, 'bypass_attempt', json_object('type', attempt_type, 'details', details) FROM bypass_attempts WHERE uploaded = 0 ORDER BY id LIMIT ?1"),
+    ("service_events", "SELECT id, timestamp, event_type, message FROM service_events WHERE uploaded = 0 ORDER BY id LIMIT ?1"),
+];
 
 impl ActivityLogger {
     pub fn open() -> Result<Self, rusqlite::Error> {
@@ -136,53 +157,38 @@ impl ActivityLogger {
         }
     }
 
-    pub fn recent_entries(&self, limit: usize) -> Vec<serde_json::Value> {
+    /// Oldest unsent records, up to `limit` from each table.
+    pub fn pending_uploads(&self, limit: usize) -> Vec<PendingLog> {
         let Ok(conn) = self.conn.lock() else { return Vec::new() };
-        let mut results = Vec::new();
-
-        for table in &["dns_queries", "blocked_apps", "bypass_attempts", "service_events"] {
-            let sql = format!(
-                "SELECT * FROM {table} WHERE uploaded = 0 ORDER BY id DESC LIMIT ?1"
-            );
-            let mut stmt = match conn.prepare(&sql) {
-                Ok(s) => s,
-                Err(_) => continue,
-            };
-            let col_count = stmt.column_count();
-            let names: Vec<String> = (0..col_count)
-                .map(|i| stmt.column_name(i).unwrap_or("?").to_string())
-                .collect();
-
-            let rows = stmt.query_map(params![limit as i64], |row| {
-                let mut map = serde_json::Map::new();
-                for (i, name) in names.iter().enumerate() {
-                    if let Ok(val) = row.get::<_, String>(i) {
-                        map.insert(name.clone(), serde_json::Value::String(val));
-                    } else if let Ok(val) = row.get::<_, i64>(i) {
-                        map.insert(name.clone(), serde_json::json!(val));
-                    }
-                }
-                map.insert("_table".to_string(), serde_json::Value::String(table.to_string()));
-                Ok(serde_json::Value::Object(map))
+        let mut pending = Vec::new();
+        for (table, sql) in UPLOAD_QUERIES {
+            let rows = conn.prepare(sql).and_then(|mut stmt| {
+                stmt.query_map(params![limit as i64], |row| {
+                    Ok(PendingLog {
+                        table,
+                        id: row.get(0)?,
+                        timestamp: row.get(1)?,
+                        event_type: row.get(2)?,
+                        details: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()
             });
-
-            if let Ok(rows) = rows {
-                for row in rows.flatten() {
-                    results.push(row);
-                    if results.len() >= limit { return results; }
-                }
+            match rows {
+                Ok(rows) => pending.extend(rows),
+                Err(e) => warn!("Could not read {table} for upload: {e}"),
             }
         }
-        results
+        pending
     }
 
-    pub fn mark_uploaded(&self, count: usize) {
+    pub fn mark_uploaded(&self, sent: &[PendingLog]) {
         let Ok(conn) = self.conn.lock() else { return };
-        for table in &["dns_queries", "blocked_apps", "bypass_attempts", "service_events"] {
-            let sql = format!(
-                "UPDATE {table} SET uploaded = 1 WHERE id IN (SELECT id FROM {table} WHERE uploaded = 0 ORDER BY timestamp DESC LIMIT ?1)"
-            );
-            let _ = conn.execute(&sql, params![count as i64]);
+        for log in sent {
+            let sql = format!("UPDATE {} SET uploaded = 1 WHERE id = ?1", log.table);
+            if let Err(e) = conn.execute(&sql, params![log.id]) {
+                warn!("Could not mark {} {} uploaded: {e}", log.table, log.id);
+            }
         }
     }
 
@@ -250,5 +256,31 @@ pub async fn flush_loop(_config: Arc<FilterConfig>, shutdown_rx: &mut watch::Rec
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uploads_each_record_once_and_keeps_later_ones() {
+        let conn = Connection::open_in_memory().unwrap();
+        ActivityLogger::create_tables(&conn).unwrap();
+        let logger = ActivityLogger { conn: Mutex::new(conn) };
+
+        logger.log_dns_query("bad.example", "1", "Adult", true);
+        logger.log_dns_query("private.example", "1", "", false);
+        logger.log_service_event("pause", "Paused");
+        let sent = logger.pending_uploads(10);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].event_type, "blocked");
+        assert!(sent[0].details.contains("bad.example"));
+
+        logger.log_dns_query("later.example", "1", "Adult", true);
+        logger.mark_uploaded(&sent);
+        let rest = logger.pending_uploads(10);
+        assert_eq!(rest.len(), 1);
+        assert!(rest[0].details.contains("later.example"));
     }
 }

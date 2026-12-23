@@ -71,37 +71,24 @@ export async function adminAuth(request: Request, env: Env): Promise<{ account: 
   return { account };
 }
 
+export async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(input));
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
 export async function deviceAuth(request: Request, env: Env): Promise<{ device: Device } | Response> {
-  const deviceId = request.headers.get('X-Device-ID');
-  const timestamp = request.headers.get('X-Timestamp');
-  const signature = request.headers.get('X-Signature');
-
-  if (!deviceId || !timestamp || !signature) {
-    return jsonResponse({ error: 'Missing device auth headers' }, 401);
-  }
-
-  const ts = parseInt(timestamp, 10);
-  const now = Date.now() / 1000;
-  if (Math.abs(now - ts) > 300) {
-    return jsonResponse({ error: 'Request expired' }, 401);
-  }
-
-  const key = await getSigningKey(env.JWT_SECRET);
-  const data = `${deviceId}:${timestamp}`;
-  const expectedSig = await crypto.subtle.sign('HMAC', key, encoder.encode(data));
-  const expectedB64 = btoa(String.fromCharCode(...new Uint8Array(expectedSig)));
-
-  if (signature !== expectedB64) {
-    return jsonResponse({ error: 'Invalid signature' }, 401);
+  const authHeader = request.headers.get('Authorization');
+  if (!authHeader?.startsWith('Bearer ')) {
+    return jsonResponse({ error: 'Missing device token' }, 401);
   }
 
   const device = await queryOne<Device>(
     env.DB,
-    'SELECT * FROM devices WHERE device_id = ?',
-    [deviceId]
+    'SELECT * FROM devices WHERE token_hash = ?',
+    [await sha256Hex(authHeader.slice(7))]
   );
   if (!device) {
-    return jsonResponse({ error: 'Device not found' }, 401);
+    return jsonResponse({ error: 'Invalid device token' }, 401);
   }
 
   return { device };
@@ -128,7 +115,7 @@ export function corsHeaders(): Record<string, string> {
   return {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Device-ID, X-Timestamp, X-Signature',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Max-Age': '86400',
   };
 }

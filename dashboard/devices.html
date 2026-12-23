@@ -44,6 +44,24 @@
           </div>
         </div>
 
+        <div class="detail-section" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem">
+          <div role="status">
+            <div><span class="badge" id="filter-state"></span></div>
+            <div id="policy-state" style="font-size:.8125rem;color:var(--text-muted);margin-top:.375rem"></div>
+          </div>
+          <div id="pause-controls" style="display:flex;align-items:center;gap:.5rem">
+            <label for="pause-length" style="font-size:.875rem">Pause for</label>
+            <select class="form-input" id="pause-length" style="width:auto">
+              <option value="15">15 minutes</option>
+              <option value="30">30 minutes</option>
+              <option value="60">1 hour</option>
+              <option value="120">2 hours</option>
+            </select>
+            <button class="btn btn-outline" id="pause-btn" onclick="pauseFilter()">Pause filter</button>
+          </div>
+          <button class="btn btn-primary" id="resume-btn" onclick="resumeFilter()" style="display:none">Resume filter now</button>
+        </div>
+
         <div class="detail-section">
           <h3>Filtering Categories</h3>
           <div class="cat-grid" id="cat-grid"></div>
@@ -182,7 +200,7 @@ async function loadDevices() {
       return;
     }
     tbody.innerHTML = list.map(d => {
-      const online = d.last_heartbeat && (Date.now() - new Date(d.last_heartbeat).getTime()) < 300000;
+      const online = isOnline(d);
       return `<tr class="clickable" onclick="selectDevice('${d.id}')">
         <td>${escapeHtml(d.name || 'Unnamed')}</td>
         <td style="font-family:monospace;font-size:.8125rem">${truncate(d.device_id || d.id, 16)}</td>
@@ -195,6 +213,58 @@ async function loadDevices() {
   } catch (e) {
     document.getElementById('device-list').innerHTML = '<tr><td colspan="5" class="empty-state">Failed to load devices</td></tr>';
   }
+}
+
+function isOnline(d) {
+  return !!d.last_heartbeat && Date.now() - parseDate(d.last_heartbeat).getTime() < 300000;
+}
+
+function renderDeviceState(d) {
+  const paused = d.paused_until && parseDate(d.paused_until) > new Date();
+  const badge = document.getElementById('filter-state');
+  badge.className = `badge ${paused ? 'badge-yellow' : 'badge-green'}`;
+  badge.textContent = paused
+    ? `Paused until ${parseDate(d.paused_until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+    : 'Filter on';
+  document.getElementById('policy-state').textContent =
+    !d.last_heartbeat ? 'The filter has not been installed on this PC yet.'
+    : d.policy_applied ? 'This PC has your latest changes.'
+    : isOnline(d) ? 'Sending your changes to this PC…'
+    : 'This PC is offline. It gets your changes when it reconnects.';
+  document.getElementById('pause-controls').style.display = paused ? 'none' : 'flex';
+  document.getElementById('resume-btn').style.display = paused ? '' : 'none';
+}
+
+async function refreshDeviceState() {
+  if (!currentDevice || document.hidden) return;
+  const id = currentDevice.id;
+  try {
+    const d = await API.get(`/devices/${id}`);
+    if (currentDevice && currentDevice.id === id) renderDeviceState(d);
+  } catch { /* the next refresh retries */ }
+}
+setInterval(refreshDeviceState, 5000);
+
+async function pauseFilter() {
+  if (!currentDevice) return;
+  const btn = document.getElementById('pause-btn');
+  setLoading(btn, true);
+  try {
+    await API.post(`/devices/${currentDevice.id}/pause`, { minutes: Number(document.getElementById('pause-length').value) });
+    await refreshDeviceState();
+  } catch (e) { ToastManager.error(e.message); }
+  setLoading(btn, false);
+}
+
+async function resumeFilter() {
+  if (!currentDevice) return;
+  const btn = document.getElementById('resume-btn');
+  setLoading(btn, true);
+  try {
+    await API.delete(`/devices/${currentDevice.id}/pause`);
+    await refreshDeviceState();
+  } catch (e) { ToastManager.error(e.message); }
+  setLoading(btn, false);
 }
 
 function parseSettings(d) {
@@ -216,6 +286,7 @@ async function selectDevice(id) {
     document.getElementById('detail-name').textContent = d.name || 'Unnamed Device';
     document.getElementById('detail-id').textContent = d.device_id || d.id;
 
+    renderDeviceState(d);
     const enabledCats = settings.categories || [];
     const catGrid = document.getElementById('cat-grid');
     catGrid.innerHTML = CATEGORIES.map(c => {

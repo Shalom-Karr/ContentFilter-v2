@@ -229,14 +229,18 @@ async fn handle_query(
     }
 
     let id = u16::from_be_bytes([packet[0], packet[1]]);
-    let (domain, _qtype, _qclass, question_end) = parse_question(packet)?;
+    let (domain, qtype, _qclass, question_end) = parse_question(packet)?;
 
     debug!(domain = %domain, "DNS query");
 
     if !pause.is_paused().await {
         if let Some(category) = blocklist.is_blocked(&domain) {
             info!(domain = %domain, category = ?category, "Blocked");
-            blocked_cache.record(&domain, category);
+            if blocked_cache.record(&domain, category) {
+                if let Some(l) = crate::logging::logger() {
+                    l.log_dns_query(&domain, &qtype.to_string(), &format!("{category:?}"), true);
+                }
+            }
             return Ok(build_blocked_response(packet, id, question_end));
         }
     }
