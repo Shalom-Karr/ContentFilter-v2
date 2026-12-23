@@ -1,48 +1,179 @@
+#![windows_subsystem = "windows"]
+
 use std::ffi::OsStr;
+use std::mem;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
+use std::thread;
+use std::time::Duration;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, HBRUSH, LOGFONTW};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::{
+    InitCommonControlsEx, DRAWITEMSTRUCT, ICC_PROGRESS_CLASS, INITCOMMONCONTROLSEX,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const API_BASE: &str = "https://filter.shalomkarr.com";
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
 const INSTALL_DIR: &str = r"C:\Program Files\ShalomKarr Filter";
 const DATA_DIR: &str = r"C:\ProgramData\ContentFilter";
-const RELEASE_BASE: &str =
+const BLOCKLISTS_DIR: &str = r"C:\ProgramData\ContentFilter\blocklists";
+const DOWNLOAD_BASE: &str =
     "https://github.com/Shalom-Karr/ContentFilter-v2/releases/latest/download";
-const AGENT_SVC: &str = "ContentFilterAgent";
-const WATCHDOG_SVC: &str = "ContentFilterWatchdog";
 
-const IDC_KEY_EDIT: i32 = 101;
-const IDC_INSTALL_BTN: i32 = 102;
-const IDC_STATUS_LABEL: i32 = 103;
+// Control IDs
+const ID_EDIT_KEY: i32 = 101;
+const ID_BTN_NEXT: i32 = 102;
+const ID_BTN_FINISH: i32 = 103;
+const ID_PROGRESS: i32 = 120;
 
-const WM_INSTALL_DONE: u32 = WM_USER + 1;
-const WM_INSTALL_FAIL: u32 = WM_USER + 2;
+// Custom window messages (WM_APP = 0x8000)
+const WM_STEP_BEGIN: u32 = 0x8000;
+const WM_STEP_DONE: u32 = 0x8001;
+const WM_ALL_DONE: u32 = 0x8002;
+const WM_INSTALL_ERR: u32 = 0x8003;
+
+// Progress bar control messages
+const PBM_SETRANGE32: u32 = 0x0406;
+const PBM_SETPOS: u32 = 0x0402;
+
+// Colors (COLORREF is 0x00BBGGRR)
+const CLR_BLUE: u32 = 0x00EB6325; // #2563EB
+const CLR_BLUE_DARK: u32 = 0x00C94F1E; // #1E4FC9 (pressed state)
+const CLR_WHITE: u32 = 0x00FFFFFF;
+const CLR_TEXT_DARK: u32 = 0x00333333;
+
+// Window geometry
+const WIN_W: i32 = 500;
+const WIN_H: i32 = 450;
+const HEADER_H: i32 = 80;
+
+// Install steps
+const TOTAL_STEPS: usize = 7;
+const STEP_NAMES: [&str; TOTAL_STEPS] = [
+    "Validating activation key",
+    "Creating directories",
+    "Downloading content-filter-agent.exe",
+    "Downloading content-filter-watchdog.exe",
+    "Writing configuration",
+    "Installing services",
+    "Starting services",
+];
+
+// ---------------------------------------------------------------------------
+// Application state (stored via GWLP_USERDATA on the main window)
+// ---------------------------------------------------------------------------
+
+struct AppState {
+    hinstance: HMODULE,
+    // Header (always visible)
+    lbl_title: HWND,
+    lbl_subtitle: HWND,
+    // Screen 1 -- Welcome
+    lbl_key: HWND,
+    edit_key: HWND,
+    btn_next: HWND,
+    // Screen 2 -- Installing
+    lbl_steps: [HWND; TOTAL_STEPS],
+    progress: HWND,
+    // Screen 3 -- Done
+    lbl_complete: HWND,
+    lbl_device: HWND,
+    btn_finish: HWND,
+    // GDI resources
+    font_title: HFONT,
+    font_subtitle: HFONT,
+    font_normal: HFONT,
+    font_heading: HFONT,
+    white_brush: HBRUSH,
+    blue_brush: HBRUSH,
+    // Runtime state
+    screen: u32,
+    device_id: String,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            hinstance: HMODULE::default(),
+            lbl_title: HWND::default(),
+            lbl_subtitle: HWND::default(),
+            lbl_key: HWND::default(),
+            edit_key: HWND::default(),
+            btn_next: HWND::default(),
+            lbl_steps: [HWND::default(); TOTAL_STEPS],
+            progress: HWND::default(),
+            lbl_complete: HWND::default(),
+            lbl_device: HWND::default(),
+            btn_finish: HWND::default(),
+            font_title: HFONT::default(),
+            font_subtitle: HFONT::default(),
+            font_normal: HFONT::default(),
+            font_heading: HFONT::default(),
+            white_brush: HBRUSH::default(),
+            blue_brush: HBRUSH::default(),
+            screen: 1,
+            device_id: String::new(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
 
 fn wide(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    OsStr::new(s)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
 }
 
-fn main() {
-    if !is_elevated() {
-        relaunch_elevated();
-        return;
+fn is_valid_uuid(s: &str) -> bool {
+    let s = s.trim();
+    if s.len() != 36 {
+        return false;
     }
-
-    unsafe { run_gui() };
+    let parts: Vec<&str> = s.split('-').collect();
+    if parts.len() != 5 {
+        return false;
+    }
+    let expected = [8, 4, 4, 4, 12];
+    parts
+        .iter()
+        .zip(expected.iter())
+        .all(|(p, &len)| p.len() == len && p.chars().all(|c| c.is_ascii_hexdigit()))
 }
+
+fn make_font(height: i32, weight: i32) -> HFONT {
+    let mut lf = LOGFONTW::default();
+    lf.lfHeight = height;
+    lf.lfWeight = weight;
+    lf.lfQuality = FONT_QUALITY(5); // CLEARTYPE_QUALITY
+    let face = wide("Segoe UI");
+    let n = face.len().min(32);
+    lf.lfFaceName[..n].copy_from_slice(&face[..n]);
+    unsafe { CreateFontIndirectW(&lf) }
+}
+
+// ---------------------------------------------------------------------------
+// Admin privilege check
+// ---------------------------------------------------------------------------
 
 fn is_elevated() -> bool {
-    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows::Win32::Security::{
+        GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+    };
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     unsafe {
-        let mut token = windows::Win32::Foundation::HANDLE::default();
+        let mut token = HANDLE::default();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
             return false;
         }
@@ -52,359 +183,386 @@ fn is_elevated() -> bool {
             token,
             TokenElevation,
             Some(&mut elevation as *mut _ as *mut _),
-            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            mem::size_of::<TOKEN_ELEVATION>() as u32,
             &mut len,
         );
-        let _ = windows::Win32::Foundation::CloseHandle(token);
+        let _ = CloseHandle(token);
         ok.is_ok() && elevation.TokenIsElevated != 0
     }
 }
 
-fn relaunch_elevated() {
-    let exe = std::env::current_exe().unwrap_or_default();
-    let exe_w = wide(&exe.to_string_lossy());
-    let verb = wide("runas");
-    unsafe {
-        windows::Win32::UI::Shell::ShellExecuteW(
-            HWND::default(),
-            PCWSTR(verb.as_ptr()),
-            PCWSTR(exe_w.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
-    }
-}
-
-unsafe fn run_gui() {
-    let instance = GetModuleHandleW(PCWSTR::null()).unwrap();
-    let class_name = wide("ShalomKarrSetup");
-
-    let wc = WNDCLASSEXW {
-        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-        lpfnWndProc: Some(wnd_proc),
-        hInstance: instance.into(),
-        hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-        hbrBackground: HBRUSH(
-            (windows::Win32::Graphics::Gdi::COLOR_WINDOW.0 + 1) as *mut _
-        ),
-        lpszClassName: PCWSTR(class_name.as_ptr()),
-        ..Default::default()
-    };
-    RegisterClassExW(&wc);
-
-    let title = wide("ShalomKarr Filter Setup");
-    let hwnd = CreateWindowExW(
-        WINDOW_EX_STYLE::default(),
-        PCWSTR(class_name.as_ptr()),
-        PCWSTR(title.as_ptr()),
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT,
-        CW_USEDEFAULT,
-        480,
-        340,
-        HWND::default(),
-        HMENU::default(),
-        instance,
-        None,
-    )
-    .unwrap();
-
-    let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
-
-    let mut msg = MSG::default();
-    while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
-        let _ = TranslateMessage(&msg);
-        DispatchMessageW(&msg);
-    }
-}
-
-unsafe extern "system" fn wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    match msg {
-        WM_CREATE => {
-            create_controls(hwnd);
-            LRESULT(0)
-        }
-        WM_COMMAND => {
-            let id = (wparam.0 & 0xFFFF) as i32;
-            let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
-            if id == IDC_INSTALL_BTN && code == 0 {
-                on_install_click(hwnd);
-            }
-            LRESULT(0)
-        }
-        WM_INSTALL_DONE => {
-            set_status(hwnd, "Installation complete! You can close this window.");
-            enable_button(hwnd, true);
-            LRESULT(0)
-        }
-        WM_INSTALL_FAIL => {
-            set_status(hwnd, "Installation failed. Check the activation key and try again.");
-            enable_button(hwnd, true);
-            LRESULT(0)
-        }
-        WM_DESTROY => {
-            PostQuitMessage(0);
-            LRESULT(0)
-        }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-    }
-}
-
-unsafe fn create_controls(hwnd: HWND) {
-    let instance = GetModuleHandleW(PCWSTR::null()).unwrap();
-
-    let mut lf = LOGFONTW::default();
-    lf.lfHeight = -16;
-    lf.lfWeight = 400;
-    let face = wide("Segoe UI");
-    lf.lfFaceName[..face.len().min(32)].copy_from_slice(&face[..face.len().min(32)]);
-    let font = CreateFontIndirectW(&lf);
-
-    let mut lf_bold = lf;
-    lf_bold.lfWeight = 700;
-    lf_bold.lfHeight = -20;
-    let font_title = CreateFontIndirectW(&lf_bold);
-
-    let title_label = create_static(hwnd, instance, "ShalomKarr Filter", 30, 20, 400, 32);
-    SendMessageW(title_label, WM_SETFONT, WPARAM(font_title.0 as usize), LPARAM(1));
-
-    let desc = create_static(
-        hwnd,
-        instance,
-        "Enter your activation key from the account page to connect this device.",
-        30,
-        60,
-        420,
-        40,
-    );
-    SendMessageW(desc, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
-
-    let key_label = create_static(hwnd, instance, "Activation Key:", 30, 115, 140, 24);
-    SendMessageW(key_label, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
-
-    let edit_class = wide("EDIT");
-    let key_edit = CreateWindowExW(
-        WS_EX_CLIENTEDGE,
-        PCWSTR(edit_class.as_ptr()),
-        PCWSTR::null(),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-        30,
-        140,
-        400,
-        28,
-        hwnd,
-        HMENU(IDC_KEY_EDIT as _),
-        instance, // HMODULE auto-converts to HINSTANCE
-        None,
-    )
-    .unwrap();
-    SendMessageW(key_edit, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
-
-    let btn_class = wide("BUTTON");
-    let btn_text = wide("Install");
-    let btn = CreateWindowExW(
-        WINDOW_EX_STYLE::default(),
-        PCWSTR(btn_class.as_ptr()),
-        PCWSTR(btn_text.as_ptr()),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
-        30,
-        185,
-        400,
-        36,
-        hwnd,
-        HMENU(IDC_INSTALL_BTN as _),
-        instance, // HMODULE auto-converts to HINSTANCE
-        None,
-    )
-    .unwrap();
-    SendMessageW(btn, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
-
-    let status_label = create_static(hwnd, instance, "", 30, 235, 400, 48);
-    SendMessageW(status_label, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
-    SetWindowLongW(status_label, GWL_ID, IDC_STATUS_LABEL);
-}
+// ---------------------------------------------------------------------------
+// UI creation helpers
+// ---------------------------------------------------------------------------
 
 unsafe fn create_static(
     parent: HWND,
-    instance: HMODULE,
+    inst: HMODULE,
     text: &str,
     x: i32,
     y: i32,
     w: i32,
     h: i32,
+    extra: u32,
 ) -> HWND {
-    let class = wide("STATIC");
+    let cls = wide("STATIC");
     let txt = wide(text);
     CreateWindowExW(
         WINDOW_EX_STYLE::default(),
-        PCWSTR(class.as_ptr()),
+        PCWSTR(cls.as_ptr()),
         PCWSTR(txt.as_ptr()),
-        WS_CHILD | WS_VISIBLE,
+        WINDOW_STYLE(WS_CHILD.0 | extra),
         x,
         y,
         w,
         h,
         parent,
         HMENU::default(),
-        instance,
+        inst,
         None,
     )
-    .unwrap()
+    .unwrap_or_default()
 }
 
-unsafe fn set_status(hwnd: HWND, text: &str) {
-    let label = GetDlgItem(hwnd, IDC_STATUS_LABEL).unwrap();
+unsafe fn create_owner_button(
+    parent: HWND,
+    inst: HMODULE,
+    text: &str,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    id: i32,
+) -> HWND {
+    let cls = wide("BUTTON");
     let txt = wide(text);
-    SetWindowTextW(label, PCWSTR(txt.as_ptr())).unwrap();
+    CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        PCWSTR(cls.as_ptr()),
+        PCWSTR(txt.as_ptr()),
+        // BS_OWNERDRAW = 0x000B
+        WINDOW_STYLE(WS_CHILD.0 | WS_TABSTOP.0 | 0x000B),
+        x,
+        y,
+        w,
+        h,
+        parent,
+        HMENU(id as _),
+        inst,
+        None,
+    )
+    .unwrap_or_default()
 }
 
-unsafe fn enable_button(hwnd: HWND, enable: bool) {
-    let btn = GetDlgItem(hwnd, IDC_INSTALL_BTN).unwrap();
-    let style = GetWindowLongW(btn, GWL_STYLE) as u32;
-    let new_style = if enable {
-        style & !WS_DISABLED.0
-    } else {
-        style | WS_DISABLED.0
+unsafe fn set_ctrl_font(ctrl: HWND, font: HFONT) {
+    SendMessageW(ctrl, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
+}
+
+unsafe fn show_screen(state: &AppState, screen: u32) {
+    let sw = |h: HWND, vis: bool| {
+        let _ = ShowWindow(h, if vis { SW_SHOW } else { SW_HIDE });
     };
-    SetWindowLongW(btn, GWL_STYLE, new_style as i32);
-    let _ = windows::Win32::Graphics::Gdi::InvalidateRect(btn, None, true);
+
+    // Screen 1 -- Welcome
+    let s1 = screen == 1;
+    sw(state.lbl_key, s1);
+    sw(state.edit_key, s1);
+    sw(state.btn_next, s1);
+
+    // Screen 2 -- Installing
+    let s2 = screen == 2;
+    for h in &state.lbl_steps {
+        sw(*h, s2);
+    }
+    sw(state.progress, s2);
+
+    // Screen 3 -- Done
+    let s3 = screen == 3;
+    sw(state.lbl_complete, s3);
+    sw(state.lbl_device, s3);
+    sw(state.btn_finish, s3);
+
 }
 
-unsafe fn get_edit_text(hwnd: HWND, id: i32) -> String {
-    let edit = GetDlgItem(hwnd, id).unwrap();
-    let len = GetWindowTextLengthW(edit) as usize;
-    if len == 0 {
-        return String::new();
+unsafe fn create_controls(hwnd: HWND, state: &mut AppState) {
+    let inst = state.hinstance;
+
+    // ---- Fonts ----
+    state.font_title = make_font(-28, 700);
+    state.font_subtitle = make_font(-15, 400);
+    state.font_normal = make_font(-15, 400);
+    state.font_heading = make_font(-22, 700);
+
+    // ---- Brushes ----
+    state.white_brush = CreateSolidBrush(COLORREF(CLR_WHITE));
+    state.blue_brush = CreateSolidBrush(COLORREF(CLR_BLUE));
+
+    // ---- Header (always visible) ----
+    // SS_CENTER = 0x0001
+    state.lbl_title = create_static(
+        hwnd,
+        inst,
+        "ShalomKarr Filter",
+        0,
+        15,
+        WIN_W,
+        34,
+        WS_VISIBLE.0 | 0x0001,
+    );
+    set_ctrl_font(state.lbl_title, state.font_title);
+
+    state.lbl_subtitle = create_static(
+        hwnd,
+        inst,
+        "Protect your browsing experience",
+        0,
+        50,
+        WIN_W,
+        20,
+        WS_VISIBLE.0 | 0x0001,
+    );
+    set_ctrl_font(state.lbl_subtitle, state.font_subtitle);
+
+    // ---- Screen 1: Welcome ----
+    state.lbl_key = create_static(hwnd, inst, "Activation Key", 100, 130, 300, 20, 0x0001);
+    set_ctrl_font(state.lbl_key, state.font_normal);
+
+    let edit_cls = wide("EDIT");
+    state.edit_key = CreateWindowExW(
+        WS_EX_CLIENTEDGE,
+        PCWSTR(edit_cls.as_ptr()),
+        PCWSTR::null(),
+        // ES_AUTOHSCROLL = 0x0080
+        WINDOW_STYLE(WS_CHILD.0 | WS_TABSTOP.0 | 0x0080),
+        100,
+        158,
+        300,
+        30,
+        hwnd,
+        HMENU(ID_EDIT_KEY as _),
+        inst,
+        None,
+    )
+    .unwrap_or_default();
+    set_ctrl_font(state.edit_key, state.font_normal);
+
+    state.btn_next = create_owner_button(hwnd, inst, "Next", 190, 370, 120, 42, ID_BTN_NEXT);
+    set_ctrl_font(state.btn_next, state.font_normal);
+
+    // ---- Screen 2: Installing ----
+    for i in 0..TOTAL_STEPS {
+        // SS_NOPREFIX = 0x0080
+        state.lbl_steps[i] = create_static(
+            hwnd,
+            inst,
+            "",
+            50,
+            100 + (i as i32) * 28,
+            400,
+            22,
+            0x0080,
+        );
+        set_ctrl_font(state.lbl_steps[i], state.font_normal);
     }
-    let mut buf = vec![0u16; len + 1];
-    GetWindowTextW(edit, &mut buf);
-    String::from_utf16_lossy(&buf[..len])
+
+    let pb_cls = wide("msctls_progress32");
+    state.progress = CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        PCWSTR(pb_cls.as_ptr()),
+        PCWSTR::null(),
+        // PBS_SMOOTH = 0x0001
+        WINDOW_STYLE(WS_CHILD.0 | 0x0001),
+        50,
+        316,
+        400,
+        24,
+        hwnd,
+        HMENU(ID_PROGRESS as _),
+        inst,
+        None,
+    )
+    .unwrap_or_default();
+    SendMessageW(state.progress, PBM_SETRANGE32, WPARAM(0), LPARAM(100));
+
+    // ---- Screen 3: Done ----
+    state.lbl_complete =
+        create_static(hwnd, inst, "Installation Complete!", 0, 140, WIN_W, 32, 0x0001);
+    set_ctrl_font(state.lbl_complete, state.font_heading);
+
+    state.lbl_device = create_static(hwnd, inst, "", 30, 200, WIN_W - 60, 100, 0x0001);
+    set_ctrl_font(state.lbl_device, state.font_normal);
+
+    state.btn_finish =
+        create_owner_button(hwnd, inst, "Finish", 190, 370, 120, 42, ID_BTN_FINISH);
+    set_ctrl_font(state.btn_finish, state.font_normal);
+
+    // Show the first screen
+    show_screen(state, 1);
 }
 
-unsafe fn on_install_click(hwnd: HWND) {
-    let key = get_edit_text(hwnd, IDC_KEY_EDIT).trim().to_string();
-    if key.is_empty() {
-        set_status(hwnd, "Please enter your activation key.");
-        return;
+// ---------------------------------------------------------------------------
+// Owner-drawn button painting
+// ---------------------------------------------------------------------------
+
+unsafe fn draw_owner_button(lparam: LPARAM, state: &AppState) {
+    let dis = &*(lparam.0 as *const DRAWITEMSTRUCT);
+    let pressed = dis.itemState.0 & 0x0001 != 0; // ODS_SELECTED
+
+    // Blue fill (darker when pressed)
+    let bg = CreateSolidBrush(COLORREF(if pressed { CLR_BLUE_DARK } else { CLR_BLUE }));
+    FillRect(dis.hDC, &dis.rcItem, bg);
+    let _ = DeleteObject(bg);
+
+    // White centered text
+    SetTextColor(dis.hDC, COLORREF(CLR_WHITE));
+    SetBkMode(dis.hDC, TRANSPARENT);
+    let old_font = SelectObject(dis.hDC, HGDIOBJ(state.font_normal.0));
+
+    let label = if dis.CtlID == ID_BTN_NEXT as u32 {
+        "Next"
+    } else {
+        "Finish"
+    };
+    let mut tw: Vec<u16> = label.encode_utf16().collect();
+    let mut rc = dis.rcItem;
+    DrawTextW(
+        dis.hDC,
+        &mut tw,
+        &mut rc,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+    );
+
+    SelectObject(dis.hDC, old_font);
+
+    // Focus rectangle
+    if dis.itemState.0 & 0x0010 != 0 {
+        // ODS_FOCUS
+        let mut frc = dis.rcItem;
+        frc.left += 3;
+        frc.top += 3;
+        frc.right -= 3;
+        frc.bottom -= 3;
+        let _ = DrawFocusRect(dis.hDC, &frc);
     }
+}
 
-    enable_button(hwnd, false);
-    set_status(hwnd, "Validating activation key...");
+// ---------------------------------------------------------------------------
+// Background install thread
+// ---------------------------------------------------------------------------
 
-    let hwnd_raw = hwnd.0 as usize;
-    std::thread::spawn(move || {
-        let result = do_install(&key, hwnd_raw);
-        let msg = if result.is_ok() {
-            WM_INSTALL_DONE
-        } else {
-            WM_INSTALL_FAIL
-        };
-        unsafe {
-            let _ = PostMessageW(HWND(hwnd_raw as _), msg, WPARAM(0), LPARAM(0));
+fn install_thread(hwnd_raw: isize, key: String) {
+    match run_install(hwnd_raw, &key) {
+        Ok(()) => unsafe {
+            let _ = PostMessageW(HWND(hwnd_raw as _), WM_ALL_DONE, WPARAM(0), LPARAM(0));
+        },
+        Err(e) => {
+            let ptr = Box::into_raw(Box::new(e));
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as _),
+                    WM_INSTALL_ERR,
+                    WPARAM(0),
+                    LPARAM(ptr as isize),
+                );
+            }
         }
-    });
+    }
 }
 
-fn do_install(activation_key: &str, hwnd_raw: usize) -> Result<(), Box<dyn std::error::Error>> {
-    update_status(hwnd_raw, "Validating activation key...");
-    let device_info = validate_key(activation_key)?;
+fn post_step(hwnd_raw: isize, msg: u32, step: usize) {
+    unsafe {
+        let _ = PostMessageW(HWND(hwnd_raw as _), msg, WPARAM(step), LPARAM(0));
+    }
+    // Brief pause so the UI thread can paint the update
+    thread::sleep(Duration::from_millis(80));
+}
 
-    update_status(hwnd_raw, "Creating directories...");
-    std::fs::create_dir_all(INSTALL_DIR)?;
-    std::fs::create_dir_all(DATA_DIR)?;
+fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
+    // Step 0 -- Validate activation key
+    post_step(hwnd_raw, WM_STEP_BEGIN, 0);
+    if !is_valid_uuid(key) {
+        return Err(
+            "Invalid activation key format.\n\n\
+             Expected a UUID such as:\n\
+             12345678-1234-1234-1234-123456789abc"
+                .into(),
+        );
+    }
+    post_step(hwnd_raw, WM_STEP_DONE, 0);
 
-    update_status(hwnd_raw, "Downloading agent...");
+    // Step 1 -- Create directories
+    post_step(hwnd_raw, WM_STEP_BEGIN, 1);
+    std::fs::create_dir_all(INSTALL_DIR)
+        .map_err(|e| format!("Failed to create {}:\n{}", INSTALL_DIR, e))?;
+    std::fs::create_dir_all(DATA_DIR)
+        .map_err(|e| format!("Failed to create {}:\n{}", DATA_DIR, e))?;
+    std::fs::create_dir_all(BLOCKLISTS_DIR)
+        .map_err(|e| format!("Failed to create {}:\n{}", BLOCKLISTS_DIR, e))?;
+    post_step(hwnd_raw, WM_STEP_DONE, 1);
+
+    // Step 2 -- Download agent
+    post_step(hwnd_raw, WM_STEP_BEGIN, 2);
     download_file(
-        &format!("{RELEASE_BASE}/content-filter-agent.exe"),
-        &format!("{INSTALL_DIR}\\content-filter-agent.exe"),
+        &format!("{}/content-filter-agent.exe", DOWNLOAD_BASE),
+        &format!(r"{}\content-filter-agent.exe", INSTALL_DIR),
     )?;
+    post_step(hwnd_raw, WM_STEP_DONE, 2);
 
-    update_status(hwnd_raw, "Downloading watchdog...");
+    // Step 3 -- Download watchdog
+    post_step(hwnd_raw, WM_STEP_BEGIN, 3);
     download_file(
-        &format!("{RELEASE_BASE}/content-filter-watchdog.exe"),
-        &format!("{INSTALL_DIR}\\content-filter-watchdog.exe"),
+        &format!("{}/content-filter-watchdog.exe", DOWNLOAD_BASE),
+        &format!(r"{}\content-filter-watchdog.exe", INSTALL_DIR),
     )?;
+    post_step(hwnd_raw, WM_STEP_DONE, 3);
 
-    update_status(hwnd_raw, "Writing configuration...");
-    write_config(&device_info)?;
+    // Step 4 -- Write config.json
+    post_step(hwnd_raw, WM_STEP_BEGIN, 4);
+    write_config(key)?;
+    post_step(hwnd_raw, WM_STEP_DONE, 4);
 
-    update_status(hwnd_raw, "Installing services...");
+    // Step 5 -- Install Windows services
+    post_step(hwnd_raw, WM_STEP_BEGIN, 5);
     install_services()?;
+    post_step(hwnd_raw, WM_STEP_DONE, 5);
 
-    update_status(hwnd_raw, "Starting services...");
+    // Step 6 -- Start services
+    post_step(hwnd_raw, WM_STEP_BEGIN, 6);
     start_services()?;
+    post_step(hwnd_raw, WM_STEP_DONE, 6);
 
     Ok(())
 }
 
-fn update_status(hwnd_raw: usize, text: &str) {
-    let txt = wide(text);
-    unsafe {
-        let hwnd = HWND(hwnd_raw as _);
-        if let Ok(label) = GetDlgItem(hwnd, IDC_STATUS_LABEL) {
-            let _ = SetWindowTextW(label, PCWSTR(txt.as_ptr()));
-        }
-    }
-}
-
-#[derive(serde::Deserialize)]
-struct DeviceInfo {
-    device_id: String,
-    account_id: String,
-}
-
-fn validate_key(key: &str) -> Result<DeviceInfo, Box<dyn std::error::Error>> {
+fn download_file(url: &str, dest: &str) -> Result<(), String> {
     let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()?;
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("HTTP client error: {}", e))?;
 
     let resp = client
-        .post(&format!("{API_BASE}/api/devices/activate"))
-        .json(&serde_json::json!({
-            "activation_key": key,
-            "hostname": hostname(),
-        }))
-        .send()?;
+        .get(url)
+        .send()
+        .map_err(|e| format!("Download request failed:\n{}", e))?;
 
     if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().unwrap_or_default();
-        return Err(format!("Activation failed (HTTP {status}): {body}").into());
+        return Err(format!("Download failed: HTTP {}\n{}", resp.status(), url));
     }
 
-    Ok(resp.json()?)
-}
+    let bytes = resp
+        .bytes()
+        .map_err(|e| format!("Failed to read download body: {}", e))?;
 
-fn hostname() -> String {
-    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Unknown".into())
-}
+    std::fs::write(dest, &bytes).map_err(|e| format!("Failed to write {}:\n{}", dest, e))?;
 
-fn download_file(url: &str, dest: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()?;
-
-    let resp = client.get(url).send()?;
-    if !resp.status().is_success() {
-        return Err(format!("Download failed: HTTP {}", resp.status()).into());
-    }
-
-    let bytes = resp.bytes()?;
-    std::fs::write(dest, &bytes)?;
     Ok(())
 }
 
-fn write_config(device: &DeviceInfo) -> Result<(), Box<dyn std::error::Error>> {
+fn write_config(device_id: &str) -> Result<(), String> {
     let config = serde_json::json!({
-        "device_id": device.device_id,
-        "account_id": device.account_id,
-        "api_endpoint": API_BASE,
+        "device_id": device_id,
+        "account_id": "",
+        "api_endpoint": "https://filter.shalomkarr.com",
         "dns_upstream": "1.1.1.3",
         "categories": ["Adult", "Gambling", "Malware", "Drugs", "Proxy"],
         "whitelisted_domains": [],
@@ -416,73 +574,424 @@ fn write_config(device: &DeviceInfo) -> Result<(), Box<dyn std::error::Error>> {
         "pin_permissions": []
     });
 
+    let json = serde_json::to_string_pretty(&config).map_err(|e| format!("JSON error: {}", e))?;
+
     let path = Path::new(DATA_DIR).join("config.json");
-    std::fs::write(&path, serde_json::to_string_pretty(&config)?)?;
+    std::fs::write(&path, &json).map_err(|e| format!("Failed to write config.json:\n{}", e))?;
+
     Ok(())
 }
 
-fn install_services() -> Result<(), Box<dyn std::error::Error>> {
-    let agent_path = format!("{INSTALL_DIR}\\content-filter-agent.exe");
-    let watchdog_path = format!("{INSTALL_DIR}\\content-filter-watchdog.exe");
+fn install_services() -> Result<(), String> {
+    let agent_exe = format!(r"{}\content-filter-agent.exe", INSTALL_DIR);
+    let watchdog_exe = format!(r"{}\content-filter-watchdog.exe", INSTALL_DIR);
 
-    run_sc("create", AGENT_SVC, &agent_path, "ShalomKarr Content Filter")?;
-    run_sc(
+    run_sc(&[
         "create",
-        WATCHDOG_SVC,
-        &watchdog_path,
+        "ContentFilterAgent",
+        "binPath=",
+        &agent_exe,
+        "start=",
+        "auto",
+        "DisplayName=",
+        "ShalomKarr Content Filter",
+    ])?;
+
+    run_sc(&[
+        "create",
+        "ContentFilterWatchdog",
+        "binPath=",
+        &watchdog_exe,
+        "start=",
+        "auto",
+        "DisplayName=",
         "ShalomKarr Content Filter Watchdog",
-    )?;
+    ])?;
 
-    Command::new("sc")
-        .args(["config", AGENT_SVC, "start=", "auto"])
-        .output()?;
-    Command::new("sc")
-        .args(["config", WATCHDOG_SVC, "start=", "auto"])
-        .output()?;
+    run_sc(&[
+        "failure",
+        "ContentFilterAgent",
+        "reset=",
+        "86400",
+        "actions=",
+        "restart/5000/restart/10000/restart/30000",
+    ])?;
 
-    Command::new("sc")
-        .args([
-            "failure", AGENT_SVC, "reset=", "86400", "actions=",
-            "restart/5000/restart/10000/restart/30000",
-        ])
-        .output()?;
-    Command::new("sc")
-        .args([
-            "failure", WATCHDOG_SVC, "reset=", "86400", "actions=",
-            "restart/5000/restart/10000/restart/30000",
-        ])
-        .output()?;
+    run_sc(&[
+        "failure",
+        "ContentFilterWatchdog",
+        "reset=",
+        "86400",
+        "actions=",
+        "restart/5000/restart/10000/restart/30000",
+    ])?;
 
     Ok(())
 }
 
-fn run_sc(
-    action: &str,
-    name: &str,
-    bin_path: &str,
-    display_name: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn start_services() -> Result<(), String> {
+    run_sc(&["start", "ContentFilterWatchdog"])?;
+    run_sc(&["start", "ContentFilterAgent"])?;
+    Ok(())
+}
+
+fn run_sc(args: &[&str]) -> Result<(), String> {
     let output = Command::new("sc")
-        .args([
-            action,
-            name,
-            &format!("binPath= \"{}\"", bin_path),
-            &format!("DisplayName= \"{}\"", display_name),
-            "start=", "auto",
-        ])
-        .output()?;
+        .args(args)
+        .output()
+        .map_err(|e| format!("Failed to run sc.exe: {}", e))?;
 
     if !output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if !stderr.contains("already exists") {
-            return Err(format!("sc {action} {name} failed: {stderr}").into());
+        // Error 1073 = service already exists -- not fatal for create
+        if args.first() == Some(&"create")
+            && (stdout.contains("1073") || stderr.contains("1073"))
+        {
+            return Ok(());
         }
+        return Err(format!(
+            "sc {} {} failed:\n{}{}",
+            args.first().unwrap_or(&""),
+            args.get(1).unwrap_or(&""),
+            stdout.trim(),
+            stderr.trim()
+        ));
     }
     Ok(())
 }
 
-fn start_services() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = Command::new("sc").args(["start", WATCHDOG_SVC]).output();
-    let _ = Command::new("sc").args(["start", AGENT_SVC]).output();
-    Ok(())
+// ---------------------------------------------------------------------------
+// Window procedure
+// ---------------------------------------------------------------------------
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // --- Allocate state on first creation message ---
+    if msg == WM_NCCREATE {
+        let state = Box::new(AppState::default());
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+
+    // --- Clean up on destroy ---
+    if msg == WM_DESTROY {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
+        if !ptr.is_null() {
+            let state = Box::from_raw(ptr);
+            let _ = DeleteObject(HGDIOBJ(state.font_title.0));
+            let _ = DeleteObject(HGDIOBJ(state.font_subtitle.0));
+            let _ = DeleteObject(HGDIOBJ(state.font_normal.0));
+            let _ = DeleteObject(HGDIOBJ(state.font_heading.0));
+            let _ = DeleteObject(HGDIOBJ(state.blue_brush.0));
+            let _ = DeleteObject(HGDIOBJ(state.white_brush.0));
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        }
+        PostQuitMessage(0);
+        return LRESULT(0);
+    }
+
+    // --- Retrieve state; bail to default if not yet set ---
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
+    if ptr.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let state = &mut *ptr;
+
+    match msg {
+        // ---- Window creation: build all child controls ----
+        WM_CREATE => {
+            state.hinstance = GetModuleHandleW(PCWSTR::null()).unwrap_or_default();
+            create_controls(hwnd, state);
+            LRESULT(0)
+        }
+
+        // ---- Paint the blue header band ----
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let header = RECT {
+                left: 0,
+                top: 0,
+                right: WIN_W,
+                bottom: HEADER_H,
+            };
+            FillRect(hdc, &header, state.blue_brush);
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+
+        // ---- Static control colors ----
+        WM_CTLCOLORSTATIC => {
+            let hdc = HDC(wparam.0 as _);
+            let ctrl = HWND(lparam.0 as _);
+
+            // Header statics get white text on blue background
+            if ctrl == state.lbl_title || ctrl == state.lbl_subtitle {
+                SetTextColor(hdc, COLORREF(CLR_WHITE));
+                SetBkMode(hdc, TRANSPARENT);
+                return LRESULT(state.blue_brush.0 as isize);
+            }
+
+            // Content statics get dark text on white background
+            SetTextColor(hdc, COLORREF(CLR_TEXT_DARK));
+            SetBkMode(hdc, TRANSPARENT);
+            LRESULT(state.white_brush.0 as isize)
+        }
+
+        // ---- Edit control colors ----
+        WM_CTLCOLOREDIT => {
+            let hdc = HDC(wparam.0 as _);
+            SetBkColor(hdc, COLORREF(CLR_WHITE));
+            SetTextColor(hdc, COLORREF(CLR_TEXT_DARK));
+            LRESULT(state.white_brush.0 as isize)
+        }
+
+        // ---- Button background (for non-owner-drawn children) ----
+        WM_CTLCOLORBTN => LRESULT(state.white_brush.0 as isize),
+
+        // ---- Owner-drawn button painting ----
+        WM_DRAWITEM => {
+            draw_owner_button(lparam, state);
+            LRESULT(1)
+        }
+
+        // ---- Button clicks ----
+        WM_COMMAND => {
+            let id = (wparam.0 & 0xFFFF) as i32;
+            match id {
+                ID_BTN_NEXT => {
+                    // Read the activation key from the edit control
+                    let len = GetWindowTextLengthW(state.edit_key) as usize;
+                    let mut buf = vec![0u16; len + 1];
+                    GetWindowTextW(state.edit_key, &mut buf);
+                    let key = String::from_utf16_lossy(&buf[..len]).trim().to_string();
+
+                    if key.is_empty() {
+                        let t = wide("Please enter your activation key.");
+                        let c = wide("ShalomKarr Filter Setup");
+                        MessageBoxW(
+                            hwnd,
+                            PCWSTR(t.as_ptr()),
+                            PCWSTR(c.as_ptr()),
+                            MB_OK | MB_ICONWARNING,
+                        );
+                        return LRESULT(0);
+                    }
+
+                    // Move to screen 2
+                    state.device_id = key.clone();
+                    state.screen = 2;
+                    show_screen(state, 2);
+
+                    // Initialise step labels
+                    for i in 0..TOTAL_STEPS {
+                        let t = wide(&format!("     {}", STEP_NAMES[i]));
+                        let _ = SetWindowTextW(state.lbl_steps[i], PCWSTR(t.as_ptr()));
+                    }
+                    SendMessageW(state.progress, PBM_SETPOS, WPARAM(0), LPARAM(0));
+                    let _ = InvalidateRect(hwnd, None, true);
+
+                    // Spawn the install thread
+                    let hwnd_raw = hwnd.0 as isize;
+                    thread::spawn(move || install_thread(hwnd_raw, key));
+
+                    LRESULT(0)
+                }
+
+                ID_BTN_FINISH => {
+                    let _ = DestroyWindow(hwnd);
+                    LRESULT(0)
+                }
+
+                _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+            }
+        }
+
+        // ---- Prevent closing during installation ----
+        WM_CLOSE => {
+            if state.screen == 2 {
+                let t = wide("Installation is in progress. Please wait.");
+                let c = wide("ShalomKarr Filter Setup");
+                MessageBoxW(
+                    hwnd,
+                    PCWSTR(t.as_ptr()),
+                    PCWSTR(c.as_ptr()),
+                    MB_OK | MB_ICONINFORMATION,
+                );
+                return LRESULT(0);
+            }
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+
+        // ---- Install thread: step starting ----
+        WM_STEP_BEGIN => {
+            let step = wparam.0;
+            if step < TOTAL_STEPS {
+                let t = wide(&format!("  \u{2022}  {}...", STEP_NAMES[step]));
+                let _ = SetWindowTextW(state.lbl_steps[step], PCWSTR(t.as_ptr()));
+            }
+            LRESULT(0)
+        }
+
+        // ---- Install thread: step completed ----
+        WM_STEP_DONE => {
+            let step = wparam.0;
+            if step < TOTAL_STEPS {
+                let t = wide(&format!("  \u{2714}  {}", STEP_NAMES[step]));
+                let _ = SetWindowTextW(state.lbl_steps[step], PCWSTR(t.as_ptr()));
+                let pct = ((step + 1) * 100 / TOTAL_STEPS) as isize;
+                SendMessageW(state.progress, PBM_SETPOS, WPARAM(pct as usize), LPARAM(0));
+            }
+            LRESULT(0)
+        }
+
+        // ---- Install thread: all done ----
+        WM_ALL_DONE => {
+            state.screen = 3;
+            let info = format!(
+                "Device ID: {}\n\n\
+                 The content filter agent and watchdog\n\
+                 services have been installed and started.\n\n\
+                 This device is now protected.",
+                state.device_id
+            );
+            let t = wide(&info);
+            let _ = SetWindowTextW(state.lbl_device, PCWSTR(t.as_ptr()));
+            show_screen(state, 3);
+            let _ = InvalidateRect(hwnd, None, true);
+            LRESULT(0)
+        }
+
+        // ---- Install thread: error ----
+        WM_INSTALL_ERR => {
+            let err_ptr = lparam.0 as *mut String;
+            let err = Box::from_raw(err_ptr);
+            let body = format!(
+                "Installation failed:\n\n{}\n\nWould you like to retry?",
+                err
+            );
+            let t = wide(&body);
+            let c = wide("Installation Error");
+            let result = MessageBoxW(
+                hwnd,
+                PCWSTR(t.as_ptr()),
+                PCWSTR(c.as_ptr()),
+                MB_RETRYCANCEL | MB_ICONERROR,
+            );
+            if result == IDRETRY {
+                state.screen = 1;
+                show_screen(state, 1);
+                let _ = InvalidateRect(hwnd, None, true);
+            } else {
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+fn main() {
+    if !is_elevated() {
+        let t = wide(
+            "This installer requires administrator privileges.\n\n\
+             Please right-click the installer and select\n\
+             \"Run as administrator\".",
+        );
+        let c = wide("ShalomKarr Filter Setup");
+        unsafe {
+            MessageBoxW(
+                HWND::default(),
+                PCWSTR(t.as_ptr()),
+                PCWSTR(c.as_ptr()),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+        std::process::exit(1);
+    }
+
+    unsafe {
+        run_gui();
+    }
+}
+
+unsafe fn run_gui() {
+    // Initialise common controls (progress bar)
+    let icce = INITCOMMONCONTROLSEX {
+        dwSize: mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+        dwICC: ICC_PROGRESS_CLASS,
+    };
+    let _ = InitCommonControlsEx(&icce);
+
+    let instance = GetModuleHandleW(PCWSTR::null()).unwrap();
+    let class_name = wide("ShalomKarrFilterSetup");
+
+    let wc = WNDCLASSEXW {
+        cbSize: mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(wnd_proc),
+        hInstance: instance.into(),
+        hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+        hbrBackground: HBRUSH(GetStockObject(WHITE_BRUSH).0),
+        lpszClassName: PCWSTR(class_name.as_ptr()),
+        ..Default::default()
+    };
+    RegisterClassExW(&wc);
+
+    // Fixed-size window (no resize, no maximize)
+    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+
+    // Compute outer size for the desired 500x450 client area
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: WIN_W,
+        bottom: WIN_H,
+    };
+    let _ = AdjustWindowRect(&mut rect, style, false);
+    let outer_w = rect.right - rect.left;
+    let outer_h = rect.bottom - rect.top;
+
+    // Centre on screen
+    let sx = GetSystemMetrics(SM_CXSCREEN);
+    let sy = GetSystemMetrics(SM_CYSCREEN);
+
+    let title = wide("ShalomKarr Filter Setup");
+    let hwnd = CreateWindowExW(
+        WINDOW_EX_STYLE::default(),
+        PCWSTR(class_name.as_ptr()),
+        PCWSTR(title.as_ptr()),
+        style,
+        (sx - outer_w) / 2,
+        (sy - outer_h) / 2,
+        outer_w,
+        outer_h,
+        HWND::default(),
+        HMENU::default(),
+        instance,
+        None,
+    )
+    .unwrap();
+
+    let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+    let _ = UpdateWindow(hwnd);
+
+    // Message loop with dialog-message handling for keyboard navigation
+    let mut msg = MSG::default();
+    while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+        if !IsDialogMessageW(hwnd, &msg).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
 }
