@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -8,8 +9,9 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use tracing::info;
+use tracing::{info, warn};
 use windows::core::{BSTR, VARIANT};
+use windows::Win32::Foundation::RPC_E_TOO_LATE;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoInitializeSecurity, CoSetProxyBlanket,
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, EOAC_NONE, RPC_C_AUTHN_LEVEL_DEFAULT,
@@ -151,9 +153,14 @@ impl FilterConfig {
             let config: Self = serde_json::from_str(
                 &String::from_utf8(data).map_err(|e| ConfigError::Parse(e.to_string()))?
             ).map_err(|e| ConfigError::Parse(e.to_string()))?;
-            info!("Loaded plaintext config from installer, encrypting");
-            config.save()?;
-            let _ = fs::remove_file(&plain_path);
+            // Losing encryption is recoverable; dropping the policy would silently unfilter the PC.
+            match config.save() {
+                Ok(()) => {
+                    info!("Encrypted plaintext config from installer");
+                    let _ = fs::remove_file(&plain_path);
+                }
+                Err(e) => warn!("Using plaintext config, encryption failed: {e}"),
+            }
             return Ok(config);
         }
 
@@ -289,8 +296,16 @@ fn compute_salt(fingerprint: &str) -> [u8; SALT_LEN] {
 
 // --- Hardware Fingerprint via WMI COM ---
 
+static FINGERPRINT: Mutex<Option<String>> = Mutex::new(None);
+
 fn hardware_fingerprint() -> Result<String, ConfigError> {
-    unsafe { hardware_fingerprint_inner() }
+    let mut cached = FINGERPRINT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(fp) = cached.as_ref() {
+        return Ok(fp.clone());
+    }
+    let fp = unsafe { hardware_fingerprint_inner() }?;
+    *cached = Some(fp.clone());
+    Ok(fp)
 }
 
 unsafe fn hardware_fingerprint_inner() -> Result<String, ConfigError> {
@@ -298,7 +313,8 @@ unsafe fn hardware_fingerprint_inner() -> Result<String, ConfigError> {
         .ok()
         .map_err(|e| ConfigError::Wmi(format!("CoInitializeEx: {e}")))?;
 
-    CoInitializeSecurity(
+    // COM security is process-wide and settable once; RPC_E_TOO_LATE means it is already set.
+    match CoInitializeSecurity(
         None,
         -1,
         None,
@@ -308,8 +324,12 @@ unsafe fn hardware_fingerprint_inner() -> Result<String, ConfigError> {
         None,
         EOAC_NONE,
         None,
-    )
-    .map_err(|e| ConfigError::Wmi(format!("CoInitializeSecurity: {e}")))?;
+    ) {
+        Err(e) if e.code() != RPC_E_TOO_LATE => {
+            return Err(ConfigError::Wmi(format!("CoInitializeSecurity: {e}")));
+        }
+        _ => {}
+    }
 
     let locator: IWbemLocator =
         CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)
@@ -380,4 +400,16 @@ unsafe fn wmi_query_first(
     .map_err(|e| ConfigError::Wmi(format!("Get({property}): {e}")))?;
 
     Ok(value.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_derivation_is_repeatable_within_one_process() {
+        let first = derive_key().expect("first derivation");
+        let second = derive_key().expect("second derivation");
+        assert_eq!(first, second);
+    }
 }
