@@ -23,6 +23,12 @@ fn new_key(key_file: &Path) -> Result<()> {
     let rng = SystemRandom::new();
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ALGORITHM, &rng).map_err(|_| "could not make a key")?;
     let mut file = std::fs::File::options().write(true).create_new(true).open(key_file)?;
+    // While it is still empty: a file otherwise takes over whatever access its folder gives.
+    let access = format!("{}:F", std::env::var("USERNAME")?);
+    let locked = std::process::Command::new("icacls").arg(key_file).args(["/inheritance:r", "/grant:r", &access]).output()?;
+    if !locked.status.success() {
+        return Err("could not make the key file private, so no key was written".into());
+    }
     std::io::Write::write_all(&mut file, pkcs8.as_ref())?;
     let key = load(key_file, &rng)?;
     println!("{}", hex::encode(key.public_key().as_ref()));
