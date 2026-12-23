@@ -15,7 +15,7 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
 | Component | Language | Role |
 |-----------|----------|------|
 | `content-filter-agent.exe` | Rust (async, tokio) | Main filtering engine — DNS, WFP, process monitor, block page (HTTP + TLS), config hot-reload, logging |
-| `content-filter-watchdog.exe` | Rust (std threads) | Guardian — monitors agent, protects registry, verifies binary integrity, maintenance mode support |
+| `content-filter-watchdog.exe` | Rust (std threads) | Guardian — monitors agent, protects registry, verifies binary integrity |
 | `ShalomKarrFilterTray.exe` | Rust (Win32) | System tray app — status display, pause/resume toggle, dashboard shortcut |
 | Cloudflare Worker | TypeScript | Remote API + dashboard at `filter.shalomkarr.com` — device management, config sync, blocklists, admin/account pages |
 | `ShalomKarrFilterSetup.exe` | Rust (Win32 GUI) | Installer/uninstaller — activation key, service install, Add/Remove Programs, blocklist seeding |
@@ -32,7 +32,6 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
 - **Encrypted config** — AES-256-GCM with hardware-fingerprint-derived key on device
 - **Email notifications** — account approval/denial, device enrollment, password reset via Resend
 - **Service ACL hardening** — SDDL restricts service stop/delete to SYSTEM and Administrators only
-- **Maintenance mode** — `maintenance.flag` lets uninstaller safely stop services without watchdog restarting them
 
 ---
 
@@ -110,7 +109,7 @@ The first and most important layer. Every website visit starts with a DNS lookup
 
 ### How it works
 
-1. **On startup, all network adapters' DNS is set to 127.0.0.1** (and `::1` for IPv6) via `netsh`. Original settings are backed up and restored on shutdown. Additionally, **WFP blocks all outbound DNS** (port 53 UDP/TCP) except queries from our own process (which are permitted at a higher weight so the agent can forward to upstream). This double layer means apps that hardcode DNS servers still can't bypass the filter.
+1. **On startup, all network adapters' DNS is set to 127.0.0.1** (and `::1` for IPv6) via `netsh`. Original settings are backed up and restored on uninstall. Additionally, **WFP blocks all outbound DNS** (port 53 UDP/TCP) except queries from our own process (which are permitted at a higher weight so the agent can forward to upstream). This double layer means apps that hardcode DNS servers still can't bypass the filter.
 
 2. **Local DNS resolver** binds to `127.0.0.1:53` and handles both UDP and TCP.
 
@@ -218,9 +217,9 @@ Installed atomically in a WFP transaction on startup:
 ### Persistence and auto-repair
 
 - Rules are created as **persistent** (survive engine restarts)
-- Every **5 minutes**, the manager enumerates active rules and compares against the expected set
-- Any missing rules are reinstalled immediately
-- On service shutdown, all rules and the sublayer are **removed** (clean uninstall — internet works again)
+- Every **15 seconds**, the manager compares the installed rules with the expected set
+- If they differ, all rules are reinstalled. The same check retries when the Windows firewall service starts late
+- Rules stay in place when the service stops, so Safe Mode is not a way around them. Only uninstall removes them
 - During normal operation, the dual-service watchdog keeps the agent running, so rules stay active
 
 ### Safe wrapper
@@ -294,7 +293,8 @@ The agent's `dns::netcfg` module handles Windows adapter DNS:
 
 1. **Every 3 seconds** it checks that every connected adapter uses the filter for IPv4 and IPv6, and corrects any that does not. This covers networks joined later and settings changed by hand. No other component sets DNS.
 2. **Before the first change** to an adapter, its original setting is saved to `C:\ProgramData\ContentFilter\dns_backup.json`
-3. **On shutdown and uninstall:** every adapter that points at the filter gets its original setting back, or automatic DNS if none was saved. Adapters that are unplugged are restored too.
+3. **When the service stops**, adapters keep pointing at the filter. Without it running there is no DNS, so the PC has no internet rather than an unfiltered one
+4. **On uninstall:** every adapter that points at the filter gets its original setting back, or automatic DNS if none was saved. Adapters that are unplugged are restored too.
 
 ---
 
@@ -383,7 +383,7 @@ The watchdog computes SHA-256 of `C:\Program Files\ShalomKarr Filter\content-fil
 
 ### WFP rule lifecycle
 
-WFP filter rules are created as persistent (not tied to the engine session). During normal operation, even if the agent process crashes, the WFP rules remain active in the kernel. The 5-minute auto-repair cycle reinstalls any rules that were removed. On clean shutdown (service stop or uninstall), all rules and the sublayer are explicitly removed so internet access works normally.
+WFP filter rules are created as persistent (not tied to the engine session). During normal operation, even if the agent process crashes, the WFP rules remain active in the kernel. Every 15 seconds the agent compares the installed rules with the expected set and reinstalls them if they differ. A clean stop leaves them in place; only uninstall removes the rules and the sublayer.
 
 ### Registry protection
 
@@ -396,15 +396,6 @@ Both the agent and watchdog independently monitor and revert DNS, proxy, and hos
 - Service binaries should have restricted ACLs (deny write for non-SYSTEM)
 - Service registry keys should deny delete for non-SYSTEM
 - Recovery policy: auto-restart with 0-second delay, 3 retries
-
-### Maintenance mode
-
-The uninstaller and updater need to stop services without the watchdog restarting them. This is handled by a flag file:
-
-- **Flag path:** `C:\ProgramData\ContentFilter\maintenance.flag`
-- **Behavior:** Before restarting the agent, the watchdog checks `is_maintenance_mode()`. If the flag exists, it skips the restart
-- **Flow:** Uninstaller creates the flag → stops agent → stops watchdog → deletes services → cleans up files → schedules self-delete
-- The flag is a simple file existence check — no parsing needed
 
 ---
 
@@ -527,15 +518,15 @@ The activation key is single-use — once consumed, it's set to NULL in the data
 
 The same EXE handles uninstall when invoked with `/uninstall` or `--uninstall`:
 
-1. Creates `maintenance.flag` so watchdog stands down
-2. Stops and deletes both Windows services
-3. Kills `ShalomKarrFilterTray.exe` process
-4. Removes install directory (`C:\Program Files\ShalomKarr Filter`)
-5. Removes data directory (`C:\ProgramData\ContentFilter`)
-6. Cleans registry (uninstall key, tray Run key)
-7. Restores DNS to DHCP via `netsh`
-8. Shows completion dialog
-9. Schedules self-delete
+1. Asks for the uninstall code and has it checked (see Uninstall code below)
+2. Stops the watchdog, then the agent, and ends the tray app
+3. Runs `content-filter-agent.exe --cleanup`: original DNS back, firewall rules and certificate removed
+4. Deletes both services
+5. Removes our browser policies, and policy keys that are left empty
+6. Turns Windows features back on only if the installer turned them off
+7. Removes the data folder, Start Menu entries and registry entries, and the install folder once its window closes
+
+It can be started from Windows Settings, the Start Menu or the tray menu.
 
 ---
 

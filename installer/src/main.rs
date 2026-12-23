@@ -8,17 +8,20 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
-use windows::core::PCWSTR;
+use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
-    InitCommonControlsEx, DRAWITEMSTRUCT, ICC_PROGRESS_CLASS, INITCOMMONCONTROLSEX,
+    InitCommonControlsEx, DRAWITEMSTRUCT, EM_SETSEL, ICC_PROGRESS_CLASS, INITCOMMONCONTROLSEX,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 // ---------------------------------------------------------------------------
@@ -92,6 +95,13 @@ const EXTENSION_ID: &str = "oeimefkgdpkbmfmfdemdcdlbmhmlbjob";
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 static UNINSTALLED: AtomicBool = AtomicBool::new(false);
+
+/// Child programs must never flash a console window.
+fn hidden_command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
 
 fn step_name(step: usize) -> &'static str {
     if should_uninstall() { UNINSTALL_STEPS[step] } else { INSTALL_STEPS[step] }
@@ -342,6 +352,13 @@ unsafe fn show_screen(state: &AppState, screen: u32) {
     sw(state.lbl_device, s3);
     sw(state.btn_finish, s3);
 
+    // The keyboard goes where the user needs it, including after a retry.
+    if screen == 1 {
+        let _ = SetFocus(state.edit_key);
+        SendMessageW(state.edit_key, EM_SETSEL, WPARAM(0), LPARAM(-1));
+    } else if screen == 3 {
+        let _ = SetFocus(state.btn_finish);
+    }
 }
 
 unsafe fn create_controls(hwnd: HWND, state: &mut AppState) {
@@ -559,7 +576,13 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
                 .into(),
         );
     }
-    let activation = activate_key(key)?;
+    // Keys work once, so a retry after a later step failed must reuse the first answer.
+    static ACTIVATION: Mutex<Option<(String, ActivateResponse)>> = Mutex::new(None);
+    let mut saved = ACTIVATION.lock().unwrap();
+    if !saved.as_ref().is_some_and(|(used, _)| used == key) {
+        *saved = Some((key.to_string(), activate_key(key)?));
+    }
+    let activation = &saved.as_ref().unwrap().1;
     post_step(hwnd_raw, WM_STEP_DONE, 0);
 
     // Step 1 -- Create directories
@@ -596,25 +619,27 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
 
     // Step 4 -- Write config and seed blocklists
     post_step(hwnd_raw, WM_STEP_BEGIN, 4);
-    write_config(&activation)?;
+    write_config(activation)?;
     seed_blocklists()?;
     post_step(hwnd_raw, WM_STEP_DONE, 4);
 
     // Step 5 -- Install Windows services
     post_step(hwnd_raw, WM_STEP_BEGIN, 5);
+    // First, so the filter can be removed even if a later step fails.
+    register_uninstaller()?;
+    create_start_menu_shortcut().unwrap_or_else(|e| {
+        tracing_note(&format!("Warning: failed to create Start Menu entry: {e}"));
+    });
     install_services()?;
     post_step(hwnd_raw, WM_STEP_DONE, 5);
 
     // Step 6 -- Start services
     post_step(hwnd_raw, WM_STEP_BEGIN, 6);
     start_services()?;
-    register_uninstaller().unwrap_or_else(|e| {
-        tracing_note(&format!("Warning: failed to register uninstaller: {e}"));
-    });
     // Register tray app to run at login for all users
     let tray_path = format!(r"{}\ShalomKarrFilterTray.exe", INSTALL_DIR);
     if Path::new(&tray_path).exists() {
-        let _ = Command::new("reg").args([
+        let _ = hidden_command("reg").args([
             "add", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
             "/v", "ShalomKarrFilter",
             "/t", "REG_SZ",
@@ -622,9 +647,6 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
             "/f",
         ]).output();
     }
-    create_start_menu_shortcut().unwrap_or_else(|e| {
-        tracing_note(&format!("Warning: failed to create Start Menu entry: {e}"));
-    });
     install_extension_policy().unwrap_or_else(|e| {
         tracing_note(&format!("Warning: failed to set extension policy: {e}"));
     });
@@ -638,7 +660,7 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
 fn protect_data_dir() -> Result<(), String> {
     let failed = || format!("Failed to protect {DATA_DIR}");
     let icacls = |args: &[&str]| {
-        let out = Command::new("icacls").args(args).creation_flags(CREATE_NO_WINDOW).output();
+        let out = hidden_command("icacls").args(args).output();
         if out.is_ok_and(|o| o.status.success()) { Ok(()) } else { Err(failed()) }
     };
     let is_link = |path: &Path| std::fs::symlink_metadata(path).map_or(true, |m| m.file_attributes() & 0x400 != 0);
@@ -735,16 +757,16 @@ fn seed_blocklists() -> Result<(), String> {
 fn register_uninstaller() -> Result<(), String> {
     let exe_path = std::env::current_exe()
         .map_err(|e| format!("Cannot determine exe path: {e}"))?;
-    let exe_str = exe_path.to_string_lossy();
-    let _uninstall_cmd = format!("\"{}\" /uninstall", exe_str);
 
     // Copy installer to install dir for uninstall
     let dest = format!(r"{}\ShalomKarrFilterSetup.exe", INSTALL_DIR);
-    let _ = std::fs::copy(&exe_path, &dest);
+    if !exe_path.to_string_lossy().eq_ignore_ascii_case(&dest) {
+        std::fs::copy(&exe_path, &dest).map_err(|e| format!("Failed to copy the uninstaller: {e}"))?;
+    }
     let uninstall_cmd_installed = format!("\"{}\" /uninstall", dest);
 
     let key_path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter";
-    let output = Command::new("reg")
+    let output = hidden_command("reg")
         .args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayName", "/t", "REG_SZ", "/d", "ShalomKarr Filter", "/f"])
         .output()
         .map_err(|e| format!("reg add failed: {e}"))?;
@@ -752,12 +774,12 @@ fn register_uninstaller() -> Result<(), String> {
         return Err("Failed to register DisplayName".into());
     }
 
-    let _ = Command::new("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "UninstallString", "/t", "REG_SZ", "/d", &uninstall_cmd_installed, "/f"]).output();
-    let _ = Command::new("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayIcon", "/t", "REG_SZ", "/d", &dest, "/f"]).output();
-    let _ = Command::new("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "Publisher", "/t", "REG_SZ", "/d", "ShalomKarr", "/f"]).output();
-    let _ = Command::new("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayVersion", "/t", "REG_SZ", "/d", "0.4.0", "/f"]).output();
-    let _ = Command::new("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "NoModify", "/t", "REG_DWORD", "/d", "1", "/f"]).output();
-    let _ = Command::new("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "NoRepair", "/t", "REG_DWORD", "/d", "1", "/f"]).output();
+    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "UninstallString", "/t", "REG_SZ", "/d", &uninstall_cmd_installed, "/f"]).output();
+    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayIcon", "/t", "REG_SZ", "/d", &dest, "/f"]).output();
+    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "Publisher", "/t", "REG_SZ", "/d", "ShalomKarr", "/f"]).output();
+    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayVersion", "/t", "REG_SZ", "/d", "0.4.0", "/f"]).output();
+    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "NoModify", "/t", "REG_DWORD", "/d", "1", "/f"]).output();
+    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "NoRepair", "/t", "REG_DWORD", "/d", "1", "/f"]).output();
 
     Ok(())
 }
@@ -782,12 +804,12 @@ fn authorize_uninstall(code: &str) -> Result<(), String> {
 
 fn stop_service(name: &str, exe: &str) -> Result<(), String> {
     let stopped = || {
-        Command::new("sc").args(["query", name]).creation_flags(CREATE_NO_WINDOW).output().map_or(false, |o| {
+        hidden_command("sc").args(["query", name]).output().map_or(false, |o| {
             let text = String::from_utf8_lossy(&o.stdout).into_owned();
             text.contains("STOPPED") || text.contains("1060")
         })
     };
-    let _ = Command::new("sc").args(["stop", name]).creation_flags(CREATE_NO_WINDOW).output();
+    let _ = hidden_command("sc").args(["stop", name]).output();
     for _ in 0..30 {
         if stopped() {
             return Ok(());
@@ -795,18 +817,18 @@ fn stop_service(name: &str, exe: &str) -> Result<(), String> {
         thread::sleep(Duration::from_secs(1));
     }
     // Windows restarts a killed service unless its recovery actions are cleared first.
-    let _ = Command::new("sc").args(["failure", name, "reset=", "0", "actions=", ""]).creation_flags(CREATE_NO_WINDOW).output();
-    let _ = Command::new("taskkill").args(["/F", "/IM", exe]).creation_flags(CREATE_NO_WINDOW).output();
+    let _ = hidden_command("sc").args(["failure", name, "reset=", "0", "actions=", ""]).output();
+    let _ = hidden_command("taskkill").args(["/F", "/IM", exe]).output();
     thread::sleep(Duration::from_secs(2));
     if stopped() { Ok(()) } else { Err(format!("{name} could not be stopped.")) }
 }
 
 fn reg_delete(args: &[&str]) {
-    let _ = Command::new("reg").arg("delete").args(args).arg("/f").creation_flags(CREATE_NO_WINDOW).output();
+    let _ = hidden_command("reg").arg("delete").args(args).arg("/f").output();
 }
 
 fn reg_read(key: &str, value: &str) -> Option<String> {
-    let out = Command::new("reg").args(["query", key, "/v", value]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
+    let out = hidden_command("reg").args(["query", key, "/v", value]).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     Some(text.split_once("REG_SZ")?.1.lines().next()?.trim().to_string())
 }
@@ -831,12 +853,11 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<(), String> {
     // The watchdog goes first: it would restart the agent and put the filter's DNS back.
     stop_service("ContentFilterWatchdog", "content-filter-watchdog.exe")?;
     stop_service("ContentFilterAgent", "content-filter-agent.exe")?;
-    let _ = Command::new("taskkill").args(["/F", "/IM", "ShalomKarrFilterTray.exe"]).creation_flags(CREATE_NO_WINDOW).output();
+    let _ = hidden_command("taskkill").args(["/F", "/IM", "ShalomKarrFilterTray.exe"]).output();
     next(hwnd_raw);
 
-    let cleaned = Command::new(format!(r"{INSTALL_DIR}\content-filter-agent.exe"))
+    let cleaned = hidden_command(format!(r"{INSTALL_DIR}\content-filter-agent.exe"))
         .arg("--cleanup")
-        .creation_flags(CREATE_NO_WINDOW)
         .status();
     if !cleaned.is_ok_and(|s| s.success()) {
         return Err("Some internet settings could not be restored.".into());
@@ -844,7 +865,7 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<(), String> {
     next(hwnd_raw);
 
     for name in ["ContentFilterAgent", "ContentFilterWatchdog"] {
-        let _ = Command::new("sc").args(["delete", name]).creation_flags(CREATE_NO_WINDOW).output();
+        let _ = hidden_command("sc").args(["delete", name]).output();
     }
     next(hwnd_raw);
 
@@ -868,11 +889,25 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<(), String> {
 
 /// This program runs from the install folder, so the folder can only go after it exits.
 fn remove_install_dir_after_exit() {
-    let _ = Command::new("cmd")
+    let _ = hidden_command("cmd")
         .raw_arg(format!(r#"/C ping -n 4 127.0.0.1 >nul & rd /s /q "{INSTALL_DIR}""#))
         .current_dir(r"C:\")
-        .creation_flags(CREATE_NO_WINDOW)
         .spawn();
+}
+
+/// Removes a policy key and its parents as long as they hold nothing.
+fn remove_empty_keys(key: &str) {
+    let mut key = key;
+    while !key.ends_with(r"\Policies") && !key.ends_with(r"\Policies\Microsoft") {
+        let query = hidden_command("reg").args(["query", key]).output();
+        // A missing key also fails the query; its parents may still need removing.
+        if query.is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty()) {
+            return;
+        }
+        reg_delete(&[key]);
+        let Some((parent, _)) = key.rsplit_once('\\') else { return };
+        key = parent;
+    }
 }
 
 fn remove_extension_policy() {
@@ -890,10 +925,12 @@ fn remove_extension_policy() {
             reg_delete(&[&list, "/v", "1"]);
         }
         reg_delete(&[key, "/v", "DnsOverHttpsMode"]);
+        remove_empty_keys(&list);
     }
     for key in [r"HKLM\SOFTWARE\Policies\Mozilla\Firefox", r"HKLM\SOFTWARE\Policies\Zen\Zen"] {
         reg_delete(&[key, "/v", "ExtensionSettings"]);
         reg_delete(&[&format!(r"{key}\DNSOverHTTPS")]);
+        remove_empty_keys(key);
     }
 }
 
@@ -915,7 +952,7 @@ fn install_extension_policy() -> Result<(), String> {
         r"HKLM\SOFTWARE\Policies\Opera Software\Opera\ExtensionInstallForcelist",
     ];
     for policy_path in &chromium_policies {
-        let _ = Command::new("reg").args([
+        let _ = hidden_command("reg").args([
             "add", policy_path,
             "/v", "1",
             "/t", "REG_SZ", "/d", &force_install_value, "/f",
@@ -929,14 +966,14 @@ fn install_extension_policy() -> Result<(), String> {
         r#"{{"{}": {{"installation_mode": "force_installed", "install_url": "{}"}}}}"#,
         gecko_id, xpi_url
     );
-    let _ = Command::new("reg").args([
+    let _ = hidden_command("reg").args([
         "add", r"HKLM\SOFTWARE\Policies\Mozilla\Firefox",
         "/v", "ExtensionSettings",
         "/t", "REG_SZ", "/d", &ext_settings, "/f",
     ]).output();
 
     // Zen (Firefox-based): same ExtensionSettings format
-    let _ = Command::new("reg").args([
+    let _ = hidden_command("reg").args([
         "add", r"HKLM\SOFTWARE\Policies\Zen\Zen",
         "/v", "ExtensionSettings",
         "/t", "REG_SZ", "/d", &ext_settings, "/f",
@@ -951,7 +988,7 @@ fn install_extension_policy() -> Result<(), String> {
         r"HKLM\SOFTWARE\Policies\Opera Software\Opera",
     ];
     for policy_path in &chromium_doh_policies {
-        let _ = Command::new("reg").args([
+        let _ = hidden_command("reg").args([
             "add", policy_path,
             "/v", "DnsOverHttpsMode",
             "/t", "REG_SZ", "/d", "off", "/f",
@@ -959,21 +996,21 @@ fn install_extension_policy() -> Result<(), String> {
     }
 
     // Firefox DoH disable
-    let _ = Command::new("reg").args([
+    let _ = hidden_command("reg").args([
         "add", r"HKLM\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS",
         "/v", "Enabled", "/t", "REG_DWORD", "/d", "0", "/f",
     ]).output();
-    let _ = Command::new("reg").args([
+    let _ = hidden_command("reg").args([
         "add", r"HKLM\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS",
         "/v", "Locked", "/t", "REG_DWORD", "/d", "1", "/f",
     ]).output();
 
     // Zen DoH disable
-    let _ = Command::new("reg").args([
+    let _ = hidden_command("reg").args([
         "add", r"HKLM\SOFTWARE\Policies\Zen\Zen\DNSOverHTTPS",
         "/v", "Enabled", "/t", "REG_DWORD", "/d", "0", "/f",
     ]).output();
-    let _ = Command::new("reg").args([
+    let _ = hidden_command("reg").args([
         "add", r"HKLM\SOFTWARE\Policies\Zen\Zen\DNSOverHTTPS",
         "/v", "Locked", "/t", "REG_DWORD", "/d", "1", "/f",
     ]).output();
@@ -982,10 +1019,9 @@ fn install_extension_policy() -> Result<(), String> {
 }
 
 fn dism(args: &[&str]) -> String {
-    Command::new("dism")
+    hidden_command("dism")
         .args(["/online", "/english"])
         .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default()
@@ -1007,9 +1043,8 @@ fn disable_bypass_features() {
         }
         if !disabled.iter().any(|f| f == feature) {
             disabled.push(feature.to_string());
-            let _ = Command::new("reg")
+            let _ = hidden_command("reg")
                 .args(["add", UNINSTALL_KEY, "/v", FEATURES_VALUE, "/t", "REG_SZ", "/d", &disabled.join(","), "/f"])
-                .creation_flags(CREATE_NO_WINDOW)
                 .output();
         }
         dism(&["/disable-feature", &name, "/norestart"]);
@@ -1038,12 +1073,25 @@ fn create_start_menu_shortcut() -> Result<(), String> {
     std::fs::write(&shortcut, "[InternetShortcut]\nURL=https://filter.shalomkarr.com/admin/index.html\n")
         .map_err(|e| format!("Failed to write shortcut: {e}"))?;
 
-    Ok(())
+    let target = wide(&format!(r"{INSTALL_DIR}\ShalomKarrFilterSetup.exe"));
+    let path = wide(&format!(r"{start_dir}\Uninstall ShalomKarr Filter.lnk"));
+    let arguments = wide("/uninstall");
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let save = || -> windows::core::Result<()> {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetPath(PCWSTR(target.as_ptr()))?;
+            link.SetArguments(PCWSTR(arguments.as_ptr()))?;
+            link.cast::<IPersistFile>()?.Save(PCWSTR(path.as_ptr()), true)
+        };
+        save().map_err(|e| format!("Failed to write the uninstall shortcut: {e}"))
+    }
 }
 
 fn install_services() -> Result<(), String> {
-    let agent_exe = format!(r"{}\content-filter-agent.exe", INSTALL_DIR);
-    let watchdog_exe = format!(r"{}\content-filter-watchdog.exe", INSTALL_DIR);
+    // Quoted, because Windows would otherwise also try C:\Program.exe.
+    let agent_exe = format!(r#""{INSTALL_DIR}\content-filter-agent.exe""#);
+    let watchdog_exe = format!(r#""{INSTALL_DIR}\content-filter-watchdog.exe""#);
 
     run_sc(&[
         "create",
@@ -1089,13 +1137,13 @@ fn install_services() -> Result<(), String> {
 }
 
 fn start_services() -> Result<(), String> {
-    run_sc(&["start", "ContentFilterWatchdog"])?;
     run_sc(&["start", "ContentFilterAgent"])?;
+    run_sc(&["start", "ContentFilterWatchdog"])?;
     Ok(())
 }
 
 fn run_sc(args: &[&str]) -> Result<(), String> {
-    let output = Command::new("sc")
+    let output = hidden_command("sc")
         .args(args)
         .output()
         .map_err(|e| format!("Failed to run sc.exe: {}", e))?;
@@ -1107,6 +1155,10 @@ fn run_sc(args: &[&str]) -> Result<(), String> {
         if args.first() == Some(&"create")
             && (stdout.contains("1073") || stderr.contains("1073"))
         {
+            return Ok(());
+        }
+        // Error 1056 = already running, for example because the watchdog started it
+        if args.first() == Some(&"start") && stdout.contains("1056") {
             return Ok(());
         }
         return Err(format!(
@@ -1228,7 +1280,12 @@ unsafe extern "system" fn wnd_proc(
 
         // ---- Button clicks ----
         WM_COMMAND => {
-            let id = (wparam.0 & 0xFFFF) as i32;
+            // Enter arrives as IDOK.
+            let id = match (wparam.0 & 0xFFFF) as i32 {
+                1 if state.screen == 1 => ID_BTN_NEXT,
+                1 if state.screen == 3 => ID_BTN_FINISH,
+                id => id,
+            };
             match id {
                 ID_BTN_NEXT => {
                     // Read the activation key from the edit control

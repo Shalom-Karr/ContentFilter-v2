@@ -44,7 +44,34 @@ pub struct BlocklistManager {
     whitelist_only: RwLock<bool>,
 }
 
+/// Encrypted DNS lets a browser skip the filter, so these are blocked whatever the categories are.
+/// The downloaded Proxy list covers many more; this short list works before the first download.
+const ENCRYPTED_DNS: [&str; 17] = [
+    "dns.google",
+    "cloudflare-dns.com",
+    "one.one.one.one",
+    "dns.quad9.net",
+    "doh.opendns.com",
+    "doh.familyshield.opendns.com",
+    "dns.nextdns.io",
+    "adguard-dns.com",
+    "dns.adguard.com",
+    "doh.cleanbrowsing.org",
+    "freedns.controld.com",
+    "dns.controld.com",
+    "dns.sb",
+    "dns.mullvad.net",
+    "dns0.eu",
+    "doh.pub",
+    "dns.alidns.com",
+];
+
 impl BlocklistManager {
+    pub fn block_encrypted_dns(&self) {
+        let domains = ENCRYPTED_DNS.iter().map(|d| d.to_string());
+        self.categories.write().unwrap().entry(FilterCategory::Proxy).or_default().extend(domains);
+    }
+
     pub fn new() -> Self {
         Self {
             categories: RwLock::new(HashMap::new()),
@@ -206,11 +233,15 @@ fn public_blocklist_urls(cat: FilterCategory) -> Vec<&'static str> {
         FilterCategory::SocialMedia => vec![
             "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/social/hosts",
         ],
-        FilterCategory::Drugs => vec![],
+        FilterCategory::Drugs => vec![
+            "https://raw.githubusercontent.com/blocklistproject/Lists/master/drugs.txt",
+        ],
         FilterCategory::Streaming => vec![],
         FilterCategory::Gaming => vec![],
         FilterCategory::Violence => vec![],
-        FilterCategory::Proxy => vec![],
+        FilterCategory::Proxy => vec![
+            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/doh-vpn-proxy-bypass-onlydomains.txt",
+        ],
     }
 }
 
@@ -237,8 +268,10 @@ pub async fn download_public_blocklists(dir: &Path, categories: &[FilterCategory
         }
 
         let path = dir.join(category_filename(cat));
+        // The list itself can be a starter file from the installer, so its date says nothing.
+        let stamp = path.with_extension("downloaded");
         if path.exists() {
-            if let Ok(meta) = std::fs::metadata(&path) {
+            if let Ok(meta) = std::fs::metadata(&stamp) {
                 if let Ok(modified) = meta.modified() {
                     let age = std::time::SystemTime::now()
                         .duration_since(modified)
@@ -298,6 +331,7 @@ pub async fn download_public_blocklists(dir: &Path, categories: &[FilterCategory
                 warn!(category = ?cat, error = %e, "Failed to write blocklist file");
             } else {
                 info!(category = ?cat, count, "Saved merged blocklist");
+                let _ = std::fs::write(&stamp, "");
                 changed = true;
             }
         }
@@ -365,6 +399,14 @@ mod tests {
         live.replace_with(next);
         assert!(live.is_blocked("www.github.com").is_some());
         assert!(live.is_blocked("old.example").is_none());
+    }
+
+    #[test]
+    fn encrypted_dns_is_blocked_without_any_list() {
+        let lists = BlocklistManager::new();
+        lists.block_encrypted_dns();
+        assert!(lists.is_blocked("mozilla.cloudflare-dns.com").is_some());
+        assert!(lists.is_blocked("www.cloudflare.com").is_none());
     }
 
     #[test]

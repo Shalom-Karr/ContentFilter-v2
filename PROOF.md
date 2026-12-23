@@ -6,12 +6,34 @@ Points are taken from the phase headings of the build plan.
 | # | Acceptance point | Status | Date | Build | Evidence |
 |---|---|---|---|---|---|
 | 1 | Signed install, no warnings | Not done | | | |
-| 2 | Dashboard control within 2 minutes | Not done | | | |
-| 3 | Holds against a non-admin user | Not done | | | |
-| 4 | Uninstall needs a code and leaves nothing behind | Not done | | | |
+| 2 | Dashboard control within 2 minutes | Windows 11 partly, Windows 10 not run | 2026-12-23 | 39e2837 | Run A below |
+| 3 | Holds against a non-admin user | Windows 11 partly, Windows 10 not run | 2026-12-23 | see run B | Run B below |
+| 4 | Uninstall needs a code and leaves nothing behind | Windows 11 run, Windows 10 not run | 2026-12-23 | see run B | Run B below |
 | 5 | Signed self-update with rollback | Not done | | | |
 | 6 | Every README feature works | Not done | | | |
 | 7 | 5 PCs, 14 days, no failures | Not started | | | |
+
+## VM runs
+
+Fresh Windows 11 Enterprise Evaluation (build 26100) in VirtualBox, restored from a clean snapshot before each run. The build was unsigned and used a local test server, not the live one. The built-in Administrator account was enabled for the test tooling. Scripts: `tests/vm/`.
+
+### Run A: dashboard changes, as seen by the signed-in user opening the site
+| Change | On the PC after |
+|---|---|
+| Block a site / unblock it | 22 s / 25 s |
+| Allow a blocked site / stop allowing it | 29 s / 30 s |
+| Category off / on | 30 s / 26 s |
+| Pause 30 minutes / resume | 33 s / 30 s |
+| Pause 2 minutes | 29 s, then ended by itself |
+
+Changes were sent through the API the dashboard uses, not by clicking. Not run: PIN changes, changes made while the PC is offline.
+
+### Run B: attacks, reboot, uninstall (build: the commit that adds this section)
+- A standard account failed at all 21 attempts to stop, change, delete, rename or switch off the filter (`tests/vm/kid.ps1`). All 13 encrypted DNS services tested were blocked.
+- After a reboot both services ran and sites were still blocked.
+- Uninstall from the Start Menu entry: a wrong code was refused and the filter kept running; the dashboard code removed it.
+- Before and after comparison of services, DNS, certificates, hosts file, tasks, Windows features, program folders, Start Menu, policies and firewall filters: 4 differences, none with our name. Two are public root certificates (SSL.com, GlobalSign), two are empty Microsoft policy keys (`PeerDist`, `IPSec\Policy\Local`). They look like Windows' own activity; a control run without the filter has not been done.
+- Not run: Safe Mode, VPN apps, portable browsers, network switching, sleep, and self-repair timed after damage by an administrator.
 
 ## Gap list (code audit, 2026-12-23, commit 25ef245)
 
@@ -26,12 +48,11 @@ Points are taken from the phase headings of the build plan.
 - The dashboard has no controls for `whitelist_only` or `blocked_apps`.
 
 ### 3. Tamper resistance
-- Services do not run in Safe Mode.
-- `C:\ProgramData\ContentFilter` is now limited to SYSTEM and administrators by the installer. Not yet checked on a PC.
-- WFP, process monitor and registry guard are implemented but have not been tested against the bypass script. 
+- A blocked site still opens when a program connects to its real address without asking DNS. Closing this needs filtering by the site name inside the connection.
+- Services do not run in Safe Mode. DNS and firewall settings are meant to stay in place there, but this has not been tested.
+- The process monitor and proxy guard have not been tested.
 
 ### 4. Uninstall
-- Code-protected uninstall is written and its server side is tested, but it has not run on a PC. The before/after snapshot comparison is still to do.
 - Installing overwrites any Firefox or Zen `ExtensionSettings` policy already on the PC, and uninstall deletes it instead of restoring it.
 - Uninstall needs the server. A PC whose device was deleted from the dashboard cannot be uninstalled with a code.
 
@@ -57,6 +78,10 @@ Points are taken from the phase headings of the build plan.
 - 2026-12-23: the firewall layer never started, because it was opened with an authentication mode Windows refuses. After the fix, 65 rules were present in the VM, and DNS lookups sent straight to outside servers failed.
 - 2026-12-23: blocked sites failed with "could not be resolved" instead of showing the block page, because IPv6 lookups were answered with an IPv4 record.
 - 2026-12-23: dashboard changes took up to 3 minutes to show, and some never did in that time, because Windows kept old DNS answers. Its cache is now cleared before the PC confirms a change. In the Windows 11 VM, block, allow, category, pause and resume changes took 22 to 33 seconds as seen by a non-admin user, against a local test server.
+- 2026-12-23: the full gambling list was not downloaded for the first 24 hours, because the installer's 10-site starter file looked freshly downloaded. The Drugs and Proxy categories were on by default but had no list.
+- 2026-12-23: 9 of 13 encrypted DNS services tested from a non-admin account got past the filter. They are now blocked by name.
+- 2026-12-23: setup sometimes stopped with "service is already running" because the watchdog had started the agent first. That left no way to uninstall, and Retry failed because the activation key was already used.
+- 2026-12-23: every normal shutdown put the old DNS back and deleted the firewall rules, so Safe Mode would have been unfiltered. Protection now stays until uninstall.
 - 2026-12-23: uninstall turned on WSL, Hyper-V and Windows Sandbox even on PCs that never had them.
 
 ## Corrections to the v0.3.0 test report (`screenshots/README.md`)

@@ -1,25 +1,14 @@
-use std::path::Path;
 use tracing::{error, info, warn};
 use windows::Win32::System::Services::*;
 use windows::core::PCWSTR;
 
 const AGENT_SERVICE_NAME: &str = "ContentFilterAgent";
-const MAINTENANCE_FLAG: &str = r"C:\ProgramData\ContentFilter\maintenance.flag";
 
 fn wide_string(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-pub fn is_maintenance_mode() -> bool {
-    Path::new(MAINTENANCE_FLAG).exists()
-}
-
 pub fn ensure_agent_running() -> Result<(), Box<dyn std::error::Error>> {
-    if is_maintenance_mode() {
-        info!("Maintenance mode active, skipping agent restart");
-        return Ok(());
-    }
-
     unsafe {
         let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT)?;
 

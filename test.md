@@ -470,36 +470,6 @@ The installer sets Chrome/Edge `ExtensionInstallForcelist` registry policy to au
 
 ---
 
-## Test 20: Service Clean Stop (Maintenance Mode)
-
-1. Create the maintenance flag:
-   ```powershell
-   New-Item -ItemType File -Path "C:\ProgramData\ContentFilter\maintenance.flag" -Force
-   ```
-2. Stop the agent:
-   ```powershell
-   sc.exe stop ContentFilterAgent
-   ```
-   **Screenshot** → `20a-maintenance-stop.png`
-3. Wait 15 seconds:
-   ```powershell
-   Get-Service ContentFilterAgent
-   ```
-   **Screenshot** → `20b-stays-stopped.png`
-4. Clean up — remove flag and restart:
-   ```powershell
-   Remove-Item "C:\ProgramData\ContentFilter\maintenance.flag"
-   sc.exe start ContentFilterAgent
-   ```
-   **Screenshot** → `20c-restart-after-maintenance.png`
-
-**Expected**:
-- With maintenance.flag present, watchdog does NOT restart the agent after stop
-- After removing the flag and manually starting, service runs normally
-- This is how the uninstaller safely stops services before removal
-
----
-
 ## Test 21: Add/Remove Programs Entry
 
 1. Open **Settings → Apps → Installed apps** (or Control Panel → Programs)

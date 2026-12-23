@@ -15,6 +15,7 @@ const IDM_STATUS: u32 = 1001;
 const IDM_DASHBOARD: u32 = 1002;
 const IDM_PAUSE: u32 = 1003;
 const IDM_EXIT: u32 = 1004;
+const IDM_UNINSTALL: u32 = 1005;
 
 static PAUSED: AtomicBool = AtomicBool::new(false);
 
@@ -105,6 +106,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     PAUSED.store(!was_paused, Ordering::Relaxed);
                     update_tray_tip(hwnd, !was_paused);
                 }
+                IDM_UNINSTALL => {
+                    // Asks for administrator rights and the dashboard code itself.
+                    let _ = std::process::Command::new(r"C:\Program Files\ShalomKarr Filter\ShalomKarrFilterSetup.exe")
+                        .arg("/uninstall")
+                        .spawn();
+                }
                 IDM_EXIT => {
                     let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
@@ -136,6 +143,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let pause_text = if paused { wide("Resume Filtering") } else { wide("Pause Filtering...") };
     let _ = AppendMenuW(menu, MF_STRING, IDM_PAUSE as usize, PCWSTR(pause_text.as_ptr()));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let _ = AppendMenuW(menu, MF_STRING, IDM_UNINSTALL as usize, PCWSTR(wide("Uninstall...").as_ptr()));
     let _ = AppendMenuW(menu, MF_STRING, IDM_EXIT as usize, PCWSTR(wide("Exit").as_ptr()));
 
     let mut pt = POINT::default();
@@ -165,6 +173,7 @@ fn get_status_text() -> String {
 fn check_service(name: &str) -> bool {
     std::process::Command::new("sc")
         .args(["query", name])
+        .creation_flags(0x08000000)
         .output()
         .map(|o| {
             let out = String::from_utf8_lossy(&o.stdout);

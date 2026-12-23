@@ -66,7 +66,7 @@ fn add_rule(engine: &WfpEngine, rule: &WfpRule) -> Result<usize, Error> {
     result
 }
 
-/// Used on shutdown and by uninstall. Returns true if nothing of ours is left.
+/// Used by uninstall, after the service has stopped. Returns true if nothing of ours is left.
 pub fn cleanup() -> bool {
     let Ok(engine) = WfpEngine::open() else { return false };
     let removed = engine.delete_all_filters().is_ok();
@@ -93,10 +93,8 @@ pub async fn run(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
                     Err(e) => error!(%e, "Firewall rules are not in place, will retry"),
                 }
             }
-            _ = shutdown.changed() => break,
+            // The rules stay: they must hold while the filter is not running, for example in Safe Mode.
+            _ = shutdown.changed() => return,
         }
-    }
-    if !cleanup() {
-        error!("Failed to remove firewall rules");
     }
 }

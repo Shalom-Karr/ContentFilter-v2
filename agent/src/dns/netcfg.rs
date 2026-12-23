@@ -61,7 +61,7 @@ pub fn redirect_all_adapters() -> Vec<String> {
     changes
 }
 
-pub fn restore_all_adapters() {
+fn restore_all_adapters() {
     let backup = saved_backup();
     let adapters = connected_adapters();
     for (n, family) in FAMILIES.iter().enumerate() {

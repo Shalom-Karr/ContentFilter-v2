@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::watch;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 use crate::config::FilterConfig;
 use crate::pause::PauseManager;
@@ -23,6 +23,7 @@ pub use matcher::normalize_domain;
 
 const LISTS_DIR: &str = r"C:\ProgramData\ContentFilter\blocklists";
 const ADAPTER_CHECK_INTERVAL: Duration = Duration::from_secs(3);
+const SERVER_RETRY_DELAY: Duration = Duration::from_secs(5);
 const LIST_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 fn build_blocklist(config: &FilterConfig) -> BlocklistManager {
@@ -45,6 +46,7 @@ fn build_blocklist(config: &FilterConfig) -> BlocklistManager {
     }
 
     blocklist.load_directory(Path::new(LISTS_DIR), &config.categories);
+    blocklist.block_encrypted_dns();
 
     info!(
         domains = blocklist.domain_count(),
@@ -73,28 +75,27 @@ pub async fn run(
         DnsServer::with_cache(addr, &config.dns_upstream, lists, cache, pause, shutdown_rx.clone())
     };
     let (server, server_v6) = (server("127.0.0.1:53"), server("[::1]:53"));
-    let serve_v6 = async {
-        if let Err(e) = server_v6.run().await {
-            warn!(error = %e, "IPv6 DNS server failed");
+    let serve = |server: DnsServer| async move {
+        loop {
+            if let Err(e) = server.run().await {
+                error!(error = %e, "DNS server failed, retrying");
+            }
+            tokio::time::sleep(SERVER_RETRY_DELAY).await;
         }
-        std::future::pending::<()>().await
     };
 
     tokio::select! {
-        result = server.run() => {
-            if let Err(e) = result {
-                error!(error = %e, "DNS server failed");
-            }
-        }
-        _ = serve_v6 => {}
+        _ = serve(server) => {}
+        _ = serve(server_v6) => {}
         _ = keep_adapters_redirected() => {}
         _ = flush_on_pause_change(&pause) => {}
         _ = keep_policy_current(&shared, &blocklist) => {}
         _ = shutdown_rx.changed() => {}
     }
 
-    info!("DNS filter stopping, restoring network DNS");
-    netcfg::restore_all_adapters();
+    // Adapters keep pointing here, so Safe Mode or a stopped service means no internet rather than
+    // an unfiltered one. Only uninstall restores them.
+    info!("DNS filter stopped");
 }
 
 async fn flush_on_pause_change(pause: &PauseManager) {

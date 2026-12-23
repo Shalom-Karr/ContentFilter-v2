@@ -233,6 +233,11 @@ async fn handle_query(
 
     debug!(domain = %domain, "DNS query");
 
+    // Firefox turns its own encrypted DNS off when this name has no address.
+    if domain.eq_ignore_ascii_case("use-application-dns.net") {
+        return Ok(build_empty_response(packet, id, question_end));
+    }
+
     if !pause.is_paused().await {
         if let Some(category) = blocklist.is_blocked(&domain) {
             info!(domain = %domain, category = ?category, "Blocked");
@@ -333,28 +338,28 @@ fn encode_domain_name(domain: &str) -> Vec<u8> {
     out
 }
 
-/// Sends IPv4 lookups to the block page. Other types get a valid empty answer: Windows treats an
-/// IPv4 record in reply to an IPv6 question as a failed lookup, and the block page never opens.
-fn build_blocked_response(query: &[u8], id: u16, question_end: usize) -> Vec<u8> {
-    let answers = u8::from(query[question_end - 4..question_end - 2] == DNS_TYPE_A.to_be_bytes());
+fn build_empty_response(query: &[u8], id: u16, question_end: usize) -> Vec<u8> {
     let mut resp = Vec::with_capacity(question_end + 16);
-
-    // Header
     resp.extend_from_slice(&id.to_be_bytes());
     resp.extend_from_slice(&[
-        0x81, 0x80, // QR=1, AA=1, RD=1, RA=1
+        0x81, 0x80, // QR=1, RD=1, RA=1
         0x00, 0x01, // QDCOUNT=1
-        0x00, answers, // ANCOUNT
+        0x00, 0x00, // ANCOUNT=0
         0x00, 0x00, // NSCOUNT=0
         0x00, 0x00, // ARCOUNT=0
     ]);
-
-    // Copy question section
     resp.extend_from_slice(&query[DNS_HEADER_LEN..question_end]);
+    resp
+}
 
-    if answers == 0 {
+/// Sends IPv4 lookups to the block page. Other types get a valid empty answer: Windows treats an
+/// IPv4 record in reply to an IPv6 question as a failed lookup, and the block page never opens.
+fn build_blocked_response(query: &[u8], id: u16, question_end: usize) -> Vec<u8> {
+    let mut resp = build_empty_response(query, id, question_end);
+    if query[question_end - 4..question_end - 2] != DNS_TYPE_A.to_be_bytes() {
         return resp;
     }
+    resp[7] = 1; // ANCOUNT
 
     // Answer: compression pointer to name at offset 12
     resp.extend_from_slice(&[0xC0, 0x0C]);
