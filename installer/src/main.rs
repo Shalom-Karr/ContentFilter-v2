@@ -3,8 +3,9 @@
 use std::ffi::OsStr;
 use std::mem;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -635,20 +636,37 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
 
 /// Only SYSTEM and administrators may open the folder: it holds the device token and the certificate key.
 fn protect_data_dir() -> Result<(), String> {
-    let contents = format!(r"{DATA_DIR}\*");
-    let commands: [&[&str]; 3] = [
-        &[DATA_DIR, "/setowner", "*S-1-5-32-544", "/T"],
-        &[DATA_DIR, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"],
-        // Files someone placed here earlier would otherwise keep their own permissions.
-        &[&contents, "/reset", "/T"],
-    ];
-    for args in commands {
+    let failed = || format!("Failed to protect {DATA_DIR}");
+    let icacls = |args: &[&str]| {
         let out = Command::new("icacls").args(args).creation_flags(CREATE_NO_WINDOW).output();
-        if !out.is_ok_and(|o| o.status.success()) {
-            return Err(format!("Failed to protect {DATA_DIR}"));
+        if out.is_ok_and(|o| o.status.success()) { Ok(()) } else { Err(failed()) }
+    };
+    let is_link = |path: &Path| std::fs::symlink_metadata(path).map_or(true, |m| m.file_attributes() & 0x400 != 0);
+
+    // Any user can create this folder before we do, with their own permissions or links inside it.
+    // Lock the folder first, so nothing can change while its contents are checked and reset.
+    if is_link(Path::new(DATA_DIR)) {
+        return Err(failed());
+    }
+    icacls(&[DATA_DIR, "/setowner", "*S-1-5-32-544"])?;
+    icacls(&[DATA_DIR, "/reset"])?;
+    icacls(&[DATA_DIR, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"])?;
+
+    let mut folders = vec![PathBuf::from(DATA_DIR)];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).map_err(|_| failed())? {
+            let path = entry.map_err(|_| failed())?.path();
+            if is_link(&path) {
+                return Err(format!("{} is a link. Remove it and try again.", path.display()));
+            }
+            if path.is_dir() {
+                folders.push(path);
+            }
         }
     }
-    Ok(())
+    let contents = format!(r"{DATA_DIR}\*");
+    icacls(&[&contents, "/setowner", "*S-1-5-32-544", "/T"])?;
+    icacls(&[&contents, "/reset", "/T"])
 }
 
 fn download_file(url: &str, dest: &str) -> Result<(), String> {
