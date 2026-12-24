@@ -117,7 +117,7 @@ export async function activateDevice(request: Request, env: Env): Promise<Respon
   const deviceToken = randomHex(32);
   const claimed = await execute(
     env.DB,
-    "UPDATE devices SET activation_key = NULL, token_hash = ?, last_heartbeat = datetime('now') WHERE id = ? AND activation_key = ?",
+    "UPDATE devices SET activation_key = NULL, token_hash = ? WHERE id = ? AND activation_key = ?",
     [await sha256Hex(deviceToken), device.id, body.activation_key]
   );
   if (!claimed.meta.changes) {
@@ -147,6 +147,7 @@ export async function getDevice(request: Request, env: Env, deviceId: string): P
     ...device,
     pin_permissions: JSON.parse(device.pin_permissions),
     settings: { ...JSON.parse(device.settings), categories: policy.categories },
+    settings_revision: await sha256Hex(device.settings),
     pin_hash: undefined,
     token_hash: undefined,
     policy_applied: device.applied_revision === revision,
@@ -164,6 +165,7 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
     max_pause_minutes?: number;
     pin_permissions?: string[];
     settings?: Record<string, unknown>;
+    settings_revision?: string;
     watch_only?: boolean;
   }>();
 
@@ -171,6 +173,9 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
   if (body.watch_only === true && (device.agent_version ?? '').localeCompare('0.5.0', undefined, { numeric: true }) < 0) {
     return jsonResponse({ error: 'Needs filter version 0.5.0. Update this PC first.' }, 409);
   }
+
+  const changed = () => jsonResponse({ error: 'These settings were changed somewhere else. Reload the page and try again.' }, 409);
+  if (body.settings !== undefined && body.settings_revision !== await sha256Hex(device.settings)) return changed();
 
   const updates: string[] = [];
   const params: unknown[] = [];
@@ -203,8 +208,15 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
     return jsonResponse({ error: 'No fields to update' }, 400);
   }
 
+  let where = 'id = ?';
   params.push(deviceId);
-  await execute(env.DB, `UPDATE devices SET ${updates.join(', ')} WHERE id = ?`, params);
+  if (body.settings !== undefined) {
+    // Another change can arrive between reading the PC above and writing it here.
+    where += ' AND settings = ?';
+    params.push(device.settings);
+  }
+  const saved = await queryOne<{ settings: string }>(env.DB, `UPDATE devices SET ${updates.join(', ')} WHERE ${where} RETURNING settings`, params);
+  if (!saved) return changed();
 
   const watch = body.watch_only;
   if (typeof watch === 'boolean' && watch !== (JSON.parse(device.settings || '{}').watch_only === true)) {
@@ -213,7 +225,7 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
     });
   }
 
-  return jsonResponse({ success: true });
+  return jsonResponse({ success: true, settings_revision: await sha256Hex(saved.settings) });
 }
 
 export async function deleteDevice(request: Request, env: Env, deviceId: string): Promise<Response> {

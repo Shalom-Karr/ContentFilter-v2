@@ -195,6 +195,55 @@ test('the new switches save one setting and keep the others', async () => {
   ]);
 });
 
+test('a change made elsewhere in the meantime is kept, and this one is saved on top of it', async () => {
+  // What the server holds. The other tab adds b.example after this page was read.
+  let stored = { blacklisted_domains: ['a.example'] }, revision = 1;
+  const base = server({});
+  let page;
+  page = await open('devices.html', (method, path) => {
+    if (path !== '/devices/d1') return base(method, path);
+    if (method !== 'PUT') return { body: { id: 'd1', settings: stored, settings_revision: revision } };
+    const body = page.calls.at(-1).body;
+    if (body.settings_revision !== revision) return { status: 409, body: { error: 'Changed' } };
+    stored = body.settings;
+    return { body: { success: true, settings_revision: ++revision } };
+  });
+  await page.act('selectDevice', 'd1');
+  stored = { blacklisted_domains: ['a.example', 'b.example'], safe_search: false };
+  revision++;
+  page.el('bl-input').value = 'c.example';
+  await page.act('addDomain', 'blacklist');
+  assert.deepEqual(stored, { blacklisted_domains: ['a.example', 'b.example', 'c.example'], safe_search: false });
+  assert.match(page.el('blacklist').innerHTML, /b\.example/);
+  await page.act('removeDomain', 'blacklist', { dataset: { domain: 'a.example' } });
+  await page.act('toggleCategory', 'Drugs', { checked: true });
+  await page.act('toggleInspection', undefined, { checked: true });
+  await page.act('toggleSetting', 'safe_search', { checked: true });
+  assert.deepEqual(stored, { blacklisted_domains: ['b.example', 'c.example'], safe_search: true, inspect_https: true, categories: ['Drugs'] });
+});
+
+test('no page says a PC is filtering before the PC said so', async () => {
+  const now = new Date().toISOString();
+  const badge = async device => {
+    const page = await open('devices.html', server({ 'GET /devices/d1': { body: { id: 'd1', settings: {}, ...device } } }));
+    await page.act('selectDevice', 'd1');
+    return page.el('filter-state').textContent;
+  };
+  assert.equal(await badge({}), 'Not installed yet');
+  assert.equal(await badge({ last_heartbeat: now }), 'Not confirmed yet');
+  assert.equal(await badge({ last_heartbeat: now, applied_revision: 'r' }), 'Filter on');
+  assert.equal(await badge({ last_heartbeat: '2020-01-01T00:00:00Z', applied_revision: 'r' }), 'Offline');
+
+  const setup = async device => {
+    const page = await open('setup.html', server({ 'GET /devices/d1': { body: { id: 'd1', ...device } } }));
+    await page.run("checkConnection('d1')");
+    return page.el('verify-status').innerHTML;
+  };
+  assert.doesNotMatch(await setup({ last_heartbeat: now }), /filtering is active/);
+  assert.doesNotMatch(await setup({ last_heartbeat: now, applied_revision: 'r', unprotected: 1 }), /filtering is active/);
+  assert.match(await setup({ last_heartbeat: now, applied_revision: 'r', unprotected: 0 }), /filtering is active/);
+});
+
 test('a code that could not be sent again is not called sent', async () => {
   const answer = status => (method, path) => path === '/auth/login' ? { body: { requires_otp: true, email: 'casey@example.test', challenge: 'c1' } }
     : { status, body: status < 400 ? {} : { error: 'Too many codes were sent. Try again in an hour.' } };

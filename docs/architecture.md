@@ -759,8 +759,8 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 | `GET` | `/api/devices` | Session | List user's devices |
 | `POST` | `/api/devices` | Session | Create device → returns activation_key |
 | `POST` | `/api/devices/activate` | None | Installer activates with key → gets device_id, account_id and device_token |
-| `GET` | `/api/devices/{id}` | Session | Get device details |
-| `PUT` | `/api/devices/{id}` | Session | Update device config (name, settings, pin_permissions, max_pause_minutes) |
+| `GET` | `/api/devices/{id}` | Session | Get device details. `settings_revision` identifies the settings in the answer |
+| `PUT` | `/api/devices/{id}` | Session | Update device config (name, settings, pin_permissions, max_pause_minutes). `settings` replaces all settings and needs the `settings_revision` it was made from. If they changed since, the answer is 409 and nothing is saved; the page then reads them again and repeats its change |
 | `DELETE` | `/api/devices/{id}` | Session | Remove device |
 | `POST` | `/api/updates` | Session | Ask PCs to update now: `{"device_ids": [...]}`, or `{}` for all of the account's PCs |
 | `PUT` | `/api/devices/{id}/pin` | Session | Set the PIN, whether it may pause, and the longest pause |

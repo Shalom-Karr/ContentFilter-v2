@@ -57,11 +57,12 @@ async function checkConnection(deviceId) {
   if (!deviceId) return;
   try {
     const device = await API.get('/devices/' + deviceId);
-    if (device.last_heartbeat) {
+    // Using the key is not enough: the PC must have reported that it applied its settings.
+    if (device.applied_revision && !device.unprotected) {
       if (pollTimer) clearInterval(pollTimer);
       document.getElementById('verify-status').innerHTML =
         '<div style="color:var(--link);font-size:1.25rem;font-weight:700;margin-bottom:.5rem">Connected!</div>' +
-        '<div style="color:var(--text-muted);font-size:.875rem">Device is online and filtering is active.<br>Last heartbeat: ' + timeAgo(device.last_heartbeat) + '</div>' +
+        '<div style="color:var(--text-muted);font-size:.875rem">This PC is online and filtering is active.<br>Last seen: ' + timeAgo(device.last_heartbeat) + '</div>' +
         '<a href="/admin/devices.html" class="btn btn-primary" style="margin-top:1rem">Go to Devices</a>';
     }
   } catch { /* keep polling */ }

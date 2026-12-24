@@ -98,6 +98,14 @@ Saved output: private repo, `tests/vm/results/2026-12-23-0.4.0/update-and-rollba
 - **Did not run:** the proxy, holds and console parts. Their script files were missing, and the log holds only PowerShell's usage text for them. So this run has nothing on Psiphon, renamed Tor, a user's proxy, ten minutes unplugged or the remote console. Safe Mode, a network switch, signed lists and uninstall are not in this output either.
 - The broken-update part was asked for at 00:41 UTC on 2026-12-24. Release v0.4.0 had been published at 00:30 UTC.
 
+### Run H: dashboard with the real server, locally (2026-12-23, the commit that adds this section)
+The pages and the Worker together in `wrangler dev` with a clean database, in Chromium at 1366 and 390 px. Not the live site. Saved output: private repo, `tests/dashboard/results/2026-12-23/`.
+- Signing up, signing in with the emailed code (read from the database) and opening nine pages worked, with no page errors and nothing refused by the content security policy.
+- The session cookie was `HttpOnly`, `Secure` and `SameSite=Strict`, and page scripts could not see it.
+- A used key alone no longer shows "filtering is active". It appeared after a simulated PC reported its settings.
+- Two tabs that each added a site at the same moment: both sites were kept, and a category change too.
+- Not run: other browsers, real emails, a real PC.
+
 ## Gap list (2026-12-23, updated for 0.4.0)
 
 ### 1. Install

@@ -33,6 +33,8 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 | D5 | Toasts "Partner denyd" / "suspendd" | DONE 264160d |
 | D6 | PIN toggles "whitelist"/"uninstall" did nothing | DONE 9acba5f server-side (only `pause` kept), 2dd03c0 in the UI |
 | D7 | Work-tools and strict-UDP switches need a UI | DONE 264160d |
+| D8 | Setup page said "filtering is active" once the key was used, before anything was installed; "Filter on" for offline PCs | DONE, 2 tests |
+| D9 | Two settings saved at the same moment: both succeed, one is lost | DONE, 2 tests. Settings carry a revision; the loser repeats its change on the newer settings |
 
 ## Agent / PC
 

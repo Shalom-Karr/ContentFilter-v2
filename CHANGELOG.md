@@ -58,6 +58,8 @@
 
 - Messages said "Partner denyd" and "Partner suspendd".
 - Signing out on the approval page did not end the session.
+- Two settings changed at the same moment, for example in two tabs, could undo each other without a word. Both are now kept.
+- The setup page said that filtering was active as soon as the key was used, before the filter was installed. A PC's page said "Filter on" for a PC that was offline or never installed. Both now wait for the PC to say so.
 - Typing a wrong current password on the account page signed you out.
 
 ### Known limits

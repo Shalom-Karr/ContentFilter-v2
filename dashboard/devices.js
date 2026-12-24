@@ -10,8 +10,8 @@ registerActions({
   getUninstallCode, addDevice, copyActivationKey, addPage, addPrivateSite, addSchedule, addApp, runTypedCommand,
   runCommand, selectDevice, addDomain, toggleCategory, toggleFileKind, removeDomain, removePage, removePrivateSite,
   removeSchedule, removeApp, pick, pickAll,
-  toggleSetting: (key, box) => saveSettings({ [key]: box.checked }),
-  toggleInspection: (_, box) => changeInspection({ inspect_https: box.checked }),
+  toggleSetting: (key, box) => saveSettings(() => ({ [key]: box.checked })),
+  toggleInspection: (_, box) => changeInspection(() => ({ inspect_https: box.checked })),
   toggleWatchOnly: (_, box) => setWatchOnly(box.checked),
   endWatchOnly: () => setWatchOnly(false),
 });
@@ -116,10 +116,14 @@ function renderDeviceState(d) {
   const badge = document.getElementById('filter-state');
   const wanted = parseSettings(d).watch_only === true;
   const watching = wanted || !!d.unprotected;
-  badge.className = `badge ${watching ? 'badge-red' : paused ? 'badge-yellow' : 'badge-green'}`;
-  badge.textContent = watching ? 'Not protected: watch-only' : paused
-    ? `Paused until ${parseDate(d.paused_until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
-    : 'Filter on';
+  const [color, text] = !d.last_heartbeat ? ['muted', 'Not installed yet']
+    : watching ? ['red', 'Not protected: watch-only']
+    : !d.applied_revision ? ['muted', 'Not confirmed yet']
+    : !isOnline(d) ? ['muted', 'Offline']
+    : paused ? ['yellow', `Paused until ${parseDate(d.paused_until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`]
+    : ['green', 'Filter on'];
+  badge.className = `badge badge-${color}`;
+  badge.textContent = text;
   document.getElementById('policy-state').textContent =
     !d.last_heartbeat ? 'The filter has not been installed on this PC yet.'
     : d.policy_applied ? 'This PC has your latest changes.'
@@ -243,20 +247,38 @@ function closeDetail() {
   currentDevice = null;
 }
 
-async function saveSettings(changes) {
+/** `change` gets the settings and gives the ones to replace. It runs again if someone else changed them meanwhile. */
+async function saveSettings(change) {
   if (!currentDevice) return false;
   const device = currentDevice;
-  const settings = { ...parseSettings(device), ...changes };
   try {
-    await API.put(`/devices/${device.id}`, { settings });
-    device.settings = settings;
+    for (let tries = 1; ; tries++) {
+      const settings = parseSettings(device);
+      Object.assign(settings, change(settings));
+      try {
+        const { settings_revision } = await API.put(`/devices/${device.id}`, { settings, settings_revision: device.settings_revision });
+        Object.assign(device, { settings, settings_revision });
+        break;
+      } catch (e) {
+        if (e.status !== 409 || tries === 3) throw e;
+        const { settings: theirs, settings_revision } = await API.get(`/devices/${device.id}`);
+        Object.assign(device, { settings: theirs, settings_revision });
+      }
+    }
     refreshDeviceState();
-    return true;
+    return currentDevice === device;
   } catch (e) {
     ToastManager.error(e.message);
     if (currentDevice === device) selectDevice(device.id);
     return false;
   }
+}
+
+// A row is found by what it says, because someone else may have changed the list.
+const added = (key, value) => settings => ({ [key]: [...new Set([...(settings[key] || []), value])] });
+function removed(key, index) {
+  const row = JSON.stringify((parseSettings(currentDevice)[key] || [])[index]);
+  return settings => ({ [key]: (settings[key] || []).filter(item => JSON.stringify(item) !== row) });
 }
 
 async function setWatchOnly(on) {
@@ -287,7 +309,7 @@ async function savePreset() {
   try { settings = presets.read(); } catch (e) { return ToastManager.error(e.message); }
   const button = document.getElementById('preset-save');
   setLoading(button, true);
-  if (await saveSettings(settings)) {
+  if (await saveSettings(() => settings)) {
     closeModal('preset-modal');
     ToastManager.success('Settings saved');
     selectDevice(currentDevice.id);
@@ -318,24 +340,25 @@ function renderInspection(settings) {
   renderRows('private-sites', settings.private_sites || [], 'No sites added.', 'data-action="removePrivateSite"');
 }
 
-async function changeInspection(changes) {
-  const saved = await saveSettings(changes);
+async function changeInspection(change) {
+  const saved = await saveSettings(change);
   if (saved) renderInspection(parseSettings(currentDevice));
   return saved;
 }
 
 function toggleFileKind(kind, { checked: on }) {
-  const kinds = (parseSettings(currentDevice).blocked_files || []).filter(k => k !== kind);
-  return changeInspection({ blocked_files: on ? [...kinds, kind] : kinds });
+  return changeInspection(settings => {
+    const kinds = (settings.blocked_files || []).filter(k => k !== kind);
+    return { blocked_files: on ? [...kinds, kind] : kinds };
+  });
 }
 
 async function addTo(key, input, value) {
-  const list = parseSettings(currentDevice)[key] || [];
-  if (await changeInspection({ [key]: [...new Set([...list, value])] })) input.value = '';
+  if (await changeInspection(added(key, value))) input.value = '';
 }
 
 function removeFrom(key, index) {
-  return changeInspection({ [key]: parseSettings(currentDevice)[key].filter((_, i) => i !== Number(index)) });
+  return changeInspection(removed(key, index));
 }
 function removePage(index) { return removeFrom('blocked_pages', index); }
 function removePrivateSite(index) { return removeFrom('private_sites', index); }
@@ -367,14 +390,12 @@ async function addSchedule() {
   });
   if (!days.length) return ToastManager.error('Pick at least one day.');
   if (start === end) return ToastManager.error('The two times must be different.');
-  const settings = parseSettings(currentDevice);
-  const schedules = [...(settings.schedules || []), { days, start, end }];
-  if (await saveSettings({ schedules, timezone: settings.timezone || MY_TIME_ZONE })) renderSchedules(schedules);
+  const change = settings => ({ schedules: [...(settings.schedules || []), { days, start, end }], timezone: settings.timezone || MY_TIME_ZONE });
+  if (await saveSettings(change)) renderSchedules(parseSettings(currentDevice).schedules);
 }
 
 async function removeSchedule(index) {
-  const schedules = (parseSettings(currentDevice).schedules || []).filter((_, i) => i !== Number(index));
-  if (await saveSettings({ schedules })) renderSchedules(schedules);
+  if (await saveSettings(removed('schedules', index))) renderSchedules(parseSettings(currentDevice).schedules);
 }
 
 function renderApps(list) {
@@ -386,16 +407,14 @@ async function addApp() {
   const name = input.value.trim().toLowerCase().replace(/^.*[\\/]/, '');
   if (!name) return;
   const app = name.endsWith('.exe') ? name : `${name}.exe`;
-  const apps = [...new Set([...(parseSettings(currentDevice).blocked_apps || []), app])];
-  if (await saveSettings({ blocked_apps: apps })) {
+  if (await saveSettings(added('blocked_apps', app))) {
     input.value = '';
-    renderApps(apps);
+    renderApps(parseSettings(currentDevice).blocked_apps);
   }
 }
 
 async function removeApp(index) {
-  const apps = (parseSettings(currentDevice).blocked_apps || []).filter((_, i) => i !== Number(index));
-  if (await saveSettings({ blocked_apps: apps })) renderApps(apps);
+  if (await saveSettings(removed('blocked_apps', index))) renderApps(parseSettings(currentDevice).blocked_apps);
 }
 
 function renderDomainList(type, domains) {
@@ -409,50 +428,31 @@ function renderDomainList(type, domains) {
   ).join('');
 }
 
+const DOMAIN_LISTS = { whitelist: 'whitelisted_domains', blacklist: 'blacklisted_domains' };
+
+async function saveDomains(type, change, done) {
+  if (!await saveSettings(change)) return false;
+  renderDomainList(type, parseSettings(currentDevice)[DOMAIN_LISTS[type]]);
+  ToastManager.success(`${done} ${type}`);
+  return true;
+}
+
 async function addDomain(type) {
-  if (!currentDevice) return;
   const input = document.getElementById(type === 'whitelist' ? 'wl-input' : 'bl-input');
   const domain = input.value.trim();
-  if (!domain) return;
-  try {
-    const settings = parseSettings(currentDevice);
-    const key = type === 'whitelist' ? 'whitelisted_domains' : 'blacklisted_domains';
-    const list = settings[key] || [];
-    list.push(domain);
-    settings[key] = list;
-    await API.put(`/devices/${currentDevice.id}`, { settings });
-    currentDevice.settings = settings;
-    input.value = '';
-    renderDomainList(type, list);
-    ToastManager.success(`Added to ${type}`);
-  } catch (e) { ToastManager.error(e.message); }
+  if (domain && await saveDomains(type, added(DOMAIN_LISTS[type], domain), 'Added to')) input.value = '';
 }
 
-async function removeDomain(type, { dataset: { domain } }) {
-  if (!currentDevice) return;
-  try {
-    const settings = parseSettings(currentDevice);
-    const key = type === 'whitelist' ? 'whitelisted_domains' : 'blacklisted_domains';
-    const list = (settings[key] || []).filter(d => d !== domain);
-    settings[key] = list;
-    await API.put(`/devices/${currentDevice.id}`, { settings });
-    currentDevice.settings = settings;
-    renderDomainList(type, list);
-    ToastManager.success(`Removed from ${type}`);
-  } catch (e) { ToastManager.error(e.message); }
+function removeDomain(type, { dataset: { domain } }) {
+  const key = DOMAIN_LISTS[type];
+  return saveDomains(type, settings => ({ [key]: (settings[key] || []).filter(d => d !== domain) }), 'Removed from');
 }
 
-async function toggleCategory(cat, { checked: enabled }) {
-  if (!currentDevice) return;
-  try {
-    const settings = parseSettings(currentDevice);
-    let cats = settings.categories || [];
-    if (enabled && !cats.includes(cat)) cats.push(cat);
-    if (!enabled) cats = cats.filter(c => c !== cat);
-    settings.categories = cats;
-    await API.put(`/devices/${currentDevice.id}`, { settings });
-    currentDevice.settings = settings;
-  } catch (e) { ToastManager.error(e.message); }
+function toggleCategory(cat, { checked: on }) {
+  return saveSettings(settings => {
+    const others = (settings.categories || []).filter(c => c !== cat);
+    return { categories: on ? [...others, cat] : others };
+  });
 }
 
 async function savePin() {

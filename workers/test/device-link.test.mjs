@@ -34,6 +34,12 @@ async function loadPresets() {
   return new Function(`${code}; return { PRESETS };`)();
 }
 
+/** As the page does it: says which settings it had read. */
+async function save(id, body) {
+  const { settings_revision } = (await call('GET', `/devices/${id}`, as('owner'))).body;
+  return call('PUT', `/devices/${id}`, as('owner'), { settings_revision, ...body });
+}
+
 const sync = (token, applied_revision) => call('POST', '/devices/sync', token, { applied_revision });
 
 before(async () => {
@@ -69,6 +75,39 @@ test('activation key works once and yields a usable token', async () => {
   assert.equal((await call('POST', '/devices/sync', null, {})).status, 401);
 });
 
+test('a PC counts as filtering only after it said so, not when its key was used', async () => {
+  const d = await newDevice('not-installed');
+  const shown = async () => (await call('GET', `/devices/${d.id}`, as('owner'))).body;
+  const active = async () => (await call('GET', '/dashboard/stats', as('owner'))).body.active_devices;
+  const others = await active();
+  assert.deepEqual([(await shown()).last_heartbeat, (await shown()).applied_revision], [null, null]);
+  const { revision } = (await sync(d.token)).body;
+  assert.equal(await active(), others + 1);
+  assert.equal((await shown()).applied_revision, null);
+  await sync(d.token, revision);
+  assert.equal((await shown()).applied_revision, revision);
+});
+
+test('two changes at the same moment cannot undo each other', async () => {
+  const d = await newDevice('two-tabs');
+  const { settings_revision } = (await call('GET', `/devices/${d.id}`, as('owner'))).body;
+  const put = body => call('PUT', `/devices/${d.id}`, as('owner'), body);
+  const both = await Promise.all([
+    put({ settings_revision, settings: { blacklisted_domains: ['a.example'] } }),
+    put({ settings_revision, settings: { blocked_apps: ['b.exe'] } }),
+  ]);
+  assert.deepEqual(both.map(r => r.status).sort(), [200, 409]);
+  // The one that lost reads again and saves on top of the other. The answer to a save is enough for the next.
+  const { settings } = (await call('GET', `/devices/${d.id}`, as('owner'))).body;
+  const again = await save(d.id, { settings: { ...settings, blacklisted_domains: ['a.example'], blocked_apps: ['b.exe'] } });
+  assert.equal(again.status, 200);
+  const next = await put({ settings_revision: again.body.settings_revision, settings: { ...settings, blacklisted_domains: ['a.example'], blocked_apps: ['b.exe', 'c.exe'] } });
+  assert.equal(next.status, 200);
+  const { policy } = (await sync(d.token)).body;
+  assert.deepEqual([policy.blacklisted_domains, policy.blocked_apps], [['a.example'], ['b.exe', 'c.exe']]);
+  assert.equal((await put({ settings: {} })).status, 409, 'a page that does not say what it had read');
+});
+
 test('a new device gets the default categories', async () => {
   const d = await newDevice('defaults');
   assert.deepEqual((await sync(d.token)).body.policy.categories, ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence']);
@@ -79,7 +118,7 @@ test('a dashboard change reaches the device and is confirmed back', async () => 
   const first = (await sync(d.token)).body.revision;
   assert.equal((await sync(d.token, first)).body.revision, first);
 
-  await call('PUT', `/devices/${d.id}`, as('owner'), {
+  await save(d.id, {
     settings: { categories: ['Adult', 'NotACategory'], blacklisted_domains: ['https://GitHub.com/x', '*.example.org'] },
   });
   const next = (await sync(d.token, first)).body;
@@ -101,7 +140,7 @@ test('safe search, schedules and apps reach the device in a usable form', async 
   assert.equal(fresh.safe_search, true);
   assert.deepEqual([fresh.schedules, fresh.utc_offset_minutes], [[], 0]);
 
-  await call('PUT', `/devices/${d.id}`, as('owner'), {
+  await save(d.id, {
     settings: {
       safe_search: false, timezone: 'Asia/Kolkata', categories: ['Dating', 'OffHours'],
       schedules: [{ days: [0, 6, 9], start: 1320, end: 360 }, { days: [1], start: 60, end: 60 }, { days: [1], start: -1, end: 5000 }, null],
@@ -115,14 +154,14 @@ test('safe search, schedules and apps reach the device in a usable form', async 
   assert.deepEqual(policy.schedules, [{ days: [0, 6], start: 1320, end: 360 }]);
   assert.deepEqual(policy.blocked_apps, ['discord.exe', 'steam.exe']);
 
-  await call('PUT', `/devices/${d.id}`, as('owner'), { settings: { timezone: 'Not/AZone' } });
+  await save(d.id, { settings: { timezone: 'Not/AZone' } });
   assert.equal((await sync(d.token)).body.policy.utc_offset_minutes, 0);
 });
 
 test('page checking is off until asked for, and its rules are cleaned up', async () => {
   const d = await newDevice('inspect');
   assert.equal((await sync(d.token)).body.policy.inspect_https, false);
-  await call('PUT', `/devices/${d.id}`, as('owner'), {
+  await save(d.id, {
     settings: {
       inspect_https: true, blocked_files: ['video', 'everything'], private_sites: ['https://Clinic.example/login'],
       blocked_pages: ['https://www.News.example//Games/', 'news.example/g%61mes', 'news.example', 'not a page', 'a.example/watch?v=X1'],
@@ -267,7 +306,7 @@ test('one request updates many PCs, but only the account\'s own', async () => {
   const [a, b, c] = [await newDevice('up-a'), await newDevice('up-b'), await newDevice('up-c')];
   const asked = async d => (await sync(d.token)).body.policy.update_requested;
   const ask = (who, body) => call('POST', '/updates', as(who), body);
-  await call('PUT', `/devices/${a.id}`, as('owner'), { settings: { blacklisted_domains: ['x.example'] } });
+  await save(a.id, { settings: { blacklisted_domains: ['x.example'] } });
   assert.equal(await asked(a), null);
 
   assert.deepEqual((await ask('stranger', { device_ids: [a.id] })).body.count, 0);
@@ -280,7 +319,7 @@ test('one request updates many PCs, but only the account\'s own', async () => {
   assert.deepEqual([await asked(a), await asked(b), await asked(c)], [first.requested_at, first.requested_at, null]);
   assert.deepEqual((await sync(a.token)).body.policy.blacklisted_domains, ['x.example']);
 
-  await call('PUT', `/devices/${a.id}`, as('owner'), { settings: { blacklisted_domains: [] } });
+  await save(a.id, { settings: { blacklisted_domains: [] } });
   assert.equal(await asked(a), first.requested_at);
 
   const state = async () => (await call('GET', '/devices', as('owner'))).body.find(d => d.id === a.id).update_state;
@@ -309,10 +348,10 @@ test('watch-only is off unless the manager turns it on, and the change is record
   await put({ watch_only: true });
   assert.equal(await wanted(), true);
   // A page opened earlier sends the settings it knows. That must not switch the mode either way.
-  await put({ settings: { categories: ['Adult'], watch_only: false } });
+  await save(d.id, { settings: { categories: ['Adult'], watch_only: false } });
   assert.equal(await wanted(), true);
-  await put({ watch_only: false, settings: { categories: ['Adult', 'Drugs'] } });
-  await put({ settings: { categories: ['Adult'], watch_only: true } });
+  await save(d.id, { watch_only: false, settings: { categories: ['Adult', 'Drugs'] } });
+  await save(d.id, { settings: { categories: ['Adult'], watch_only: true } });
   assert.equal(await wanted(), false);
   assert.deepEqual((await sync(d.token)).body.policy.categories, ['Adult']);
 
@@ -390,7 +429,7 @@ test('a PIN can only pause, and the work and call switches reach the PC', async 
   await call('PUT', `/devices/${d.id}/pin`, as('owner'), { pin: '1234', pin_permissions: ['pause', 'uninstall', 'whitelist'] });
   const before = (await sync(d.token)).body.policy;
   assert.deepEqual([before.pin_permissions, before.allow_work_tools, before.strict_udp], [['pause'], false, false]);
-  await call('PUT', `/devices/${d.id}`, as('owner'), { settings: { allow_work_tools: true, strict_udp: true } });
+  await save(d.id, { settings: { allow_work_tools: true, strict_udp: true } });
   const after = (await sync(d.token)).body.policy;
   assert.deepEqual([after.allow_work_tools, after.strict_udp], [true, true]);
   assert.equal((await call('PUT', `/devices/${d.id}/pin`, as('owner'), { max_pause_minutes: -5 })).status, 400);
