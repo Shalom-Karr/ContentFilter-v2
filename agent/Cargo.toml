@@ -16,7 +16,7 @@ hex = { workspace = true }
 rand = { workspace = true }
 
 windows-service = "0.7"
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 aes-gcm = "0.10"
 pbkdf2 = { version = "0.12", features = ["simple"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }

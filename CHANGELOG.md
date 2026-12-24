@@ -46,6 +46,7 @@
 - Names that only your own network knows, such as an office server or a printer, now open. The filter asks the network's DNS server when the public ones do not know a name, and accepts only addresses inside the network.
 - Names that belong to your office or home network no longer go to public DNS servers. They are asked at the network's own server, including one typed in by hand. Tested with local servers, not yet in a VM.
 - The watchdog no longer waits forever when the agent program hangs while it locks the filter. It ends it after 30 seconds and goes on watching.
+- The built-in SQLite, which keeps the log on the PC, goes from 3.45.0 to 3.55.0.
 - Google Translate's page proxy and the Wayback Machine are on the VPNs and proxies list. They show other sites' pages.
 - Safe search also covers Brave Search and Yandex. Startpage is sent to its safe address, but it is not confirmed that this hides explicit results.
 

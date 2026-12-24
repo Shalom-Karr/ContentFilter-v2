@@ -85,7 +85,7 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 | P5 | No VM output saved; every Run A-E is an assertion beside a script | DOING. Two outputs are saved in the private repo under tests/vm/results/ (PROOF runs F and G). Runs A-E have none, and no output records its build |
 | P6 | No PROOF entry for the release build, a fresh public-download install, or any 0.5.0 feature on a PC | DOING this VM run + the 0.5.0 run |
 | P7 | Live server runs only auth-fix-1; the challenge fix is not live | DOING deploy ONLY after the dashboard agent commits are merged into main (the new server needs the new pages, or sign-in breaks for everyone). Then back up DB, apply 0005+0006+0007 |
-| P8 | Empty v0.3.0 release published 42 s after v0.4.0 | TODO investigate, likely delete |
+| P8 | Empty v0.3.0 release published 42 s after v0.4.0 | CLOSED, on purpose: the release page says that no programs are attached, why, and to use 0.4.0. The latest release is 0.4.0 |
 | P9 | "6 of 7 failed on old code", not "5 of 6" (commit 767ee5c message) | WON'T commit message is pushed and immutable; PROOF will state 6 of 7 |
 
 ## Work-order item 5 details still open
@@ -140,7 +140,7 @@ Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and
 | V36 | v2ray, sing-box and Clash are not recognised by name | TODO |
 | V37 | "Work tools" does not allow WireGuard and OpenVPN | TODO |
 | V38 | No privacy policy | TODO |
-| V39 | The bundled SQLite is an old version | TODO. Look up which known flaws reach us, then update |
+| V39 | The bundled SQLite is an old version | DONE. Updated from 3.45.0 to 3.55.0. All Rust tests pass. Not looked up which known flaws reached us |
 | V40 | A home name such as `nas.lan` with a public IPv6 address gets "no such name" for IPv6; it should get an empty answer | TODO |
 | V41 | DNS policy table (NRPT) rules, used by some work VPNs, are blocked by the firewall | TODO |
 | V42 | Uninstalling leaves the window's folder `%LOCALAPPDATA%\ShalomKarr Filter` of each Windows user | TODO |
