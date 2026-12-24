@@ -119,7 +119,9 @@ fn restore_adapters(saved: &Path, redirected: &[(usize, String)], restore: impl 
     let backup = saved_backup(saved);
     let mut ok = true;
     for (n, id) in redirected {
-        let original = backup.get(&format!("{}/{id}", FAMILIES[*n].name)).map(String::as_str).unwrap_or("");
+        let key = format!("{}/{id}", FAMILIES[*n].name);
+        // Saved under the id in capitals. The registry, where `redirected` comes from, has small letters.
+        let original = backup.iter().find(|(saved, _)| saved.eq_ignore_ascii_case(&key)).map_or("", |(_, servers)| servers);
         ok &= restore(*n, id, original);
     }
     if ok {
@@ -487,6 +489,20 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), CHANGED.notified()).await.unwrap();
             assert!(CancelMibChangeNotify2(handle).is_ok());
         }
+    }
+
+    /// The list of adapters has the id in capitals, the registry does not.
+    #[test]
+    fn the_saved_servers_are_found_whatever_letters_the_adapters_id_has() {
+        let saved = std::env::temp_dir().join(format!("dns-backup-case-{}.json", std::process::id()));
+        std::fs::write(&saved, r#"{ "ipv4/{7CAC-AB}": "9.9.9.9", "ipv6/{7CAC-AB}": "2620:fe::fe" }"#).unwrap();
+        let given = std::cell::RefCell::new(Vec::new());
+        let redirected = [(0, "{7cac-ab}".to_string()), (1, "{7cac-ab}".to_string())];
+        assert!(restore_adapters(&saved, &redirected, |_, _, original| {
+            given.borrow_mut().push(original.to_string());
+            true
+        }));
+        assert_eq!(given.take(), ["9.9.9.9", "2620:fe::fe"]);
     }
 
     #[test]

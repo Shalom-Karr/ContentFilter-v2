@@ -19,8 +19,10 @@ Covered by unit tests and server tests. None of it has been seen in a VM yet.
 
 ### Fixed
 
+- **DNS servers typed in by hand come back when the filter is removed.** All versions before this one set the PC to automatic DNS instead, without saying so. Update to 0.5.1 before removing the filter. PCs on automatic DNS were never affected.
 - **A slow lookup** that finishes just after the rules became stricter, for example when a pause ends, no longer opens its address.
 - **Uninstall after a power cut.** The second try now also puts back a browser policy that was there before the filter with the same value as ours. What someone deleted on purpose stays deleted.
+- **Uninstall, cut off between its two services.** A power failure at that moment left a watchdog that locked the folders again, and the second try stopped with "Access is denied". The watchdog now goes first, so the code works again.
 - **Uninstall, last window.** If the PC loses power or restarts while that window is open, Windows removes the leftover program folder at the next start. A filter installed again before that is not touched.
 - **Watch-only mode.** The dashboard says that a PC has it only when the PC reports that it blocks nothing. Before, a PC that had ended the mode by itself could count as confirmed at once.
 - **Tray icon after an update.** The tray program changes to the new version by itself, about 10 minutes after the update and once its windows are closed. This works for updates from 0.5.1 on. The update to 0.5.1 itself still needs a new sign-in.

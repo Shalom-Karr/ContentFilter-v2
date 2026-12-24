@@ -940,6 +940,10 @@ fn reg_read(key: &str, value: &str) -> Option<String> {
     browser_policy::get(key, value).ok()??.as_text()
 }
 
+/// The agent last. While its service is there, an uninstall that was cut off asks for a code again, and the code unlocks
+/// what a watchdog has locked at the start of the PC.
+const SERVICES_TO_DELETE: [&str; 3] = [update::RESUME_SERVICE, "ContentFilterWatchdog", "ContentFilterAgent"];
+
 /// Returns the text for the last screen.
 fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<String, String> {
     let mut step = 0;
@@ -982,7 +986,7 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<String, String> {
     }
     next(hwnd_raw);
 
-    for name in ["ContentFilterAgent", "ContentFilterWatchdog", update::RESUME_SERVICE] {
+    for name in SERVICES_TO_DELETE {
         let _ = hidden_command("sc").args(["delete", name]).output();
     }
     next(hwnd_raw);
@@ -1580,6 +1584,12 @@ mod tests {
     fn a_running_service_is_not_stopped_and_a_missing_one_is() {
         assert!(!is_stopped("RpcSs"), "Windows cannot run without it");
         assert!(is_stopped("ContentFilterNoSuchService"));
+    }
+
+    #[test]
+    fn the_agents_service_goes_last_because_without_it_no_code_is_asked() {
+        // A watchdog that is left alone locks the folders again when the PC starts, and only a code opens them.
+        assert_eq!(SERVICES_TO_DELETE.last(), Some(&"ContentFilterAgent"));
     }
 
     #[test]
