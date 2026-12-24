@@ -141,7 +141,7 @@ Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and
 | V37 | "Work tools" does not allow WireGuard and OpenVPN | DONE in code with a test. Still to see in the VM, with a real VPN |
 | V38 | No privacy policy | DONE. `/privacy`, written from the code. The owner still has to add a private contact |
 | V39 | The bundled SQLite is an old version | DONE. Updated from 3.45.0 to 3.55.0. All Rust tests pass. Not looked up which known flaws reached us |
-| V40 | A home name such as `nas.lan` with a public IPv6 address gets "no such name" for IPv6; it should get an empty answer | DONE in code with a test. Still to see in the VM. A name whose IPv4 address is public still gets "no such name" |
+| V40 | A home name such as `nas.lan` with a public IPv6 address gets "no such name" for IPv6; it should get an empty answer | DONE. Seen in the VM (PROOF run O). A name whose IPv4 address is public still gets "no such name" |
 | V41 | DNS policy table (NRPT) rules, used by some work VPNs, are blocked by the firewall | DONE in code with a test. Still to see in the VM, with a real VPN. Only with "Work tools" on, and only for servers with a private address |
 | V42 | Uninstalling leaves the window's folder `%LOCALAPPDATA%\ShalomKarr Filter` of each Windows user | DONE. Seen in the VM on 00f5c5d: no such folder was left |
 | V43 | When the settings on the PC are damaged, the normal uninstall code fails with "The server could not check the code (HTTP 401)". The message should say to use the recovery code, which works then | DONE. The message now names the recovery code. Not yet seen in the VM |

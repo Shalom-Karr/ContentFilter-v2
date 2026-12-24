@@ -226,7 +226,13 @@ Windows 11 VM, test key, local test server. The first five points ran on 22089d6
 - **Uninstall and power cuts:** a cut while the last window was open left no program folder after the restart, and a filter installed again before that restart was not touched (V44). Browser policies of others came back on the second try of an uninstall that was cut off (V47).
 - **Fault found and fixed: DNS servers typed in by hand were lost at uninstall (V52).** On 845b119 they came back in all seven cases, also after a restart: typed in with `netsh`, with PowerShell, in the Settings app, and there with DNS over HTTPS; two servers per family; a PC updated from 0.5.0; and with the network cable out.
 - **Fault found and fixed: an uninstall cut off between its two services could not be finished.** Cut at exactly that moment, the filter now goes on blocking after the restart, and a second try removes everything. It needs a new recovery code when the PC was online in between, because the used one is replaced.
-- **Not finished when this was written:** names of an office network, programs that get around the filter, another program on the DNS port, "Work tools", an update that loses its lists, and changed release files.
+- **Names of a home or office network** (a small DNS server on another PC, typed into the VM):
+  - `nas.lan`, two names under the office's own ending, and a made-up name that only that server knew opened, also after a restart. An answer with a public address was refused, and a blocked site stayed blocked although the server gave it a private address.
+  - With "only sites on my list", such names open only when they are on the list.
+  - A name with a private IPv4 and a public IPv6 address opened (V40).
+  - In the recorded traffic, the home and office names did not go to public DNS servers, except an office name with a public address and names of no known network, as documented. The recording ended before the restart.
+  - Not shown: a one-word name such as `printer`.
+- **Not finished when this was written:** programs that get around the filter, another program on the DNS port, "Work tools", an update that loses its lists, and changed release files.
 
 The VM stood still several times, once for 34 minutes. Results from those times were thrown away and the steps repeated.
 

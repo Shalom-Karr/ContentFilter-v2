@@ -31,7 +31,7 @@ https://github.com/user-attachments/assets/478d58ba-b7c2-4224-b575-38cc358abcfb
 
 ## Features
 
-Not tried on a PC yet: names that only an office or home network knows, "Work tools", "Block unknown calls", a real printer during Full Internet Block, and Windows 10. [PROOF.md](PROOF.md) says what was.
+Not tried on a PC yet: "Work tools", "Block unknown calls", a real printer during Full Internet Block, and Windows 10. [PROOF.md](PROOF.md) says what was.
 
 - **DNS Filtering** — Local resolver on 127.0.0.1:53 and [::1]:53, enforced on every connected network, with category-based blocklists (a demo for now, see above); pause-aware (bypasses blocklist during PIN pause)
 - **WFP Network Blocking** — IPv4 AND IPv6 filters blocking VPN, Tor, known DoH servers, DoT, SSH tunnels, SOCKS, HTTP/Squid proxies, Cloudflare WARP

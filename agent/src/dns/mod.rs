@@ -235,9 +235,11 @@ mod tests {
     async fn a_program_that_took_our_port_loses_it() {
         // Alone on the address, and on every address of this PC in a way that shuts others out.
         for (ip, exclusive) in [("Loopback", false), ("Any", true)] {
+            // The server needs the number for TCP as well, where another program or Windows itself can have it.
+            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
             let script = format!(
                 "$s=[Net.Sockets.Socket]::new('InterNetwork','Dgram','Udp'); $s.ExclusiveAddressUse=${exclusive}; \
-                 $s.Bind([Net.IPEndPoint]::new([Net.IPAddress]::{ip},0)); $s.LocalEndPoint.Port; Start-Sleep 60"
+                 $s.Bind([Net.IPEndPoint]::new([Net.IPAddress]::{ip},{free})); $s.LocalEndPoint.Port; Start-Sleep 60"
             );
             let mut other = Command::new("powershell.exe")
                 .args(["-NoProfile", "-NonInteractive", "-Command", &script])
@@ -267,7 +269,8 @@ mod tests {
             serving.abort();
             let _ = other.kill();
             let _ = other.wait();
-            assert_eq!(answered, by_a_person, "{ip}");
+            let tcp = std::net::TcpListener::bind(address).err();
+            assert_eq!(answered, by_a_person, "{ip}, ended {:?}, TCP of {address}: {tcp:?}", ended.lock().unwrap());
             assert_eq!(ended.lock().unwrap().len(), usize::from(by_a_person), "{ip}");
         }
     }
