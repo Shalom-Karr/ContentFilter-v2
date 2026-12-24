@@ -41,6 +41,8 @@ struct Policy {
     #[serde(default)]
     watch_only: bool,
     #[serde(default)]
+    allow_work_tools: bool,
+    #[serde(default)]
     strict_udp: bool,
     #[serde(default)]
     schedules: Vec<Schedule>,
@@ -76,6 +78,7 @@ fn merge(current: &FilterConfig, revision: String, policy: Policy) -> FilterConf
         blocked_apps: policy.blocked_apps,
         whitelist_only: policy.whitelist_only,
         watch_only: policy.watch_only,
+        allow_work_tools: policy.allow_work_tools,
         strict_udp: policy.strict_udp,
         schedules: policy.schedules,
         utc_offset_minutes: policy.utc_offset_minutes,
@@ -326,10 +329,11 @@ mod tests {
         assert_eq!(merged.categories, [FilterCategory::Adult, FilterCategory::SocialMedia]);
         assert_eq!(merged.max_pause_minutes, 30);
         assert!(!merged.watch_only, "a server that does not know watch-only must not turn it on");
-        assert!(!merged.strict_udp);
-        let strict = RESPONSE.replacen("\"policy\": {", "\"policy\": { \"strict_udp\": true,", 1);
+        assert!(!merged.strict_udp && !merged.allow_work_tools);
+        let strict = RESPONSE.replacen("\"policy\": {", "\"policy\": { \"strict_udp\": true, \"allow_work_tools\": true,", 1);
         let resp: SyncResponse = serde_json::from_str(&strict).unwrap();
-        assert!(merge(&current, resp.revision, resp.policy).strict_udp);
+        let merged = merge(&current, resp.revision, resp.policy);
+        assert!(merged.strict_udp && merged.allow_work_tools);
         assert_eq!((merged.schedules[0].start, merged.utc_offset_minutes, merged.safe_search), (1320, -300, false));
     }
 }

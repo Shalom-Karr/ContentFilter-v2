@@ -248,7 +248,12 @@ Installed atomically in a WFP transaction on startup:
 | Block PPTP | 1723 TCP | BLOCK | PPTP VPN |
 | Block IKEv2 | 500, 4500 UDP | BLOCK | IPsec/IKEv2 VPN |
 | Block SOCKS | 1080 TCP | BLOCK | SOCKS proxy |
-| Block Tor | 9050 TCP | BLOCK | Tor SOCKS proxy |
+| Block Tor | 9050, 9150 TCP | BLOCK | Tor SOCKS proxy |
+| Block SSH | 22 TCP | BLOCK | SSH tunnels |
+| Block WARP | 2408 UDP | BLOCK | Cloudflare WARP |
+| Block web proxies | 8080, 3128 TCP | BLOCK | HTTP and Squid proxies |
+
+**`allow_work_tools`** (off unless the server sends it) leaves out the rules for SSH (22), IKEv2 (500, 4500) and L2TP (1701), for git over SSH and a VPN from work. The other rules stay, and connections still only go to addresses our DNS server handed out. The price: with SSH or such a VPN, a person who has a server elsewhere can go around the filter. Use it for someone who needs these tools for work, not for a child.
 
 ### What the list of encrypted DNS addresses adds
 

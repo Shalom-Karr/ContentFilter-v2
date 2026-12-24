@@ -54,6 +54,9 @@ pub struct FilterConfig {
     /// Never saved: after a restart the PC blocks until the server says otherwise.
     #[serde(skip)]
     pub watch_only: bool,
+    /// Leave out the firewall rules for SSH, IKEv2 and L2TP, for git and a VPN from work.
+    #[serde(default)]
+    pub allow_work_tools: bool,
     /// Also stop UDP to addresses our DNS server did not hand out. Breaks most calls and many games.
     #[serde(default)]
     pub strict_udp: bool,
@@ -160,6 +163,7 @@ impl FilterConfig {
             safe_search: true,
             whitelist_only: false,
             watch_only: false,
+            allow_work_tools: false,
             strict_udp: false,
             update_requested: None,
             inspect_https: false,

@@ -43,6 +43,7 @@
 
 ### Known limits
 
+- Git over SSH and work VPNs with IKEv2 or L2TP are blocked. The agent has a setting that allows them (`allow_work_tools`), which the dashboard does not offer yet.
 - A VPN that uses only UDP on an unusual port, from a program the filter does not know, still connects. The agent has a strict setting for this (`strict_udp`), which the dashboard does not offer yet. It breaks most calls and many games.
 - Watch-only mode lists sites and programs. Connections that only the firewall blocks, such as VPN ports, are not listed.
 - Watch-only mode ends by itself when the PC has not reached our server for 10 minutes, and comes back when it does.

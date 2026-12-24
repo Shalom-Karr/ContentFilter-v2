@@ -103,7 +103,10 @@ pub const DOH_SERVERS: [(&str, &[&str]); 16] = [
     ("doh.libredns.gr", &["116.202.176.26", "2a01:4f8:1c0c:8274::1"]),
 ];
 
-pub fn default_rules() -> Vec<WfpRule> {
+/// SSH, L2TP and IKEv2, which people also need for work.
+const WORK_PORTS: [u16; 4] = [22, 1701, 500, 4500];
+
+pub fn default_rules(allow_work_tools: bool) -> Vec<WfpRule> {
     let self_exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
@@ -186,6 +189,9 @@ pub fn default_rules() -> Vec<WfpRule> {
         (9150, WfpProtocol::Tcp, "Tor Browser"),
     ];
     for &(port, proto, name) in vpn_ports {
+        if allow_work_tools && WORK_PORTS.contains(&port) {
+            continue;
+        }
         match proto {
             WfpProtocol::Any => {
                 rules.push(
@@ -235,7 +241,7 @@ mod tests {
 
     #[test]
     fn encrypted_dns_is_blocked_by_ipv4_and_ipv6_address() {
-        let rules = default_rules();
+        let rules = default_rules(true);
         let blocked = |ip: &str| {
             let ip: IpAddr = ip.parse().unwrap();
             rules.iter().any(|r| r.ip == Some(ip) && r.port == Some(443) && r.action == WfpAction::Block)
@@ -250,9 +256,21 @@ mod tests {
     }
 
     #[test]
+    fn work_tools_open_only_their_own_ports() {
+        let blocked = |allow| {
+            let rules = default_rules(allow).into_iter().filter(|r| r.action == WfpAction::Block && r.ip.is_none());
+            rules.map(|r| (r.port.unwrap(), r.protocol.iana_number())).collect::<Vec<_>>()
+        };
+        let (all, fewer) = (blocked(false), blocked(true));
+        let opened: Vec<_> = all.iter().filter(|rule| !fewer.contains(rule)).copied().collect();
+        assert_eq!(opened, [(1701, Some(17)), (500, Some(17)), (4500, Some(17)), (22, Some(6))]);
+        assert!([53, 853, 1194, 51820, 1080, 9050].iter().all(|port| fewer.iter().any(|(p, _)| p == port)));
+    }
+
+    #[test]
     fn our_own_dns_server_can_be_reached_over_both_protocols() {
         for ip in ["127.0.0.1", "::1"] {
-            let permits = default_rules().into_iter().filter(|r| r.ip == Some(ip.parse().unwrap()) && r.port == Some(53));
+            let permits = default_rules(false).into_iter().filter(|r| r.ip == Some(ip.parse().unwrap()) && r.port == Some(53));
             assert_eq!(permits.filter(|r| r.action == WfpAction::Permit && r.weight == 15).count(), 2, "{ip}");
         }
     }

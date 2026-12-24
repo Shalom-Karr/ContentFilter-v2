@@ -25,13 +25,13 @@ fn remove_rules() -> Result<bool, Error> {
 }
 
 /// Installs the rules unless exactly the expected set is already in place. Returns true if it had to.
-fn ensure_rules(expected: &mut usize) -> Result<bool, Error> {
+fn ensure_rules(expected: &mut usize, allow_work_tools: bool) -> Result<bool, Error> {
     let engine = WfpEngine::open()?;
     if *expected > 0 && engine.our_filters()?.len() == *expected {
         return Ok(false);
     }
     engine.transaction_begin()?;
-    match replace_rules(&engine) {
+    match replace_rules(&engine, allow_work_tools) {
         Ok(count) => {
             engine.transaction_commit()?;
             *expected = count;
@@ -44,12 +44,12 @@ fn ensure_rules(expected: &mut usize) -> Result<bool, Error> {
     }
 }
 
-fn replace_rules(engine: &WfpEngine) -> Result<usize, Error> {
+fn replace_rules(engine: &WfpEngine, allow_work_tools: bool) -> Result<usize, Error> {
     engine.delete_all_filters()?;
     // Fails when a crashed run left the sublayer behind, which is fine.
     let _ = engine.add_sublayer("ShalomKarr Filter", 0x8000, true);
     let mut count = 0;
-    for rule in rules::default_rules() {
+    for rule in rules::default_rules(allow_work_tools) {
         count += add_rule(engine, &rule)?;
     }
     Ok(count)
@@ -93,6 +93,7 @@ pub fn cleanup() -> bool {
 pub async fn run(shared: &SharedConfig, shutdown: &mut tokio::sync::watch::Receiver<bool>) {
     let mut config = shared.subscribe();
     let mut expected = 0;
+    let mut allow_work_tools = false;
     let mut interval = tokio::time::interval(VERIFY_INTERVAL);
     loop {
         tokio::select! {
@@ -110,8 +111,11 @@ pub async fn run(shared: &SharedConfig, shutdown: &mut tokio::sync::watch::Recei
                     }
                     continue;
                 }
+                if std::mem::replace(&mut allow_work_tools, wanted.allow_work_tools) != wanted.allow_work_tools {
+                    expected = 0;
+                }
                 let first = expected == 0;
-                match ensure_rules(&mut expected) {
+                match ensure_rules(&mut expected, allow_work_tools) {
                     Ok(true) if first => info!(count = expected, "Firewall rules installed"),
                     Ok(true) => {
                         warn!("Firewall rules had been changed, reinstalled");
