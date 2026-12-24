@@ -11,6 +11,10 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 
 ---
 
+## Videos
+
+Short films with sound: [for the person at the PC](docs/videos/1-user.mp4) (80 s), [for the IT partner](docs/videos/2-it-partner.mp4) (90 s) and [for the owner](docs/videos/3-admin.mp4) (69 s). People, PCs and numbers in them are made up. They were made shortly before 0.5.0 was finished, so the presets, the categories and the page of a PC look a little different now.
+
 ## Features
 
 - **DNS Filtering** — Local resolver on 127.0.0.1:53 and [::1]:53, enforced on every connected network, with category-based blocklists (a demo for now, see above); pause-aware (bypasses blocklist during PIN pause)
@@ -225,7 +229,8 @@ ContentFilter-v2/
 └── docs/
     ├── architecture.md                 # Full technical deep dive
     ├── releases.md                     # One record per release: commit, hashes, tests
-    └── roles-and-access.md             # Role hierarchy, approval flow, PIN system
+    ├── roles-and-access.md             # Role hierarchy, approval flow, PIN system
+    └── videos/                         # Three short films: user, IT partner, owner
 ```
 
 ## Quick Start

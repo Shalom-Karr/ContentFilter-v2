@@ -11,6 +11,7 @@ dist/
 
 *.webm
 *.mp4
+!docs/videos/*.mp4
 
 .dev.vars*
 !.dev.vars.example
