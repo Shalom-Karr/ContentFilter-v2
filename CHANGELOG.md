@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.5.1 (not released yet)
+
+Covered by unit tests and server tests. None of it has been seen in a VM yet.
+
+### New
+
+- **Only the sites on your list, always or only at certain hours.** Each row of hours now says what happens in it: "Nothing opens" or "Only the sites on your list open". The PC does this in every mode, and where two rows overlap the stricter one counts. Under "How sites open", "Only sites on my list" now offers "Always" and "Only at certain hours", shows how many sites are on the list, and warns when it is empty.
+- Hours saved before keep doing what they did. The dashboard now says beside each row what that is.
+- The Overview of a PC and the PC's own status page say in one line what opens now, for example "Only 5 sites open until 6:00 PM". The block page says until when a site is closed because of the hour.
+- A PC with an older filter does not know the choice. The dashboard offers it only what it does anyway, and the server refuses the rest with "Needs filter version 0.5.1".
+- "No-internet hours" are now called "Set hours" in the dashboard, on the status page and in the remote console.
+- **v2ray, Xray, sing-box and Clash are closed**, also under another name. The filter recognises them by what is inside the program, and the usual programs with a window for them (v2rayN, Clash Verge, Clash for Windows, nekoray) by name.
+- **Work tools** now also allows WireGuard and OpenVPN: their programs and their usual ports. The switch stays off unless you turn it on. Someone with a VPN server of their own can use it to get around the filter.
+- With **Work tools** on, Windows can ask the DNS server of a work VPN that uses Windows' DNS policy table (NRPT), if the server has a private address.
+
+- Setup and the setup page say that the person being filtered needs a standard Windows account.
+
+### Fixed
+
+- **A slow lookup** that finishes just after the rules became stricter, for example when a pause ends, no longer opens its address.
+- **Uninstall after a power cut.** The second try now also puts back a browser policy that was there before the filter with the same value as ours. What someone deleted on purpose stays deleted.
+- **Uninstall, last window.** If the PC loses power or restarts while that window is open, Windows removes the leftover program folder at the next start. A filter installed again before that is not touched.
+- **Watch-only mode.** The dashboard says that a PC has it only when the PC reports that it blocks nothing. Before, a PC that had ended the mode by itself could count as confirmed at once.
+- **Tray icon after an update.** The tray program changes to the new version by itself, about 10 minutes after the update and once its windows are closed. This works for updates from 0.5.1 on. The update to 0.5.1 itself still needs a new sign-in.
+- **Names in a home or office network.** A name such as `nas.lan` whose IPv6 address is public gets an empty answer for IPv6 instead of "no such name", so its IPv4 address works.
+- **Update check.** An update is undone when the new version cannot save its settings, or cannot read site lists that are on the PC, and the old version had no such problem. A list that is still waiting for its download does not undo it.
+- A program that takes the filter's DNS port while the filter restarts, for example during an update, is closed, and the filter takes the port back. Before, no site opened until that program ended. The manager sees it under Activity.
+- Setup writes the tray icon's entry and the browser extension's policy before it registers the services. Before, they could be missing for good when setup was closed in its last step.
+- **Long browser settings of others.** When another product had filled the extension settings of Firefox or Zen with more than about 32,000 letters, setup could not add our extension and did not say so. It is now added beside them. Tested with a long text in the registry, not yet with a browser.
+
+### Server
+
+- **Support Mail**, a page for the super admin only. It lists mail that came to support@filter.shalomkarr.com, shows its text, and lists what the server sent from that address. It is read from Resend when the page is opened, and nothing is copied to our database. Resend keeps mail for 30 days.
+- **Families can sign up alone.** Sign-up asks "For my family" or "I look after PCs for others (IT partner)". A family starts as soon as it enters the code from the email, has at most 10 PCs, and sees only its own. The basic categories are locked for it, as for a partner, until the owner unlocks one. A family cannot pause the filter, set a PIN or turn on watch-only mode: its IT partner or the owner does that. It can end a pause or watch-only mode, and remove a PIN. Partners wait for approval as before. The owner sees families under Accounts (before: Partners) and can suspend them.
+- **Partners at chosen domains are approved by their address.** Whoever signs up as an IT partner with an address at exactly `tag.org` is approved once the emailed code is confirmed. All others are approved by the owner, as before. The sign-up page says so.
+- **An IT partner can take charge of a PC by its whole device ID.** A family's PC stays in the family's list as well. The family sees who it is and can end it. If another IT partner has the PC, the page asks once and then the PC changes hands: the earlier partner loses access at once, and their PIN, pause, uninstall codes and waiting commands stop working, and the recovery code is replaced. Settings and allowed sites stay. Everyone concerned is told, and the owner can put any approved partner in charge. PCs the owner manages cannot be taken. Apply migration 0012 before deploying.
+- The sign-up and privacy pages name one contact address.
+- Emails to families have a limit of their own: 40 a day, of which 20 for sign-ups and password resets. When it is reached, the owner and partners can still sign in. Signing in with an address that is not confirmed no longer sends codes past the daily limit.
+- **The download page, the sign-up page and the start page say that this is a beta test.**
+- A PIN can be removed on the page of the PC.
+- History stays on the server until the PC is deleted for good, and the audit log stays after that. The privacy page says so. Uninstall codes are now deleted when they end.
+- An event from a PC whose clock is more than a day ahead, or with a time that cannot be read, is stored with the time it arrived. Before, it stayed on top of the list, or could not be found.
+- **A privacy page** at `/privacy` says what a PC sends, what the server keeps, who sees it and which companies are involved. The download, sign-in, sign-up and block pages and the dashboard menu link to it.
+
 ## 0.5.0 (2026-12-24)
 
 ### Security (server, live since 2026-12-23)

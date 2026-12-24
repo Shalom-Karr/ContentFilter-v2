@@ -101,7 +101,11 @@ async fn status(config: &FilterConfig, pause: &PauseManager) -> String {
     [
         format!("Version: {}", filter_release::VERSION),
         format!("Filter: {filter}"),
-        format!("No-internet hours now: {}", yes(config.is_off_hours(chrono::Utc::now()))),
+        format!("Set hours now: {}", match config.hours_now(chrono::Utc::now()) {
+            None => "no",
+            Some((true, _)) => "yes, only the sites on the list open",
+            Some((false, _)) => "yes, nothing opens",
+        }),
         format!("Web page checking: {}", if inspect::is_active() { "on" } else { "off" }),
         format!("Sites open: {}", yes(tokio::net::lookup_host("example.com:443").await.is_ok())),
     ]

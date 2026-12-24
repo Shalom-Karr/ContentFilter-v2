@@ -1,6 +1,8 @@
 import { Env } from './types';
 
-const FROM = 'ShalomKarr Filter <support@filter.shalomkarr.com>';
+/** The one address people can write to. The pages name the same one, and a test compares them. */
+export const CONTACT = 'support@filter.shalomkarr.com';
+export const FROM = `ShalomKarr Filter <${CONTACT}>`;
 
 interface EmailOptions {
   to: string;
@@ -78,6 +80,18 @@ export function accountDeniedEmail(name: string): Omit<EmailOptions, 'to'> {
         <h2>Account Update</h2>
         <p>Hi ${escHtml(name)},</p>
         <p>Your ShalomKarr Filter account application was not approved at this time. If you believe this is an error, please reply to this email.</p>
+        <p style="color:#888; font-size:13px;">— ShalomKarr Filter</p>
+      </div>`,
+  };
+}
+
+export function noticeEmail(name: string, message: string): Omit<EmailOptions, 'to'> {
+  return {
+    subject: 'A PC in your ShalomKarr Filter account',
+    html: `
+      <div style="font-family: system-ui, sans-serif; max-width: 480px; margin: 0 auto;">
+        <p>Hi ${escHtml(name)},</p>
+        <p>${escHtml(message)}</p>
         <p style="color:#888; font-size:13px;">— ShalomKarr Filter</p>
       </div>`,
   };

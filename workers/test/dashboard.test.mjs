@@ -83,13 +83,41 @@ test('the pages work under a policy without inline scripts', () => {
 });
 
 test('every local file a page asks for exists', () => {
-  const routes = ['/account', '/download', '/admin/'];
+  const routes = ['/account', '/download', '/privacy', '/admin/'];
   for (const name of [...pages, ...scripts]) {
     for (const [, link] of read(name).matchAll(/(?:href|src)="([^"#]+)"|location\.href = '([^']+)'/g).map(m => [m[0], m[1] ?? m[2]])) {
-      if (/^https:\/\//.test(link) || routes.includes(link)) continue;
+      if (/^(https:\/\/|mailto:)/.test(link) || routes.includes(link)) continue;
       assert.match(link, /^\/admin\//, `${name}: ${link} must work from every address`);
       assert.ok(existsSync(new URL(link.slice('/admin/'.length), dir)), `${name}: ${link}`);
     }
+  }
+});
+
+test('the privacy page can be reached from every public page and from the dashboard', () => {
+  for (const name of ['download.html', 'login.html', 'register.html', 'index-block.html', 'app.js']) {
+    assert.match(read(name), /href="(?:https:\/\/filter\.shalomkarr\.com)?\/privacy"/, name);
+  }
+});
+
+test('the pages name the contact address and the automatic domains the server has', () => {
+  const source = name => readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8');
+  const [, contact] = source('email.ts').match(/CONTACT = '([^']+)'/);
+  for (const name of [...pages, ...scripts]) {
+    // Every address that is written down. The reply button takes its address from the mail.
+    for (const [, address] of read(name).matchAll(/mailto:(?!\$\{)([^"?]+)/g)) assert.equal(address, contact, name);
+  }
+  for (const name of ['register.html', 'privacy.html']) assert.ok(read(name).includes(`mailto:${contact}`), name);
+  assert.doesNotMatch(read('privacy.html'), /issues/);
+
+  const domains = [...source('auth.ts').match(/AUTO_PARTNER_DOMAINS = \[([^\]]*)\]/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
+  assert.ok(domains.length > 0);
+  const [, named] = read('register.html').match(/Addresses at (.+?) are approved automatically once the emailed code is confirmed/);
+  assert.deepEqual(named.split(/, | and /), domains);
+});
+
+test('the download, sign-up and start pages say that this is a beta test', () => {
+  for (const name of ['download.html', 'register.html', 'index.html']) {
+    assert.match(read(name), /<p class="beta"><strong>Beta testing\.<\/strong>[^<]*can miss sites or block wrong ones[^<]*Windows 11 only[^<]*Do not rely on it alone\.<\/p>/, name);
   }
 });
 

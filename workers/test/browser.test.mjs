@@ -441,7 +441,7 @@ test('a super admin has no locks, and chooses with the keyboard what a partner c
   await page.keyboard.press('Enter');
   await page.locator('#categories-modal.open').waitFor();
   assert.match(await text('categories-partner'), /Blake Rivera/);
-  assert.match(await text('categories-modal'), /Turned on means this partner can switch the category off\./);
+  assert.match(await text('categories-modal'), /Turned on means this account can switch the category off\./);
   const on = () => page.locator('#categories-list input:checked').evaluateAll(all => all.map(input => input.value));
   assert.deepEqual([await page.locator('#categories-list input').count(), await on()], [7, []]);
   for (let i = 0; !await page.evaluate(() => document.activeElement.value === 'Drugs'); i++) {
@@ -753,6 +753,175 @@ test('the bedtime hint says what the PC does in each mode', async () => {
   await until(() => /No site opens/.test(document.getElementById('schedule-hint').textContent));
 });
 
+const FIVE = ['one.example', 'two.example', 'three.example', 'four.example', 'five.example'];
+/** Hours around now, in the time zone of the settings (none, so UTC): from an hour ago to an hour from now. */
+const aroundNow = opens => {
+  const minute = later => (Math.floor(Date.now() / 60000) + later + 1440) % 1440;
+  return { days: [0, 1, 2, 3, 4, 5, 6], start: minute(-60), end: minute(60), ...(opens && { opens }) };
+};
+
+test('only the sites on the list: always, or only at certain hours', async () => {
+  const a = await pc('Study PC', { mode: 'kinds', categories: LOCKED, allowed_categories: ['News'], whitelisted_domains: FIVE }, '0.5.1');
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  await part('blocking');
+  assert.equal(await page.isVisible('#mode-list'), false);
+  await page.click('#site-mode [value=sites]');
+  assert.match(await page.locator('#site-mode .mode', { has: page.locator('[value=sites]') }).textContent(), /Everything else is closed, always or only at certain hours/);
+  assert.match(await text('mode-effect'), /^Only the 5 sites on your list will open/);
+  assert.deepEqual([await text('mode-list'), await page.getAttribute('#mode-list a', 'href')], ['See your list (5 sites)', '#sites']);
+  assert.equal(await text('mode-save'), 'Always');
+  await shot('list-choice');
+
+  await page.click('#mode-hours');
+  await until(() => location.hash === '#hours' && !document.querySelector('[data-tab=hours]').hidden);
+  assert.equal(await page.locator('#hours-choice input:checked').getAttribute('value'), 'list');
+  assert.match(await text('schedule-hint'), /still open during these hours\. See your list \(5 sites\)/);
+  await page.fill('#schedule-start', '16:00');
+  await page.fill('#schedule-end', '18:00');
+  await page.click('.schedule-add button');
+  await until(() => /4:00 PM until 6:00 PM\. Only the sites on your list open/.test(document.getElementById('schedules').textContent));
+  await quiet();
+  let now = await stored(a.id);
+  assert.deepEqual([now.mode, now.schedules], ['kinds', [{ days: [0, 1, 2, 3, 4, 5, 6], start: 960, end: 1080, opens: 'list' }]], 'the rest of the day stays as it was');
+  await shot('list-hours');
+
+  await part('blocking');
+  await page.click('#site-mode [value=sites]');
+  await page.click('#mode-save');
+  await until(() => /^Only the 5 sites on your list open, always/.test(document.getElementById('mode-list').textContent));
+  await quiet();
+  assert.equal((await stored(a.id)).mode, 'sites');
+  await part('hours');
+  assert.match(await text('schedule-hint'), /change nothing/);
+
+  // The count follows the list on its own tab.
+  await part('sites');
+  for (let left = 5; left; left--) {
+    await page.locator('#whitelist button').first().click();
+    await until(left => document.querySelectorAll('#whitelist button').length === left - 1, left);
+  }
+  await part('blocking');
+  assert.equal(await text('mode-list'), 'Your list is empty, so no site opens. Add sites to your list');
+  await page.click('#site-mode [value=all]');
+  await page.click('#mode-save');
+  await page.locator('#mode-list').waitFor({ state: 'hidden' });
+  await part('hours');
+  assert.match(await text('schedule-hint'), /your list is empty: nothing will open\. Add sites to your list/);
+  await shot('list-empty');
+});
+
+test('the overview says what opens at this hour, and old hours say what they do in each mode', async () => {
+  const a = await pc('Study PC', { mode: 'all', whitelisted_domains: FIVE, schedules: [aroundNow('list')] }, '0.5.1');
+  await page.goto(`${base}/admin/devices.html`);
+  const seen = async (settings, version = '0.5.1') => {
+    await db.prepare('UPDATE devices SET settings = ? WHERE id = ?').bind(JSON.stringify({ whitelisted_domains: FIVE, ...settings }), a.id).run();
+    await a.report({ version, unprotected: settings.watch_only === true });
+    await page.reload();
+    await until(() => document.getElementById('detail-name').textContent === 'Study PC' && /last|latest/.test(document.getElementById('policy-state').textContent));
+    return [await text('opens-now'), await text('schedules')];
+  };
+  await open(a);
+  const end = await page.evaluate(end => new Date(2000, 0, 1, 0, end).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), aroundNow().end);
+  assert.equal(await text('opens-now'), `Only 5 sites open until ${end}.`);
+  await shot('overview-now');
+  // aroundNow() moves on with the clock, so its end is not compared again.
+  for (const [mode, opens, line, row] of [
+    ['all', undefined, /^Only 5 sites open until/, /Only the sites on your list open/],
+    ['kinds', undefined, /^No site opens until/, /Nothing opens/],
+    ['sites', undefined, /^No site opens until/, /Nothing opens/],
+    ['all', 'nothing', /^No site opens until/, /Nothing opens/],
+    ['kinds', 'list', /^Only 5 sites open until/, /Only the sites on your list open/],
+    ['sites', 'list', /^Only 5 sites open\.$/, /Only the sites on your list open/],
+  ]) {
+    const [now, rows] = await seen({ mode, schedules: [aroundNow(opens)] });
+    assert.match(now, line, `${mode} ${opens}`);
+    assert.match(rows, row, `${mode} ${opens}`);
+  }
+  assert.match((await seen({ mode: 'all', schedules: [aroundNow('list'), aroundNow('nothing')] }))[0], /^No site opens until/, 'the stricter one counts');
+  assert.match((await seen({ mode: 'all', whitelisted_domains: ['one.example'], schedules: [aroundNow('list')] }))[0], /^Only 1 site opens until/);
+  assert.match((await seen({ mode: 'all', whitelisted_domains: [], schedules: [aroundNow('list')] }))[0], /^No site opens until .*, because your list is empty\.$/);
+  for (const settings of [{ mode: 'all', schedules: [] }, { mode: 'sites', full_block: true }, { mode: 'sites', watch_only: true }]) assert.equal((await seen(settings))[0], '', JSON.stringify(settings));
+  assert.equal((await seen({ mode: 'sites' }))[0], 'Only 5 sites open.');
+});
+
+test('a PC that is too old for the choice is not offered it, and a choice it does not keep is said', async () => {
+  const a = await pc('Study PC', { mode: 'all', whitelisted_domains: FIVE, schedules: [aroundNow('nothing')] }, '0.5.0');
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  assert.match(await text('opens-now'), /^Only 5 sites open until/, 'what the PC does, not what was chosen');
+  await part('hours');
+  assert.match(await text('schedules'), /Only the sites on your list open for now\. You chose "Nothing opens", which needs filter version 0\.5\.1 on this PC/);
+  const choices = () => page.locator('#hours-choice input').evaluateAll(all => all.map(el => [el.value, el.checked, el.disabled]));
+  assert.deepEqual(await choices(), [['nothing', false, true], ['list', true, false]]);
+  assert.match(await text('hours-choice'), /Not even the sites on your list\. Needs filter version 0\.5\.1 on this PC\./);
+  await shot('hours-too-old');
+  // The PC is updated while the page is open.
+  await a.report({ version: '0.5.1' });
+  await until(() => !document.querySelector('#hours-choice input:disabled'));
+  assert.match(await text('schedules'), /Nothing opens(?! )/);
+  assert.doesNotMatch(await text('schedules'), /needs filter version/);
+});
+
+test('a preset shows and keeps what opens in each row of hours', async () => {
+  const old = { days: [1], start: 60, end: 120 };
+  const a = await pc('Study PC', { mode: 'all', categories: LOCKED, schedules: [old, { ...old, opens: 'nothing' }] }, '0.5.1');
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  await part('blocking');
+  await page.click('[data-action=openPresets]');
+  const shown = () => page.locator('#preset-box [data-opens]').evaluateAll(all => all.map(el => el.value));
+  assert.deepEqual(await shown(), ['list', 'nothing']);
+  await page.click('#preset-box [name=mode][value=kinds]');
+  assert.deepEqual(await shown(), ['nothing', 'nothing'], 'old hours follow the mode');
+  await page.click('[data-add-hours]');
+  await page.locator('#preset-box [data-opens]').nth(1).selectOption('list');
+  await page.locator('.preset-hours').evaluate(hours => hours.scrollIntoView());
+  await shot('preset-hours');
+  await page.click('#preset-save');
+  await page.locator('#preset-modal.open').waitFor({ state: 'detached' });
+  await quiet();
+  assert.deepEqual((await stored(a.id)).schedules, [old, { ...old, opens: 'list' }, { days: [0, 1, 2, 3, 4, 5, 6], start: 1320, end: 360, opens: 'nothing' }]);
+});
+
+test('the pages of the PC itself say what opens at this hour', async () => {
+  const file = name => readFileSync(new URL(`../agent/src/blockpage/${name}`, root), 'utf8');
+  const until = new Date(Date.now() + 36e5).toISOString();
+  let facts, blocked;
+  await page.route('http://pc.test/**', route => new URL(route.request().url()).pathname === '/api/status' ? route.fulfill({ json: facts })
+    : route.fulfill({ contentType: 'text/html', body: blocked ?? file('status.html') }));
+  const status = async more => {
+    facts = { paused: false, watch_only: false, ready: true, problems: [], mode: 'all', categories: ['Adult'], allowed_sites: 5, hours: null, schedules: [], utc_offset_minutes: 0, version: '0.5.1', linked: true, ...more };
+    await page.goto('http://pc.test/');
+    await page.locator('#rest').waitFor();
+    return [await text('state'), await text('detail'), await text('blocked')];
+  };
+  const time = await page.evaluate(at => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), until);
+  const list = { list_opens: true, until }, nothing = { list_opens: false, until };
+  const row = { days: [0, 1, 2, 3, 4, 5, 6], start: 960, end: 1080 };
+  assert.deepEqual(await status({ hours: list, schedules: [{ ...row, opens: 'list' }] }), ['The filter is on', `Only 5 sites open until ${time}.`, 'Every site that is not on the allowed list']);
+  assert.match(await text('hours'), /: only allowed sites open$/);
+  await shot('pc-status');
+  assert.deepEqual(await status({ hours: nothing, schedules: [{ ...row, opens: 'bymode' }], mode: 'kinds' }), ['The filter is on', `No site opens until ${time}.`, 'Every site']);
+  assert.match(await text('hours'), /: nothing opens$/);
+  assert.equal((await status({ mode: 'sites', hours: list }))[1], 'Only 5 sites open.');
+  assert.equal((await status({ mode: 'sites', allowed_sites: 1 }))[1], 'Only 1 site opens.');
+  assert.match((await status({ hours: list, allowed_sites: 0 }))[1], /^No site opens until .*, because the list of allowed sites is empty\.$/);
+  assert.equal((await status({}))[1], 'This PC is protected.');
+  assert.deepEqual((await status({ hours: list, full_block: true })).slice(0, 1), ['Full Internet Block is on']);
+  assert.match((await status({ hours: nothing, watch_only: true }))[0], /NOT protected/);
+
+  const why = async (hours, category = 'OffHours') => {
+    blocked = file('page.html').replace('var hours = null;', `var hours = ${JSON.stringify(hours)};`).replace("params.get('category') || 'Restricted'", `'${category}'`);
+    await page.goto('http://pc.test/');
+    return [await page.locator('.header p').textContent(), await text('blocked-category'), await page.isVisible('#unblock-btn')];
+  };
+  assert.deepEqual(await why(list), [`Only the sites on the allowed list open until ${time}. This site is not on it.`, 'Not on the allowed list', true]);
+  await shot('pc-blocked');
+  assert.deepEqual(await why(nothing), [`No site opens until ${time}.`, 'No-internet hours', true]);
+  assert.match((await why(list, 'Adult'))[0], /restricted by your content filter/, 'another reason stays the reason');
+});
+
 test('the way sites open is chosen with the keyboard, says what it does, and changes only when confirmed', async () => {
   const a = await pc('Study PC', { categories: LOCKED, whitelisted_domains: ['club.example'] });
   await page.goto(`${base}/admin/devices.html`);
@@ -878,6 +1047,212 @@ test('no page is wider than a phone', async () => {
     if (name === 'devices') await open(a);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390, name);
   }
+});
+
+test('the privacy page fits, in light and dark', async () => {
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    for (const [width, height] of [[1366, 900], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto(`${base}/privacy`);
+      assert.equal(await page.textContent('h1'), 'Privacy');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/privacy-${colorScheme}-${width}.png`, fullPage: true });
+    }
+  }
+});
+
+const DARK = ['light', 'dark'];
+/** A page as it looks to someone who is not signed in, or with the theme button, in both widths. */
+async function looks(name, on = page) {
+  for (const colorScheme of DARK) {
+    await on.emulateMedia({ colorScheme });
+    if (await on.locator('.sidebar').count()) await on.evaluate(theme => document.documentElement.setAttribute('data-theme', theme), colorScheme === 'light' ? 'light' : '');
+    for (const [width, height] of [[1366, 900], [390, 844]]) {
+      await on.setViewportSize({ width, height });
+      await on.waitForTimeout(300);
+      assert.equal(await on.evaluate(() => document.documentElement.scrollWidth), width, name);
+      if (process.env.SHOTS) await on.screenshot({ path: `${process.env.SHOTS}/${name}-${colorScheme}-${width}.png`, fullPage: true });
+    }
+  }
+  await on.setViewportSize({ width: 1366, height: 900 });
+}
+
+test('a family signs up, enters the code and is on its own dashboard', async () => {
+  await context.clearCookies();
+  // The download page asks GitHub for the version.
+  await context.route('https://api.github.com/**', route => route.fulfill({ status: 404, body: '{}' }));
+  await page.goto(`${base}/download`);
+  assert.match(await page.textContent('.steps'), /For your family you can start as soon as you enter the code/);
+  assert.equal(await page.isVisible('.beta'), true);
+  await looks('beta-download');
+  await page.click('.steps a[href="/admin/register.html"]');
+  assert.deepEqual([await page.isVisible('.beta'), await page.isVisible('#org'), await page.textContent('#submit-btn')], [true, false, 'Create Account']);
+  await looks('signup-family');
+  await page.fill('#name', 'Avery Lane');
+  await page.fill('#email', 'family@example.test');
+  await page.fill('#password', 'first password');
+  await page.click('#submit-btn');
+  await page.locator('#step-code').waitFor();
+  const account = await db.prepare("SELECT id, role FROM accounts WHERE email = 'family@example.test'").first();
+  assert.equal(account.role, 'user');
+  // The cookie is only for https, which the browser grants to localhost alone.
+  await page.fill('#code', await db.prepare('SELECT code FROM email_otps WHERE account_id = ?').bind(account.id).first('code'));
+  await page.click('#step-code [type=submit]');
+  await page.waitForURL('**/admin/index.html');
+  await until(() => document.querySelector('.user-role').textContent === 'Family');
+  await quiet();
+  assert.deepEqual([await page.isVisible('.beta'), await page.isVisible('a[href="/admin/partners.html"]')], [true, false]);
+  await looks('family-dashboard');
+});
+
+test('a partner chooses that at sign-up, and waits as before', async () => {
+  await context.clearCookies();
+  await page.goto(`${base}/admin/register.html`);
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('ArrowDown');
+  assert.deepEqual([await page.isVisible('#org'), await page.textContent('#submit-btn')], [true, 'Submit Application']);
+  await looks('signup-partner');
+  for (const [id, value] of [['name', 'Blake Rivera'], ['email', 'helper@example.test'], ['password', 'first password'], ['org', 'Example School'], ['reason', 'Office PCs']]) await page.fill(`#${id}`, value);
+  await page.click('#submit-btn');
+  await page.locator('#step-code').waitFor();
+  const { id, role, organization } = await db.prepare("SELECT id, role, organization FROM accounts WHERE email = 'helper@example.test'").first();
+  assert.deepEqual([role, organization], ['it_partner', 'Example School']);
+  await page.fill('#code', await db.prepare('SELECT code FROM email_otps WHERE account_id = ?').bind(id).first('code'));
+  await page.click('#step-code [type=submit]');
+  await page.waitForURL('**/admin/awaiting.html');
+});
+
+test('the owner suspends and reactivates a family on the accounts page', async () => {
+  await db.prepare("UPDATE accounts SET role = 'super_admin' WHERE id = ?").bind(`m${count}`).run();
+  await db.prepare("INSERT INTO accounts (id, email, password_hash, name, role, status) VALUES ('casey', 'casey@example.test', 'x', 'Casey Morgan', 'user', 'approved')").run();
+  await page.goto(`${base}/admin/partners.html`);
+  await page.click('[data-tab=families]');
+  const row = page.locator('#list-families tr', { hasText: 'casey@example.test' });
+  await looks('accounts-families');
+  await row.locator('[data-action=suspendFamily]').click();
+  await row.locator('[data-action=activateFamily]').waitFor();
+  assert.equal(await db.prepare("SELECT status FROM accounts WHERE id = 'casey'").first('status'), 'suspended');
+  await row.locator('[data-action=activateFamily]').click();
+  await row.locator('[data-action=openCategories]').click();
+  assert.match(await text('categories-partner'), /Casey Morgan/);
+});
+
+test('a family sees why it cannot pause, set a PIN or turn on watch-only mode, and can end what others started', async () => {
+  const a = await pc('Study PC');
+  await db.prepare("UPDATE accounts SET role = 'user' WHERE id = ?").bind(`m${count}`).run();
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  assert.deepEqual([await page.isVisible('#pause-controls'), await text('pause-family')], [false, 'To pause the filter, ask your IT partner or the owner.']);
+  assert.equal(await page.isVisible('#pause-family'), true);
+  await looks('family-pc');
+  await part('blocking');
+  assert.deepEqual([await page.isDisabled('#watch-only'), await text('watch-only-hint')], [true, 'Only your IT partner or the owner can turn on watch-only mode.']);
+  await looks('family-pc-blocking');
+  await part('pin');
+  assert.deepEqual([await page.isVisible('#pin-input'), await page.isVisible('#pin-exists'), await text('pin-family')], [false, false, 'Only your IT partner or the owner can set a PIN.']);
+
+  // The owner sets all three.
+  await db.prepare("UPDATE devices SET pin_hash = 'x', pin_permissions = '[\"pause\"]', settings = json_set(settings, '$.watch_only', json('true')) WHERE id = ?").bind(a.id).run();
+  await page.reload();
+  await quiet();
+  await looks('family-pc-pin');
+  await page.click('[data-action=removePin]');
+  await page.locator('#pin-exists').waitFor({ state: 'hidden' });
+  assert.equal(await db.prepare('SELECT pin_hash FROM devices WHERE id = ?').bind(a.id).first('pin_hash'), null);
+  await part('blocking');
+  assert.equal(await page.isDisabled('#watch-only'), false);
+  await flip('watch-only');
+  await until(() => document.getElementById('watch-only').disabled);
+  assert.equal((await stored(a.id)).watch_only, false);
+});
+
+test('a family adds a PC without the PIN fields', async () => {
+  await db.prepare("UPDATE accounts SET role = 'user' WHERE id = ?").bind(`m${count}`).run();
+  await page.goto(`${base}/admin/setup.html`);
+  await page.locator('#preset-box .locked').first().waitFor();
+  assert.deepEqual([await page.isVisible('#device-pin'), await page.isVisible('#max-pause'), await page.isVisible('#pin-family')], [false, false, true]);
+  await looks('family-setup');
+  await page.fill('#device-name', 'Kids Laptop');
+  await page.click('#register-btn');
+  await page.locator('#step-2').waitFor({ state: 'visible' });
+  assert.equal(await db.prepare('SELECT COUNT(*) AS n FROM devices WHERE managed_by = ?').bind(`m${count}`).first('n'), 1);
+});
+
+test('a partner links a family\'s PC on the page, is asked once before taking one over, and can stop', async () => {
+  const a = await pc('Study PC');
+  const partner = `m${count}`;
+  const { device_id } = await db.prepare('SELECT device_id FROM devices WHERE id = ?').bind(a.id).first();
+  await db.prepare("INSERT INTO accounts (id, email, password_hash, name, role, status) VALUES ('fam', 'fam@example.test', 'x', 'Casey Morgan', 'user', 'approved'), ('earlier', 'earlier@example.test', 'x', 'Blake Rivera', 'it_partner', 'approved')").run();
+  await db.prepare("UPDATE devices SET managed_by = 'fam', partner_id = 'earlier' WHERE id = ?").bind(a.id).run();
+  await page.goto(`${base}/admin/devices.html`);
+  await quiet();
+  await page.click('#link-btn');
+  await page.fill('#link-id', device_id.slice(0, 20));
+  await page.click('#link-modal [type=submit]');
+  await until(() => document.getElementById('link-error').textContent === 'No PC with this device ID can be linked. Check all 32 characters.');
+  await looks('link-pc');
+  await page.fill('#link-id', device_id);
+  page.refuse = true;
+  await page.click('#link-modal [type=submit]');
+  await quiet();
+  assert.deepEqual(page.asked, ['This PC is looked after by another IT partner. Take it over?']);
+  assert.equal(await db.prepare('SELECT partner_id FROM devices WHERE id = ?').bind(a.id).first('partner_id'), 'earlier');
+  page.refuse = false;
+  await page.click('#link-modal [type=submit]');
+  await page.locator('#link-modal.open').waitFor({ state: 'detached' });
+  assert.equal(await db.prepare('SELECT partner_id FROM devices WHERE id = ?').bind(a.id).first('partner_id'), partner);
+  await open(a);
+  assert.deepEqual([await text('partner-name'), await text('end-link')], ['You look after this PC for a family', 'Stop looking after it']);
+  await part('tools');
+  assert.equal(await page.isVisible('#remove-part'), false);
+  await page.click('#end-link');
+  await until(() => !document.querySelector('#device-list [data-arg]'));
+});
+
+test('a family is told who its IT partner is, and can end it', async () => {
+  const a = await pc('Study PC');
+  await db.prepare("UPDATE accounts SET role = 'user' WHERE id = ?").bind(`m${count}`).run();
+  await db.prepare("INSERT INTO accounts (id, email, password_hash, name, role, status) VALUES ('helper', 'help@example.test', 'x', 'Blake Rivera', 'it_partner', 'approved')").run();
+  await db.prepare("INSERT INTO sessions (token_hash, account_id, expires_at) VALUES (?, 'helper', datetime('now', '+1 hour'))").bind(createHash('sha256').update('helper-session').digest('hex')).run();
+  await page.goto(`${base}/admin/devices.html`);
+  assert.equal(await page.isVisible('#link-btn'), false);
+  await open(a);
+  assert.equal(await text('partner-name'), 'No IT partner');
+  const { device_id } = await db.prepare('SELECT device_id FROM devices WHERE id = ?').bind(a.id).first();
+  const linked = await fetch(`${base}/api/devices/link`, { method: 'POST', body: JSON.stringify({ device_id }), headers: { 'X-Filter-Dashboard': '1', Cookie: '__Host-session=helper-session' } });
+  assert.equal(linked.status, 200);
+
+  await page.goto(`${base}/admin/index.html`);
+  const notice = page.locator('#attention li', { hasText: 'Blake Rivera is now the IT partner for Study PC.' });
+  await notice.waitFor();
+  await looks('family-notice');
+  await notice.locator('button').click();
+  await notice.waitFor({ state: 'detached' });
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  assert.deepEqual([await text('partner-name'), await text('partner-text')], ['IT partner: Blake Rivera', "Your IT partner can see this PC's activity and change its settings."]);
+  await looks('family-partner');
+  await page.click('#end-link');
+  await until(() => document.getElementById('partner-name').textContent === 'No IT partner');
+  assert.equal(await db.prepare('SELECT partner_id FROM devices WHERE id = ?').bind(a.id).first('partner_id'), null);
+});
+
+test('the owner puts a partner in charge on the page of the PC', async () => {
+  const a = await pc('Study PC');
+  await db.prepare("INSERT INTO accounts (id, email, password_hash, name, role, status, reviewed_at) VALUES ('auto', 'auto@tag.org', 'x', 'Casey Morgan', 'it_partner', 'approved', datetime('now'))").run();
+  await db.prepare("UPDATE accounts SET role = 'super_admin' WHERE id = ?").bind(`m${count}`).run();
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  await page.selectOption('#give-to', 'auto');
+  await looks('owner-give');
+  await page.click('#give-form button');
+  await until(() => document.getElementById('give-to').value === '');
+  assert.equal(await db.prepare('SELECT managed_by FROM devices WHERE id = ?').bind(a.id).first('managed_by'), 'auto');
+  await page.goto(`${base}/admin/partners.html`);
+  await page.click('[data-tab=active]');
+  await page.locator('#list-active tr', { hasText: 'auto@tag.org' }).getByText('Approved by address').waitFor();
+  await looks('accounts-active');
 });
 
 const TABS = ['overview', 'blocking', 'sites', 'hours', 'pin', 'activity', 'tools'];

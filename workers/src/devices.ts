@@ -1,8 +1,8 @@
 import { Env, Account, Device } from './types';
 import { generateId, queryOne, queryAll, execute } from './db';
-import { adminAuth, deviceAuth, jsonResponse, ownDevice, pageOf, sha256Hex } from './middleware';
-import { allowedCategoriesOf, buildPolicy, categoriesOf, DEFAULT_CATEGORIES, fullBlockProblem, lockedCategories, normalizeDomain } from './policy';
-import { hashPin, pinProblem } from './pin';
+import { adminAuth, deviceAuth, jsonResponse, ownDevice, ownPcs, pageOf, sha256Hex } from './middleware';
+import { allowedCategoriesOf, buildPolicy, categoriesOf, DEFAULT_CATEGORIES, fullBlockProblem, hoursNotKept, hoursProblem, lockedCategories, normalizeDomain } from './policy';
+import { hashPin, pinProblem, pinRefusal } from './pin';
 import { takeCommands } from './commands';
 import { UPDATE_EVENTS } from './updates';
 import { getClientIp, logAudit } from './audit';
@@ -16,19 +16,18 @@ export async function dashboardStats(request: Request, env: Env): Promise<Respon
   if (auth instanceof Response) return auth;
   const { account } = auth;
 
-  const ownerFilter = account.role === 'super_admin' ? '' : ' AND managed_by = ?';
-  const ownerParams = account.role === 'super_admin' ? [] : [account.id];
+  const { sql: ownIds, params: ownerParams } = ownPcs(account);
 
   const totalResult = await queryOne<{ count: number }>(
-    env.DB, `SELECT COUNT(*) as count FROM devices WHERE removed_at IS NULL${ownerFilter}`, ownerParams
+    env.DB, `SELECT COUNT(*) as count FROM devices WHERE removed_at IS NULL AND id IN (${ownIds})`, ownerParams
   );
   const activeResult = await queryOne<{ count: number }>(
     env.DB,
-    `SELECT COUNT(*) as count FROM devices WHERE removed_at IS NULL AND last_heartbeat > datetime('now', '-5 minutes')${ownerFilter}`,
+    `SELECT COUNT(*) as count FROM devices WHERE removed_at IS NULL AND last_heartbeat > datetime('now', '-5 minutes') AND id IN (${ownIds})`,
     ownerParams
   );
 
-  const own = `device_id IN (SELECT id FROM devices${account.role === 'super_admin' ? '' : ' WHERE managed_by = ?'})`;
+  const own = `device_id IN (${ownIds})`;
   const blockedResult = await queryOne<{ count: number }>(
     env.DB,
     `SELECT COUNT(*) as count FROM activity_log WHERE event_type = 'blocked' AND at > datetime('now', '-1 day') AND ${own}`,
@@ -36,7 +35,7 @@ export async function dashboardStats(request: Request, env: Env): Promise<Respon
   );
   const unblockResult = await queryOne<{ count: number }>(
     env.DB,
-    `SELECT COUNT(*) as count FROM unblock_requests WHERE status = 'pending'${account.role !== 'super_admin' ? ' AND device_id IN (SELECT id FROM devices WHERE managed_by = ?)' : ''}`,
+    `SELECT COUNT(*) as count FROM unblock_requests WHERE status = 'pending' AND ${own}`,
     ownerParams
   );
 
@@ -70,12 +69,9 @@ export async function listDevices(request: Request, env: Env): Promise<Response>
   const url = new URL(request.url);
   const { limit, offset } = pageOf(url);
   let where = url.searchParams.get('removed') === '1' ? 'removed_at IS NOT NULL' : 'removed_at IS NULL';
-  const params: unknown[] = [];
-  if (account.role !== 'super_admin') {
-    where += ' AND managed_by = ?';
-    params.push(account.id);
-  }
-  const manager = account.role === 'super_admin' ? "(SELECT COALESCE(NULLIF(TRIM(name), ''), email) FROM accounts WHERE id = managed_by) AS manager," : '';
+  const { sql: ownIds, params } = ownPcs(account);
+  where += ` AND id IN (${ownIds})`;
+  const manager = account.role === 'super_admin' ? "(SELECT COALESCE(NULLIF(TRIM(name), ''), email) FROM accounts WHERE id = managed_by) AS manager, (SELECT COALESCE(NULLIF(TRIM(name), ''), email) FROM accounts WHERE id = partner_id) AS partner," : '';
   const devices = await queryAll<Device & { watch_only: number; full_block: number }>(
     env.DB,
     `SELECT id, device_id, name, managed_by, ${manager} agent_version, last_heartbeat, update_state, unprotected, removed_at, created_at,
@@ -104,6 +100,11 @@ function lockedOff(account: Account, now: string[], next: Record<string, unknown
     ?? refuse('allow', locked.filter(c => allowedCategoriesOf(next).includes(c) && !allowedNow.includes(c)));
 }
 
+const WATCH_ONLY_REFUSED = 'Only your IT partner or the owner can turn on watch-only mode';
+
+/** For a family account. A PC that was removed from the list counts too, because its filter still runs. */
+export const MOST_FAMILY_PCS = 10;
+
 export async function createDevice(request: Request, env: Env): Promise<Response> {
   const auth = await adminAuth(request, env);
   if (auth instanceof Response) return auth;
@@ -114,24 +115,31 @@ export async function createDevice(request: Request, env: Env): Promise<Response
   }>();
   const name = String(body.name ?? '').trim().slice(0, 100);
   if (!name) return jsonResponse({ error: 'Name required' }, 400);
+  const noPin = pinRefusal(account, body);
+  if (noPin) return noPin;
+  if (account.role === 'user' && body.settings?.watch_only) return jsonResponse({ error: WATCH_ONLY_REFUSED }, 403);
   const problem = pinProblem(body);
   if (problem) return jsonResponse({ error: problem }, 400);
   const refusal = lockedOff(account, DEFAULT_CATEGORIES, body.settings ?? {});
   if (refusal) return refusal;
-  const refused = fullBlockProblem(body.settings ?? {}, body.settings?.watch_only === true);
+  const refused = fullBlockProblem(body.settings ?? {}, body.settings?.watch_only === true) ?? hoursProblem(body.settings ?? {});
   if (refused) return jsonResponse({ error: refused }, 400);
 
   const requestId = typeof body.request_id === 'string' ? body.request_id.slice(0, 64) : null;
   const added = await queryOne<Device & { activation_key: string }>(
     env.DB,
-    `INSERT INTO devices (id, device_id, name, managed_by, settings, activation_key, pin_hash, max_pause_minutes, pin_permissions, request_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(managed_by, request_id) DO NOTHING RETURNING *`,
+    `INSERT INTO devices (id, device_id, name, managed_by, settings, activation_key, pin_hash, max_pause_minutes, pin_permissions, request_id, pin_set_by)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, CASE WHEN ?7 IS NOT NULL THEN ?4 END WHERE ?11 != 'user' OR (SELECT COUNT(*) FROM devices WHERE managed_by = ?4) < ${MOST_FAMILY_PCS}
+     ON CONFLICT(managed_by, request_id) DO NOTHING RETURNING *`,
     [generateId(), randomHex(16), name, account.id, JSON.stringify(body.settings ?? {}), randomHex(16),
-      body.pin ? await hashPin(body.pin) : null, body.max_pause_minutes ?? 0, JSON.stringify(body.pin ? ['pause'] : []), requestId]
+      body.pin ? await hashPin(body.pin) : null, body.max_pause_minutes ?? 0, JSON.stringify(body.pin ? ['pause'] : []), requestId, account.role]
   );
   // Asked for before, but the answer got lost.
   const device = added ?? await queryOne<Device & { activation_key: string }>(
     env.DB, 'SELECT * FROM devices WHERE managed_by = ? AND request_id = ?', [account.id, requestId]);
+  if (!device && account.role === 'user') {
+    return jsonResponse({ error: `A family account can have ${MOST_FAMILY_PCS} PCs, with removed ones. Delete one for good to add another.` }, 403);
+  }
   if (!device) return jsonResponse({ error: 'Something went wrong. Try again.' }, 500);
   if (added) await audit(env, request, account, 'device_added', device);
 
@@ -202,12 +210,21 @@ export async function getDevice(request: Request, env: Env, deviceId: string): P
   const { revision, policy, pause, pauseAskedAt } = await buildPolicy(env, device);
   const approved = await queryAll(
     env.DB, "SELECT id, domain FROM unblock_requests WHERE device_id = ? AND status = 'approved' ORDER BY domain", [device.id]);
+  const partner = await queryOne<{ name: string }>(env.DB, "SELECT COALESCE(NULLIF(TRIM(name), ''), email) AS name FROM accounts WHERE id = ?", [device.partner_id]);
   return jsonResponse({
     ...device,
+    mine: undefined,
+    partner_change: undefined,
+    pin_set_by: undefined,
+    /** The IT partner a family's PC is linked to. */
+    partner: partner?.name ?? null,
+    linked_to_me: device.partner_id === account.id,
     pin_permissions: JSON.parse(device.pin_permissions),
     settings: { ...JSON.parse(device.settings), categories: policy.categories, allowed_categories: policy.allowed_categories, mode: policy.mode },
     settings_revision: await sha256Hex(device.settings),
+    utc_offset_minutes: policy.utc_offset_minutes,
     pin_hash: undefined,
+    has_pin: !!device.pin_hash,
     token_hash: undefined,
     request_id: undefined,
     recovery_code: undefined,
@@ -220,7 +237,8 @@ export async function getDevice(request: Request, env: Env, deviceId: string): P
     installed: !!device.token_hash,
     approved_sites: approved,
     reported: device.reported ? JSON.parse(device.reported) : null,
-    policy_applied: device.applied_revision === revision,
+    // A PC ends watch-only mode by itself when it cannot reach us, and still has the same revision.
+    policy_applied: device.applied_revision === revision && (!policy.watch_only || device.unprotected === 1),
     paused_until: pause?.expires_at ?? null,
     pause_asked_at: pauseAskedAt,
   });
@@ -256,6 +274,10 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
     watch_only?: boolean;
   }>();
 
+  const noPin = pinRefusal(account, body);
+  if (noPin) return noPin;
+  if (account.role === 'user' && body.watch_only) return jsonResponse({ error: WATCH_ONLY_REFUSED }, 403);
+
   // Older versions would keep blocking while the dashboard says they do not.
   if (body.watch_only === true && (device.agent_version ?? '').localeCompare('0.5.0', undefined, { numeric: true }) < 0) {
     return jsonResponse({ error: 'Needs filter version 0.5.0. Update this PC first.' }, 409);
@@ -266,7 +288,7 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
 
   const before = JSON.parse(device.settings || '{}') as Record<string, unknown>;
   const watching = body.watch_only ?? before.watch_only === true;
-  const refused = fullBlockProblem(body.settings ?? { full_block: before.full_block === true }, watching);
+  const refused = fullBlockProblem(body.settings ?? { full_block: before.full_block === true }, watching) ?? hoursProblem(body.settings ?? {});
   if (refused) return jsonResponse({ error: refused }, 400);
   let nowBlocked: string[] = [];
   let changedKeys: string[] = [];
@@ -274,6 +296,10 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
     const older = device.agent_version && device.agent_version.localeCompare('0.5.0', undefined, { numeric: true }) < 0;
     if (older && NEW_SETTINGS.some(key => body.settings![key] === true && before[key] !== true)) {
       return jsonResponse({ error: 'Needs filter version 0.5.0. Update this PC first.' }, 409);
+    }
+    const known = hoursNotKept(before, device.agent_version);
+    if (hoursNotKept(body.settings, device.agent_version).some(row => !known.includes(row))) {
+      return jsonResponse({ error: 'Needs filter version 0.5.1 for these hours. Update this PC first.' }, 409);
     }
     const refusal = lockedOff(account, categoriesOf(before), body.settings, allowedCategoriesOf(before));
     if (refusal) return refusal;
@@ -307,6 +333,8 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
   if (typeof body.watch_only === 'boolean') {
     settings = `json_set(${settings}, '$.watch_only', json(?))`;
     params.push(String(body.watch_only));
+    // The revision can be one that this PC confirmed the last time, so it has to say it again.
+    if (body.watch_only && before.watch_only !== true) updates.push('applied_revision = NULL');
   }
   if (settings !== 'settings') updates.push(`settings = ${settings}`);
 
@@ -344,11 +372,19 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
   return jsonResponse({ success: true, settings: JSON.parse(saved.settings), settings_revision });
 }
 
+/** Only the account that added a PC takes it off the list or deletes its history, not the partner it is linked to. */
+function notTheirs({ account, device }: { account: Account; device: Device }): Response | null {
+  return account.role === 'super_admin' || device.managed_by === account.id ? null
+    : jsonResponse({ error: 'This PC belongs to a family. You can stop looking after it, but not remove it.' }, 403);
+}
+
 /** A linked PC only leaves the list. With `forever` and its name typed, the PC and its history are deleted. */
 export async function deleteDevice(request: Request, env: Env, deviceId: string): Promise<Response> {
   const owned = await ownDevice(request, env, deviceId);
   if (owned instanceof Response) return owned;
   const { account, device } = owned;
+  const refused = notTheirs(owned);
+  if (refused) return refused;
 
   if (device.token_hash) {
     const { forever, name } = await request.json<{ forever?: boolean; name?: string }>().catch(() => ({ forever: false, name: '' }));
@@ -368,6 +404,8 @@ export async function deleteDevice(request: Request, env: Env, deviceId: string)
 export async function restoreDevice(request: Request, env: Env, deviceId: string): Promise<Response> {
   const owned = await ownDevice(request, env, deviceId);
   if (owned instanceof Response) return owned;
+  const refused = notTheirs(owned);
+  if (refused) return refused;
   await execute(env.DB, 'UPDATE devices SET removed_at = NULL WHERE id = ?', [deviceId]);
   await audit(env, request, owned.account, 'device_restored', owned.device);
   return jsonResponse({ success: true });
@@ -435,13 +473,16 @@ export async function uploadLogs(request: Request, env: Env): Promise<Response> 
   }
   if (body.logs.length > MAX_LOGS) return jsonResponse({ error: 'Too much at once' }, 413);
 
+  const now = new Date().toISOString();
+  // An event far ahead, because the PC's clock is wrong, would stay on top of the list. One without a real time would never be found.
   const stmt = env.DB.prepare(
-    'INSERT OR IGNORE INTO activity_log (id, device_id, event_type, details, created_at) VALUES (?, ?, ?, ?, ?)'
+    `INSERT OR IGNORE INTO activity_log (id, device_id, event_type, details, created_at)
+     VALUES (?1, ?2, ?3, ?4, CASE WHEN datetime(?5) < datetime('now', '+1 day') THEN ?5 ELSE ?6 END)`
   );
   const batch = body.logs.map(log =>
     // The PC gives each event an id and sends it again when our answer got lost. Versions before 0.5.0 send none.
     stmt.bind(/^[0-9a-f]{32}$/.test(log.id ?? '') ? `${device.id}:${log.id}` : generateId(), device.id,
-      log.event_type.slice(0, 64), log.details == null ? null : String(log.details).slice(0, 4000), log.timestamp ?? new Date().toISOString())
+      log.event_type.slice(0, 64), log.details == null ? null : String(log.details).slice(0, 4000), log.timestamp ?? now, now)
   );
 
   const update = body.logs.filter(log => UPDATE_EVENTS.includes(log.event_type)).pop();
@@ -465,8 +506,9 @@ async function findLogs(url: URL, env: Env, account: Account, deviceId: string |
   const params: unknown[] = [];
 
   if (account.role !== 'super_admin') {
-    where += ' AND a.device_id IN (SELECT id FROM devices WHERE managed_by = ?)';
-    params.push(account.id);
+    const own = ownPcs(account);
+    where += ` AND a.device_id IN (${own.sql})`;
+    params.push(...own.params);
   }
   if (deviceId) {
     where += ' AND a.device_id = ?';

@@ -192,6 +192,37 @@ test('safe search, schedules and apps reach the device in a usable form', async 
   assert.equal((await sync(d.token)).body.policy.utc_offset_minutes, 0);
 });
 
+test('hours say what opens in them, and a PC that does not know the choice never gets one it would not keep', async () => {
+  const row = opens => ({ days: [1], start: 960, end: 1080, ...(opens && { opens }) });
+  const d = await newDevice('hours');
+  const change = (mode, ...schedules) => save(d.id, { settings: { mode, schedules } });
+  const at = version => call('POST', '/devices/sync', d.token, { version });
+  assert.equal((await change('all', row('list'), row('nothing'), row())).status, 200, 'not installed yet: setup brings the newest version');
+  assert.deepEqual((await sync(d.token)).body.policy.schedules, [row('list'), row('nothing'), row()]);
+  for (const wrong of ['everything', '', null, true, ['list']]) {
+    assert.deepEqual([(await change('all', row(), { ...row(), opens: wrong })).status, (await call('POST', '/devices', as('owner'), { name: 'x', settings: { schedules: [{ ...row(), opens: wrong }] } })).status], [400, 400], String(wrong));
+  }
+
+  // What each released filter does in such hours, whatever was chosen.
+  const does = { '0.4.0': { sites: 'list', kinds: 'list', all: 'list' }, '0.5.0': { sites: 'nothing', kinds: 'nothing', all: 'list' } };
+  for (const [version, modes] of Object.entries(does)) {
+    await at(version);
+    for (const [mode, opens] of Object.entries(modes)) {
+      assert.equal((await change(mode, row(), row(opens))).status, 200, `${version} ${mode} ${opens}`);
+      const refused = await change(mode, row(opens === 'list' ? 'nothing' : 'list'));
+      assert.deepEqual([refused.status, refused.body.error], [409, 'Needs filter version 0.5.1 for these hours. Update this PC first.'], `${version} ${mode}`);
+    }
+  }
+  // Another mode would open the list, though "nothing" was chosen.
+  assert.equal((await change('kinds', row('nothing'))).status, 200);
+  assert.equal((await change('all', row('nothing'))).status, 409);
+  await at('0.5.1');
+  assert.equal((await change('all', row('nothing'))).status, 200);
+  // The update was undone. Other changes still go through.
+  await at('0.5.0');
+  assert.equal((await save(d.id, { settings: { mode: 'all', schedules: [row('nothing')], safe_search: false } })).status, 200);
+});
+
 test('page checking is off until asked for, and its rules are cleaned up', async () => {
   const d = await newDevice('inspect');
   assert.equal((await sync(d.token)).body.policy.inspect_https, false);
@@ -550,6 +581,30 @@ test('watch-only is off unless the manager turns it on, and the change is record
   assert.equal(await shown(), 0);
   const { results } = await db.prepare("SELECT action FROM audit_log WHERE target_id = ? AND action LIKE 'watch_only%' ORDER BY rowid").bind(d.id).all();
   assert.deepEqual(results.map(r => r.action), ['watch_only_on', 'watch_only_off']);
+});
+
+test('watch-only turned on again counts as confirmed only when the PC says it blocks nothing', async () => {
+  const d = await newDevice('watch-again');
+  const report = body => call('POST', '/devices/sync', d.token, { version: '0.5.0', problems: [], ...body });
+  const turn = watch_only => call('PUT', `/devices/${d.id}`, as('owner'), { watch_only });
+  const confirmed = async () => (await call('GET', `/devices/${d.id}`, as('owner'))).body.policy_applied;
+  await report({});
+  await turn(true);
+  const { revision } = (await report({})).body;
+  await report({ applied_revision: revision, unprotected: true });
+  assert.equal(await confirmed(), true);
+
+  // The PC cannot reach us any more and ends the mode. Meanwhile the manager turns it off and on.
+  await turn(false);
+  await turn(true);
+  assert.equal(await confirmed(), false, 'the PC has said nothing since');
+  assert.equal((await report({ applied_revision: revision, unprotected: false })).body.revision, revision);
+  assert.equal(await confirmed(), false, 'the same revision, but it blocks');
+  await report({ applied_revision: revision, unprotected: true });
+  assert.equal(await confirmed(), true);
+  // Saying it twice asks for nothing new.
+  await turn(true);
+  assert.equal(await confirmed(), true);
 });
 
 test('full internet block is off unless turned on, checked on the server, and never together with watch-only', async () => {

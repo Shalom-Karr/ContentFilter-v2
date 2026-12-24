@@ -208,7 +208,7 @@ function openEntry(id) {
   document.getElementById('allow-site').value = canAllow ? String(site).replace(/^www\./, '') : '';
   document.getElementById('allow-hint').textContent = category === 'Malware'
     ? 'This site is on a list of dangerous sites. Allow it only if you are sure. Everything under this name opens too.'
-    : `Everything under this name opens too. ${category === 'OffHours' ? 'It then also opens during no-internet hours, if this PC opens everything except what you block. ' : ''}You can take it back on the PC's page, under Whitelist.`;
+    : `Everything under this name opens too. ${category === 'OffHours' ? 'It then also opens at the hours when only the sites on your list open. ' : ''}You can take it back on the PC's page, under Whitelist.`;
   document.getElementById('entry-links').innerHTML = `${site ? `<a class="btn btn-outline" href="/admin/logs.html?${escapeHtml(new URLSearchParams({ q: site }))}">Show all for this ${category ? 'site' : 'program'}</a>` : ''}
     <a class="btn btn-outline" href="/admin/devices.html?pc=${encodeURIComponent(device_id)}">Open this PC</a>`;
   openModal('entry-modal');

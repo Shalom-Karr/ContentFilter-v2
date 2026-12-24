@@ -153,6 +153,11 @@ pub fn recheck(is_blocked: impl Fn(&str) -> bool) {
     GATE.lock().unwrap().forget_unused(|domain, _| !is_blocked(domain));
 }
 
+#[cfg(test)]
+pub fn permits(ip: IpAddr) -> bool {
+    GATE.lock().unwrap().addresses.as_ref().is_some_and(|addresses| addresses.contains_key(&ip))
+}
+
 /// After watch-only mode, when any site could be looked up.
 pub fn forget_all() {
     GATE.lock().unwrap().forget_unused(|_, _| false);

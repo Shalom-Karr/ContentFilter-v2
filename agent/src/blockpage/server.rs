@@ -133,13 +133,13 @@ async fn respond(
         ("POST", "/api/request-unblock") => handle_request_unblock(request, config).await,
         ("POST", "/api/report") => handle_report(request),
         ("POST", "/api/uninstall") => handle_uninstall(request, config).await,
-        _ => handle_block_page(request, blocked_cache),
+        _ => handle_block_page(request, config, blocked_cache),
     }
 }
 
 // --- Block page ---
 
-fn handle_block_page(request: &str, blocked_cache: &BlockedDomainCache) -> String {
+fn handle_block_page(request: &str, config: &FilterConfig, blocked_cache: &BlockedDomainCache) -> String {
     let (domain, mut category) = parse_block_params(request);
     // Look up real category from DNS blocked cache
     if category == "Restricted" {
@@ -155,7 +155,8 @@ fn handle_block_page(request: &str, blocked_cache: &BlockedDomainCache) -> Strin
         .replace(
             "var category = params.get('category') || 'Restricted';",
             &format!("var category = '{}';", escape_js(&category)),
-        );
+        )
+        .replace("var hours = null;", &format!("var hours = {};", hours_facts(config)));
     html_response(&page)
 }
 
@@ -278,11 +279,18 @@ async fn status_facts(shared: &SharedConfig, pause: &PauseManager, server_answer
         "schedules": config.schedules,
         "utc_offset_minutes": config.utc_offset_minutes,
         "off_hours": config.is_off_hours(Utc::now()),
+        "hours": hours_facts(config),
+        "allowed_sites": config.whitelisted_domains.len(),
     });
     if let (Some(facts), serde_json::Value::Object(more)) = (facts.as_object_mut(), more) {
         facts.extend(more);
     }
     facts
+}
+
+/// What opens in the hours that are on now, and until when. Null outside such hours.
+fn hours_facts(config: &FilterConfig) -> serde_json::Value {
+    config.hours_now(Utc::now()).map(|(list_opens, until)| serde_json::json!({ "list_opens": list_opens, "until": until })).into()
 }
 
 async fn handle_check_update() -> String {
@@ -587,7 +595,7 @@ mod tests {
             blocked_apps: vec!["game.exe".into()],
             mode: Some(crate::config::Mode::Kinds),
             allowed_categories: vec![FilterCategory::News],
-            schedules: vec![crate::config::Schedule { days: (0..7).collect(), start: 0, end: 1440 }],
+            schedules: vec![crate::config::Schedule { days: (0..7).collect(), start: 0, end: 1440, opens: Default::default() }],
             ..FilterConfig::safe_defaults()
         };
         let (shared, pause, cache) = (SharedConfig::new(config), PauseManager::new(), BlockedDomainCache::new());
@@ -608,6 +616,50 @@ mod tests {
         assert!(facts["ready"] == true && facts["paused_until"].is_string() && facts["server_answered"].is_string());
 
         assert!(respond(&get("evil.example"), &shared, &pause, &cache).await.contains("Access Blocked"));
+    }
+
+    #[tokio::test]
+    async fn the_pages_know_what_opens_at_this_hour_and_until_when() {
+        use crate::config::{Mode, Opens, Schedule};
+        let cache = BlockedDomainCache::new();
+        cache.record("news.example", FilterCategory::OffHours);
+        let pause = PauseManager::new();
+        // Ends in one to two hours, whatever the time is now.
+        let hour = |later: i64| (Utc::now() + chrono::Duration::hours(later)).format("%H").to_string().parse::<u16>().unwrap() * 60;
+        for (opens, list_opens) in [(Opens::List, true), (Opens::Nothing, false), (Opens::ByMode, false)] {
+            let shared = SharedConfig::new(FilterConfig {
+                mode: Some(Mode::Kinds),
+                whitelisted_domains: vec!["school.example".into(), "club.example".into()],
+                schedules: vec![Schedule { days: (0..7).collect(), start: hour(0), end: hour(2), opens }],
+                ..FilterConfig::safe_defaults()
+            });
+            let facts = status_facts(&shared, &pause, None).await;
+            assert_eq!((&facts["hours"]["list_opens"], &facts["allowed_sites"]), (&list_opens.into(), &2.into()), "{opens:?}");
+            let until: DateTime<Utc> = facts["hours"]["until"].as_str().unwrap().parse().unwrap();
+            assert!((until - Utc::now()).num_minutes() < 120 && until > Utc::now(), "{until}");
+            let page = respond("GET / HTTP/1.1\r\nHost: news.example\r\n\r\n", &shared, &pause, &cache).await;
+            assert!(page.contains(&format!("var hours = {};", facts["hours"])) && page.contains("var category = 'OffHours';"), "{opens:?}");
+        }
+        let shared = SharedConfig::new(FilterConfig::safe_defaults());
+        assert!(status_facts(&shared, &pause, None).await["hours"].is_null());
+    }
+
+    #[tokio::test]
+    async fn watch_only_mode_and_a_pause_win_over_set_hours() {
+        use crate::config::Opens;
+        let (shared, pause) = (SharedConfig::new(FilterConfig::safe_defaults()), PauseManager::new());
+        let lists = Arc::new(crate::dns::Manager::new());
+        shared.set_lists(lists.clone());
+        for hours in [Opens::List, Opens::Nothing] {
+            lists.set_hours(Some(hours));
+            assert_eq!(pause_facts("?site=news.example", &shared, &pause).await["blocked"], true, "{hours:?}");
+            lists.set_watch_only(true);
+            assert_eq!(pause_facts("?site=news.example", &shared, &pause).await["blocked"], false, "{hours:?}");
+            lists.set_watch_only(false);
+            pause.activate_pause(5).await.unwrap();
+            assert_eq!(pause_facts("?site=news.example", &shared, &pause).await["blocked"], false, "{hours:?}");
+            pause.cancel_pause().await;
+        }
     }
 
     #[tokio::test]

@@ -177,24 +177,39 @@ pub fn original_name(path: &Path) -> Option<String> {
     }
 }
 
-/// A setting that Tor and all its connection helpers read. They carry no signature and no original name.
+/// Texts inside programs that get around the filter. These carry no signature and no original name. For Tor and its
+/// connection helpers it is a setting they all read, for the others a source folder, which Go keeps in the program.
 /// Written backwards, or this program and its installer would match too.
-const TOR_MARK_REVERSED: &[u8] = b"REV_TROPSNART_DEGANAM_TP_ROT";
+const MARKS_REVERSED: [(&str, &[u8]); 7] = [
+    ("Tor", b"REV_TROPSNART_DEGANAM_TP_ROT"),
+    ("v2ray", b"/eroc-yar2v/ylf2v/moc.buhtig"),
+    ("v2ray", b"/eroc/moc.yar2v"),
+    ("Xray", b"/eroc-yarx/sltx/moc.buhtig"),
+    ("sing-box", b"/xob-gnis/tenregas/moc.buhtig"),
+    ("Clash", b"/hsalc/orcamaerD/moc.buhtig"),
+    ("Clash", b"/omohim/xebucatem/moc.buhtig"),
+];
 
-/// Whether the program is Tor or one of its helpers, from what is inside the file.
-pub fn is_tor(path: &Path) -> std::io::Result<bool> {
+/// Which program that gets around the filter this is, from what is inside the file.
+pub fn way_around(path: &Path) -> std::io::Result<Option<&'static str>> {
     let mut file = std::fs::File::open(path)?;
-    let keep = TOR_MARK_REVERSED.len() - 1;
+    let keep = MARKS_REVERSED.iter().map(|(_, mark)| mark.len()).max().unwrap_or(1) - 1;
+    // Files can be hundreds of MB, so most places are ruled out by one look.
+    let mut can_start = [false; 256];
+    MARKS_REVERSED.iter().filter_map(|(_, mark)| mark.last()).for_each(|first| can_start[*first as usize] = true);
     let mut buffer = vec![0u8; 1024 * 1024];
     let mut kept = 0;
     loop {
         let read = file.read(&mut buffer[kept..])?;
         if read == 0 {
-            return Ok(false);
+            return Ok(None);
         }
         let end = kept + read;
-        if buffer[..end].windows(keep + 1).any(|part| part.iter().eq(TOR_MARK_REVERSED.iter().rev())) {
-            return Ok(true);
+        for at in (0..end).filter(|at| can_start[buffer[*at] as usize]) {
+            let is_here = |mark: &[u8]| buffer[at..end].len() >= mark.len() && buffer[at..end].iter().zip(mark.iter().rev()).all(|(a, b)| a == b);
+            if let Some((name, _)) = MARKS_REVERSED.iter().find(|(_, mark)| is_here(mark)) {
+                return Ok(Some(name));
+            }
         }
         // The mark can lie across two reads.
         kept = end.min(keep);
@@ -207,20 +222,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_tor_by_its_contents() {
-        let file = std::env::temp_dir().join(format!("tor-mark-{}.bin", std::process::id()));
-        let mark: Vec<u8> = TOR_MARK_REVERSED.iter().rev().copied().collect();
-        for before in [0, 5000, 1024 * 1024 - 10, 3 * 1024 * 1024 - 60] {
-            let mut data = vec![b'T'; before];
-            data.extend(&mark);
-            data.extend([0; 100]);
-            std::fs::write(&file, &data).unwrap();
-            assert!(is_tor(&file).unwrap(), "mark at {before}");
+    fn finds_tor_v2ray_sing_box_and_clash_by_their_contents() {
+        let file = std::env::temp_dir().join(format!("mark-{}.bin", std::process::id()));
+        for (name, reversed) in MARKS_REVERSED {
+            let mark: Vec<u8> = reversed.iter().rev().copied().collect();
+            for before in [0, 5000, 1024 * 1024 - 10, 3 * 1024 * 1024 - 60] {
+                let mut data = vec![mark[0]; before];
+                data.extend(&mark);
+                data.extend([0; 100]);
+                std::fs::write(&file, &data).unwrap();
+                assert_eq!(way_around(&file).unwrap(), Some(name), "mark at {before}");
+            }
+            for part in [&mark[1..], &mark[..mark.len() - 1]] {
+                std::fs::write(&file, part).unwrap();
+                assert_eq!(way_around(&file).unwrap(), None);
+            }
         }
-        std::fs::write(&file, &mark[1..]).unwrap();
-        assert!(!is_tor(&file).unwrap());
         std::fs::remove_file(&file).unwrap();
-        assert!(!is_tor(&std::env::current_exe().unwrap()).unwrap(), "the filter must not close itself");
+        assert_eq!(way_around(&std::env::current_exe().unwrap()).unwrap(), None, "the filter must not close itself");
     }
 
     #[test]

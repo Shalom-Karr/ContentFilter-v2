@@ -122,7 +122,7 @@
 
     <dl>
       <div><dt>Blocked</dt><dd id="blocked">-</dd></div>
-      <div id="hours-row" hidden><dt>No-internet hours</dt><dd id="hours"></dd></div>
+      <div id="hours-row" hidden><dt>Set hours</dt><dd id="hours"></dd></div>
       <div><dt>Web page checking</dt><dd id="inspecting">-</dd></div>
       <div><dt>Last talked to the dashboard</dt><dd id="contact">-</dd></div>
       <div><dt>Version</dt><dd><span id="version" style="display:inline">-</span><button class="link" id="update" type="button">Check for updates</button><span id="update-said" role="status"></span></dd></div>
@@ -155,6 +155,7 @@
   var PROBLEMS = {
     firewall: 'The firewall rules are not in place, so some programs may get around the filter. The filter keeps trying.',
     lists: 'Some lists of blocked sites are missing. The filter downloads them again by itself.',
+    lists_unreadable: 'Some lists of blocked sites on this PC cannot be read.',
     pages: 'Web pages are not checked, only the names of sites.',
     settings_not_saved: 'The newest settings are in use, but could not be saved. The filter keeps trying.'
   };
@@ -170,6 +171,17 @@
     var when = days.length === 7 ? 'Every day' : days.length > 2 && last - first === days.length - 1 ? days[0] + ' to ' + days[days.length - 1] : days.join(', ');
     var at = function(minutes) { return clock(new Date(2026, 0, 1, 0, minutes)); };
     return when + ', ' + at(s.start) + ' to ' + at(s.end) + zone;
+  }
+  // In one line, what opens at this hour. The same words as opensNow() in dashboard/devices.js.
+  function opensText(s) {
+    if (!s.hours && s.mode !== 'sites') return '';
+    var end = s.hours && s.hours.until && new Date(s.hours.until);
+    var until = end ? ' until ' + (end - Date.now() > 864e5 ? end.toLocaleDateString([], { weekday: 'long' }) + ', ' : '') + clock(end) : '';
+    if (s.hours && !s.hours.list_opens) return 'No site opens' + until + '.';
+    // In this mode the end of such hours changes nothing.
+    if (s.mode === 'sites') until = '';
+    if (!s.allowed_sites) return 'No site opens' + until + ', because the list of allowed sites is empty.';
+    return 'Only ' + s.allowed_sites + (s.allowed_sites === 1 ? ' site opens' : ' sites open') + until + '.';
   }
   function agoText(at) {
     if (!at) return 'Not since the filter started';
@@ -194,7 +206,7 @@
     else if (!s.ready) head('warn', 'The filter is starting', 'Sites open in a moment.', 'bad');
     else if (partly) head('warn', 'The filter is on, but not all of it works', s.full_block ? 'Full Internet Block is on.' : '', 'bad');
     else if (s.full_block) head('good', 'Full Internet Block is on', 'This PC has no internet. Printing over WiFi works. The person who manages this PC chooses which programs can be opened.');
-    else head('good', 'The filter is on', s.off_hours ? 'It is a no-internet hour now, so sites do not open.' : 'This PC is protected.');
+    else head('good', 'The filter is on', opensText(s) || 'This PC is protected.');
     lines('problems', 'li', problems.map(function(p) { return PROBLEMS[p] || p; }));
     show('problems', problems.length);
     show('resume', s.paused && !s.watch_only);
@@ -219,10 +231,13 @@
     var allowed = s.mode === 'kinds' ? names(s.allowed_categories).join(', ') : '';
     var blocked = s.mode === 'all' ? names(s.categories)
       : ['Every site that is not on the allowed list' + (allowed && ' or of an allowed kind (' + allowed + ')')];
-    if (s.safe_search) blocked.push('explicit search results');
+    if (s.hours) blocked = [s.hours.list_opens ? 'Every site that is not on the allowed list' : 'Every site'];
+    if (s.safe_search && !(s.hours && !s.hours.list_opens)) blocked.push('explicit search results');
     say('blocked', s.watch_only ? 'Nothing' : s.paused ? 'No site during the pause' : s.full_block ? 'Every site' : blocked.join(', ') || 'Only sites the manager chose');
     var zone = s.utc_offset_minutes === -new Date().getTimezoneOffset() ? '' : ' (manager\'s time)';
-    lines('hours', 'span', (s.schedules || []).map(function(h) { return hoursText(h, zone); }));
+    lines('hours', 'span', (s.schedules || []).map(function(h) {
+      return hoursText(h, zone) + (h.opens === 'list' || h.opens !== 'nothing' && s.mode === 'all' ? ': only allowed sites open' : ': nothing opens');
+    }));
     show('hours-row', (s.schedules || []).length);
     say('inspecting', s.inspecting ? 'On' : 'Off');
     show('inspect-note', s.inspecting);

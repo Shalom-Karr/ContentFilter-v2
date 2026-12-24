@@ -4,10 +4,54 @@
 
 ```
 Super Admin (Organization Owner)
-  └── IT Partners (Sub-admins, manually approved)
-       └── Devices (assigned to a partner)
-            └── Device User (PIN-gated access only)
+  ├── IT Partners (Sub-admins, manually approved)
+  │    └── Devices (assigned to a partner)
+  │         └── Device User (PIN-gated access only)
+  └── Families (sign up alone)
+       └── Their own devices, at most 10
 ```
+
+## The three roles at a glance
+
+| | Super admin | IT partner | Family |
+|---|---|---|---|
+| Role in the database | `super_admin` | `it_partner` | `user` |
+| Starts after | The secret set at deploy | Email code and the owner's approval. At a domain in `AUTO_PARTNER_DOMAINS`: email code only | Email code |
+| PCs | All | Those they added, and those they are in charge of. No limit | Those they added, at most 10 |
+| Activity, requests and reports | Of all PCs | Of these PCs | Of these PCs |
+| Sites, hours, modes and other categories | Yes | Yes | Yes |
+| Turn off one of the seven locked categories | Yes | Only what the owner unlocked | Only what the owner unlocked |
+| Pause from the dashboard | Yes | Yes | No |
+| Turn the filter back on | Yes | Yes | Yes |
+| Set or change a PIN, its rights and the longest pause | Yes | Yes | No |
+| Remove a PIN | Yes | Yes | Yes |
+| Turn watch-only mode on | Yes | Yes | No |
+| Turn watch-only mode off | Yes | Yes | Yes |
+| Uninstall and recovery code | Yes | Yes | Yes |
+| Remove or delete a PC | Yes | Only PCs that are not a family's | Yes |
+| Take charge of a PC by its device ID | Puts any partner in charge | Yes | No |
+| End a link | Yes | Own | Of own PCs |
+| Accounts and audit log | Yes | No | No |
+
+The server enforces all of this. The pages show the same, with the reason.
+
+### An IT partner in charge of a PC
+
+Any approved IT partner can take charge of a PC by typing its whole device ID (32 characters) under Devices, **Link a PC**. `workers/src/link.ts` holds the rules.
+
+- **A family's PC** stays the family's (`managed_by`); the partner is stored in `partner_id`. Both see it. The family sees "IT partner: name" on the page of the PC and can end it
+- **A PC a partner added** changes hands: `managed_by` becomes the new partner, and the earlier one no longer sees it
+- **Another partner has it already:** the server answers 409, the page asks "This PC is looked after by another IT partner. Take it over?", and the same request with `take_over: true` does it
+- **Not found:** an unknown ID, a removed PC, and a PC the super admin manages give one and the same answer. Each try is in the audit log (`pc_link_refused`). 5 wrong tries lock an address for 30 minutes, and an account has 30 tries an hour
+- **What the earlier partner left stops working:** PIN, running pause, unused uninstall codes and waiting commands, and the recovery code is replaced. The PC learns of it with its next sync, so a PC without internet keeps the old PIN and recovery code until then. A PIN or pause from the super admin stays. So do settings, watch-only mode and allowed sites
+- **Everyone concerned is told** on their start page: the family, the earlier partner, and the owner when a PC changes hands. The family and the earlier partner also get an email while the day's share of emails lasts
+- **At the same moment** only one partner gets the PC. All changes are one transaction that starts from the state both had seen
+- **The super admin** can put any approved partner in charge on the page of the PC, for example to give it back
+- **A suspended partner** loses access at once. Their PIN on a PC keeps working until the link ends or someone else takes charge
+
+The device ID is no secret: whoever sits at the PC can read it. The safety is that only approved partners can use it, and that everyone concerned is told.
+
+Every list, number and command for "own PCs" uses `ownPcs()` in `workers/src/middleware.ts`.
 
 ## Roles
 
@@ -18,10 +62,12 @@ The organization owner. Full control over everything.
 | Permission | Details |
 |-----------|---------|
 | Manage IT Partners | Approve/deny/suspend partner applications |
-| Unlock categories | Choose which locked categories a partner can turn off |
+| Manage families | See family accounts, suspend and reactivate them |
+| Unlock categories | Choose which locked categories a partner or family can turn off |
 | Manage all devices | View and configure any device in the org |
 | View all logs | Activity across every device |
 | Handle uninstalls | One-time uninstall codes for any device |
+| Read support mail | Mail to the support address, and a list of what was sent from it. Codes are never shown |
 
 ### IT Partner (Sub-Admin)
 
@@ -41,7 +87,18 @@ A managed administrator account. Must be **manually approved** by a Super Admin 
 - Create other IT Partner accounts
 - Access org settings
 - Delete the organization
-- Turn off Adult, Gambling, Malware, Drugs, VPNs and proxies, Dating or Violence, unless a super admin allowed it for their account (Partners page, **Blocked categories**). Taking that back turns nothing on by itself. A site on the Whitelist still opens, even in a locked category. Pausing and watch-only mode are not limited by this
+- Turn off Adult, Gambling, Malware, Drugs, VPNs and proxies, Dating or Violence, unless a super admin allowed it for their account (Accounts page, **Blocked categories**). Taking that back turns nothing on by itself. A site on the Whitelist still opens, even in a locked category. Pausing and watch-only mode are not limited by this
+
+### Family
+
+For someone who filters the PCs of their own family. In the database this is the role `user`. It has the permissions of an IT partner for its own devices, with these differences:
+
+- **No pause, no PIN, no watch-only mode.** An IT partner or the owner does that. A family can end a pause or watch-only mode, and remove a PIN
+- **No approval.** The account works as soon as the email address is confirmed
+- **At most 10 PCs.** A PC that was removed from the list counts too, because its filter still runs. Deleting it for good makes room
+- **The basic categories are locked**, as for a partner. The lock protects the person at the PC from a stolen or careless account, and anyone can make a family account. The owner can unlock categories for one family
+
+A family cannot become a partner: nothing in a request changes a role. Someone who needs both uses a second email address.
 
 ### Device User
 
@@ -60,14 +117,28 @@ The person using the filtered device. No dashboard access.
 
 ## Registration Flows
 
+### Family
+
+```
+1. Person visits filter.shalomkarr.com/admin/register.html and chooses "For my family"
+2. Fills in: name, email, password
+3. Account created with role: user, status: pending_verification
+4. Person enters the 6-digit code from the email → status: approved, and is signed in
+```
+
+At most 20 sign-up and reset emails go to families each day, see [Rate limiting](architecture.md#rate-limiting).
+
 ### IT Partner (admin-approved)
 
 ```
 1. Person visits filter.shalomkarr.com/admin/register.html
-2. Fills in: name, email, password, organization, reason
+2. Chooses "I look after PCs for others", and fills in: name, email, password, organization, reason
 3. Account created with role: it_partner, status: pending_verification
 4. Person enters the 6-digit code from the email → status: pending
-5. Super Admin approves or denies on the Partners page
+   With an address at exactly one of AUTO_PARTNER_DOMAINS (workers/src/auth.ts) → approved
+   at this moment, "Approved by address" on the Accounts page. Subdomains and unusual
+   addresses do not count. Not for an account the owner already decided about
+5. Super Admin approves or denies on the Accounts page
 
    If APPROVED:
      → Account status: approved, and the partner gets an email
@@ -93,7 +164,7 @@ The Super Admin's own account is made with the secret set when the server was de
 
 | Status | Can log in | Can manage devices | Transition |
 |--------|-----------|-------------------|------------|
-| **pending_verification** | No | No | → pending (after the email code) |
+| **pending_verification** | No | No | → pending (partner) or approved (family), after the email code |
 | **pending** | No | No | → approved / denied (IT Partner review) |
 | **approved** | Yes (full access) | Yes (own devices, or all for super_admin) | → suspended |
 | **denied** | No | No | → approved (admin reconsiders) |
@@ -130,10 +201,11 @@ POST   /api/account/change-password     — Change password
 
 ```
 GET    /api/partners                    — List all partner applications
+GET    /api/families                    — List family accounts
 PUT    /api/partners/:id/approve        — Approve partner (sends email)
 PUT    /api/partners/:id/deny           — Deny partner (sends email)
-PUT    /api/partners/:id/suspend        — Suspend active partner
-PUT    /api/partners/:id/activate       — Reactivate suspended partner
+PUT    /api/partners/:id/suspend        — Suspend active partner or family
+PUT    /api/partners/:id/activate       — Reactivate suspended partner or family
 ```
 
 ### Device Management (signed in, own devices only)
@@ -146,6 +218,10 @@ PUT    /api/devices/:id                 — Update device config
 DELETE /api/devices/:id                 — Remove from the list, or delete for good
 POST   /api/devices/:id/restore         — Put a removed device back
 PUT    /api/devices/:id/pin             — Set device PIN
+DELETE /api/devices/:id/pin             — Remove it
+POST   /api/devices/link                — Take charge of a PC by its device ID (IT partner)
+PUT    /api/devices/:id/partner         — Put a partner in charge (super admin)
+DELETE /api/devices/:id/partner         — End a link
 GET    /api/devices/:id/logs            — View device logs
 POST   /api/devices/:id/pause           — Pause filtering
 DELETE /api/devices/:id/pause           — Resume filtering
@@ -155,7 +231,7 @@ GET    /api/updates                     — PCs that can be updated
 POST   /api/updates                     — Update chosen or all PCs
 ```
 
-All endpoints enforce row-level security: partners see only their own devices, `super_admin` sees all. Suspended accounts are blocked regardless of role.
+All endpoints enforce row-level security: partners and families see only their own devices, `super_admin` sees all. Suspended accounts are blocked regardless of role.
 
 ## PIN System
 

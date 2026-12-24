@@ -1,6 +1,6 @@
 import { Env, Device, UnblockRequest } from './types';
 import { generateId, queryOne, queryAll, execute } from './db';
-import { adminAuth, deviceAuth, jsonResponse, ownDevice, pageOf } from './middleware';
+import { adminAuth, deviceAuth, jsonResponse, ownDevice, ownPcs, pageOf } from './middleware';
 import { getClientIp, logAudit } from './audit';
 import { normalizeDomain } from './policy';
 
@@ -66,8 +66,9 @@ export async function listAllUnblockRequests(request: Request, env: Env): Promis
   const params: unknown[] = [];
 
   if (account.role !== 'super_admin') {
-    where += ' AND ur.device_id IN (SELECT id FROM devices WHERE managed_by = ?)';
-    params.push(account.id);
+    const own = ownPcs(account);
+    where += ` AND ur.device_id IN (${own.sql})`;
+    params.push(...own.params);
   }
 
   if (status === 'pending') {
@@ -100,8 +101,9 @@ export async function reviewUnblockRequest(request: Request, env: Env, requestId
   );
   if (!unblockReq) return jsonResponse({ error: 'Request not found' }, 404);
 
-  const device = await queryOne<Device>(env.DB, 'SELECT * FROM devices WHERE id = ?', [unblockReq.device_id]);
-  if (!device || (account.role !== 'super_admin' && device.managed_by !== account.id)) {
+  const own = ownPcs(account);
+  const device = await queryOne<Device>(env.DB, `SELECT * FROM devices WHERE id = ? AND id IN (${own.sql})`, [unblockReq.device_id, ...own.params]);
+  if (!device) {
     return jsonResponse({ error: 'Access denied' }, 403);
   }
 

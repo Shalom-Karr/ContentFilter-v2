@@ -139,8 +139,8 @@ pub const DOH_SERVERS: [(&str, &[&str]); 16] = [
     ("doh.libredns.gr", &["116.202.176.26", "2a01:4f8:1c0c:8274::1"]),
 ];
 
-/// SSH, L2TP and IKEv2, which people also need for work.
-const WORK_PORTS: [u16; 4] = [22, 1701, 500, 4500];
+/// SSH, L2TP, IKEv2, OpenVPN and WireGuard, which people also need for work.
+const WORK_PORTS: [u16; 6] = [22, 1701, 500, 4500, 1194, 51820];
 
 /// Above ALL_OTHER_ADDRESSES and below every named block, which so also counts for permitted addresses.
 pub const PERMITTED_ADDRESS: u8 = 5;
@@ -307,6 +307,20 @@ pub fn default_rules(allow_work_tools: bool, strict_udp: bool) -> Vec<WfpRule> {
     rules
 }
 
+/// Lets Windows' own DNS client, and no other program, ask the DNS servers of a work VPN.
+pub fn vpn_dns_rules(servers: &[IpAddr]) -> Vec<WfpRule> {
+    // An empty list of addresses would mean every address.
+    if servers.is_empty() {
+        return Vec::new();
+    }
+    let servers: Vec<Net> = servers.iter().copied().map(host).collect();
+    let permit = |protocol| {
+        let rule = WfpRule::block("Permit DNS of a work VPN").permit().port(53).protocol(protocol).weight(15);
+        rule.nets(&servers).app(r"C:\Windows\System32\svchost.exe")
+    };
+    vec![permit(WfpProtocol::Udp), permit(WfpProtocol::Tcp)]
+}
+
 /// Addresses inside the house or office. Not 100.64.0.0/10, which providers use outside it too.
 const HOUSE: [&str; 6] = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"];
 /// Everyone in the same network: that is how printers are found.
@@ -444,8 +458,26 @@ mod tests {
         };
         let (all, fewer) = (blocked(false), blocked(true));
         let opened: Vec<_> = all.iter().filter(|rule| !fewer.contains(rule)).copied().collect();
-        assert_eq!(opened, [(1701, Some(17)), (500, Some(17)), (4500, Some(17)), (22, Some(6))]);
-        assert!([53, 853, 1194, 51820, 1080, 9050].iter().all(|port| fewer.iter().any(|(p, _)| p == port)));
+        let vpns = [(1194, Some(6)), (1194, Some(17)), (51820, Some(17)), (1701, Some(17)), (500, Some(17)), (4500, Some(17))];
+        assert_eq!(opened, [&vpns[..], &[(22, Some(6))]].concat());
+        assert!([53, 853, 1723, 2408, 1080, 9050].iter().all(|port| fewer.iter().any(|(p, _)| p == port)));
+    }
+
+    #[test]
+    fn only_windows_may_ask_the_dns_server_of_a_work_vpn() {
+        use WfpProtocol::{Tcp, Udp};
+        assert!(vpn_dns_rules(&[]).is_empty());
+        let mut rules = default_rules(true, false);
+        rules.extend(vpn_dns_rules(&["10.8.0.53".parse().unwrap(), "fd00::53".parse().unwrap()]));
+        for protocol in [Udp, Tcp] {
+            for ip in ["10.8.0.53", "fd00::53"] {
+                assert!(permits(&rules, Way::Out, SERVICES, ip, 53, protocol), "{ip}");
+                assert!(!permits(&rules, Way::Out, BROWSER, ip, 53, protocol), "{ip}");
+            }
+            for ip in ["10.8.0.54", "192.168.1.1", "8.8.8.8", "2001:db8::53"] {
+                assert!(!permits(&rules, Way::Out, SERVICES, ip, 53, protocol), "{ip}");
+            }
+        }
     }
 
     #[test]

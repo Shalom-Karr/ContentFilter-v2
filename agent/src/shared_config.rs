@@ -18,6 +18,8 @@ pub enum Problem {
     /// In use, but not on disk, so a restart would bring the older settings back.
     SettingsNotSaved,
     Lists,
+    /// A list is on the disk, and this version finds nothing in it. For setup, which then undoes an update.
+    ListsUnreadable,
     Pages,
     Firewall,
 }
@@ -51,6 +53,8 @@ impl SharedConfig {
 
     pub fn update(&self, new_config: FilterConfig) {
         info!("Config updated, broadcasting to subsystems");
+        // Watch-only mode can end and come back with the same revision, so an equal one says nothing.
+        self.applied.send_replace(String::new());
         self.tx.send_replace(Arc::new(new_config));
     }
 
@@ -103,5 +107,21 @@ impl SharedConfig {
         let mut rx = self.applied.subscribe();
         let result = tokio::time::timeout(timeout, rx.wait_for(|r| r == revision)).await;
         matches!(result, Ok(Ok(_)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn new_settings_with_the_same_revision_are_not_in_use_yet() {
+        let watching = FilterConfig { watch_only: true, revision: "r1".into(), ..FilterConfig::safe_defaults() };
+        let shared = SharedConfig::new(FilterConfig { watch_only: false, ..watching.clone() });
+        shared.mark_applied("r1");
+        shared.update(watching);
+        assert!(!shared.wait_applied("r1", Duration::from_millis(10)).await, "the DNS filter still blocks");
+        shared.mark_applied("r1");
+        assert!(shared.wait_applied("r1", Duration::from_millis(10)).await);
     }
 }

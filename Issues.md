@@ -96,8 +96,8 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 | W5b | Local CA key/cert limits and cache | DONE in the agent cleanup merge. Unit tests only |
 | W5c | Category order not stable | DONE in the agent cleanup merge. Unit tests only |
 | W5d | DoH blocklist IPv4-only | DONE in the agent cleanup merge. Unit tests only |
-| W5e | Dead code and duplication in the agent | TODO |
-| W5f | Shell-outs to reg.exe/sc.exe/icacls instead of APIs | TODO (large; keep for its own pass) |
+| W5e | Dead code and duplication in the agent | DONE, for 0.5.1. The compiler was asked with everything in the agent made private. Four unused functions and a set of unused names are gone. `DnsServer::new` is also unused and stays for now. The few repeated blocks are 3 to 5 lines each and stay |
+| W5f | Shell-outs to reg.exe/sc.exe/icacls instead of APIs | PARTLY, for 0.5.1. `reg` is gone, and whether a service has stopped is asked through the API: 4 tests, 2 of them fail before. The other programs stay, with the reason for each in `docs/architecture.md`. VM: install, update and uninstall |
 
 ## From the outside review of bec175d (60 findings)
 
@@ -122,7 +122,7 @@ Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and
 | V16 | Wrong PIN tries were forgotten when the PC restarted | DOING. 1 test that fails before. VM: a real restart |
 | V17 | The saved DNS servers were deleted even when putting them back failed | DONE, 1 test that fails before |
 | V19 | Second look at the fixes: planted files, old settings before a new activation, a faked status, other products' proxy policies, setup run twice, ports taken at the start | DOING. A unit test for each that fails before. VM |
-| V20 | Not checked who owns DNS port 53 during an update; setup closed in its very last step can leave the tray entry or extension missing | TODO |
+| V20 | Not checked who owns DNS port 53 during an update; setup closed in its very last step can leave the tray entry or extension missing | DONE in code with a test. Still to see in the VM. The port could be taken: the filter then had no DNS server until the other program ended |
 | V18 | Checked and not a fault: the list of banks loads (it is in the signed release, and without it no page is read); a website cannot point its own name at this PC, because such answers are refused and tested; a new key for each block page certificate costs little and nothing is kept | WON'T |
 | V21 | Setup, which runs with full rights, could be made to delete files outside the data folder by swapping a planted folder for a link while it cleaned up | DONE, 1 test. The old way of cleaning up fails it. Never released. VM |
 | V22 | Default lists blocked Google Tag Manager, DoubleClick and Google Analytics | DONE for the lists, which are published with 0.5.0. 1 test, and a check before publishing |
@@ -130,29 +130,29 @@ Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and
 | V24 | Names that only an office's own DNS server knows do not open | FIXED in code with tests. Still to check in the VM with a real network server |
 | V25 | Page mirrors (translate.goog, web.archive.org) show blocked sites; three search engines have no safe search | FIXED in code with tests. The mirrors reach PCs with the next signed lists. Still to check in the VM that explicit results are hidden, Startpage first |
 | V26 | An allowed site on the same address as a blocked one opens that address | DOING. Looking at reading the site name from the connection, without a driver |
-| V27 | The watchdog trusts the agent file it finds when it starts. Changing it needs an administrator or another boot disk | TODO, low |
+| V27 | The watchdog trusts the agent file it finds when it starts. Changing it needs an administrator or another boot disk | Looked at for 0.5.1, nothing changed. A check has no right copy to put back, and whoever can change the agent can change the watchdog too. The reasons are in `docs/architecture.md`, "File integrity" |
 | V28 | Setup says "filtering is active" for a PC that reported a missing firewall. The PC's own page says it rightly | FIXED, 1 browser test that fails before |
 | V29 | Office names are asked at public servers first, so they leave the office; DNS servers typed in by hand are not used for them | DONE in code, tests pass. VM check with a domain or VPN still to do |
 | V30 | A blocked site under an allowed one (`games.school.example` under `school.example`) opens | FIXED: the closer name wins. 1 test that fails before. VM |
-| V31 | An update counts as good although lists are missing or settings were not saved | TODO |
+| V31 | An update counts as good although lists are missing or settings were not saved | DONE in code with a test. Still to see in the VM. Undone when the new version cannot save its settings or cannot read lists that are on the PC, and the old one said it had no such problem. A list that is not downloaded yet does not undo an update; the dashboard names it. After an update from 0.4.0, which does not report problems, neither counts |
 | V32 | Page checking reads some sign-in pages it should leave alone, such as `verified.capitalone.com` and `mychart.clevelandclinic.org` | FIXED, 1 test that fails before. A sign-in page under another name is still read, unless the manager lists it |
 | V35 | No-internet hours and "Allowed sites only" stopped Windows Update, Defender's updates and the clock | FIXED, 1 test that fails before. VM |
-| V36 | v2ray, sing-box and Clash are not recognised by name | TODO |
-| V37 | "Work tools" does not allow WireGuard and OpenVPN | TODO |
-| V38 | No privacy policy | TODO |
+| V36 | v2ray, sing-box and Clash are not recognised by name | DONE in code with a test. Still to see in the VM |
+| V37 | "Work tools" does not allow WireGuard and OpenVPN | DONE in code with a test. Still to see in the VM, with a real VPN |
+| V38 | No privacy policy | DONE. `/privacy`, written from the code. The owner still has to add a private contact |
 | V39 | The bundled SQLite is an old version | DONE. Updated from 3.45.0 to 3.55.0. All Rust tests pass. Not looked up which known flaws reached us |
-| V40 | A home name such as `nas.lan` with a public IPv6 address gets "no such name" for IPv6; it should get an empty answer | TODO |
-| V41 | DNS policy table (NRPT) rules, used by some work VPNs, are blocked by the firewall | TODO |
+| V40 | A home name such as `nas.lan` with a public IPv6 address gets "no such name" for IPv6; it should get an empty answer | DONE in code with a test. Still to see in the VM. A name whose IPv4 address is public still gets "no such name" |
+| V41 | DNS policy table (NRPT) rules, used by some work VPNs, are blocked by the firewall | DONE in code with a test. Still to see in the VM, with a real VPN. Only with "Work tools" on, and only for servers with a private address |
 | V42 | Uninstalling leaves the window's folder `%LOCALAPPDATA%\ShalomKarr Filter` of each Windows user | DONE. Seen in the VM on 00f5c5d: no such folder was left |
 | V43 | When the settings on the PC are damaged, the normal uninstall code fails with "The server could not check the code (HTTP 401)". The message should say to use the recovery code, which works then | DONE. The message now names the recovery code. Not yet seen in the VM |
 | V45 | An uninstall cut off after the services were deleted could not be finished: the recovery code was refused, and the program, the data and the entry in Windows Settings stayed. Seen in the VM on 86d7ef4 | DONE. Seen in the VM on 00f5c5d: the second try removed the services, programs and data. See V47 |
-| V46 | After an update the old tray program keeps running until the next sign-in | TODO after 0.5.0 |
-| V47 | After a power cut in the middle of an uninstall, the second try does not put back a browser proxy policy that was there before the filter and had the same value as ours. Seen in the VM with Firefox. Fix: save the collected state in the uninstall key before the clean-up, and read it on a second try | TODO after 0.5.0 |
-| V48 | A PC that ended watch-only mode by itself, because our server could not be reached, blocks again. When watch-only is then switched on anew with the same settings, the dashboard says "confirmed" at once, though the PC still blocks for a moment. Seen in the VM | TODO after 0.5.0 |
-| V49 | A lookup that was allowed can finish just after the rules became stricter, for example when a pause ends, and then still permits its address. Only the end of watch-only mode is checked. Found by reading the code | TODO for 0.5.1 |
+| V46 | After an update the old tray program keeps running until the next sign-in | DONE in code with a test. Still to see in the VM. The tray starts the new program itself, about 10 minutes after the update. The tray of 0.5.0 cannot do that, so the update to 0.5.1 still needs a new sign-in |
+| V47 | After a power cut in the middle of an uninstall, the second try does not put back a browser proxy policy that was there before the filter and had the same value as ours. Seen in the VM with Firefox. Fix: save the collected state in the uninstall key before the clean-up, and read it on a second try | DONE in code with a test. Still to see in the VM |
+| V48 | A PC that ended watch-only mode by itself, because our server could not be reached, blocks again. When watch-only is then switched on anew with the same settings, the dashboard says "confirmed" at once, though the PC still blocks for a moment. Seen in the VM | DONE in code with a test. Still to see in the VM. Server and agent. With agent 0.5.0 the dashboard can still be a moment early, while that PC loads its lists |
+| V49 | A lookup that was allowed can finish just after the rules became stricter, for example when a pause ends, and then still permits its address. Only the end of watch-only mode is checked. Found by reading the code | DONE in code with a test. Still to see in the VM |
 | V50 | One set of rules per PC, not per person | LATER, on the owner's word. What it would take: [docs/per-person-rules.md](docs/per-person-rules.md) |
 | V51 | The setup file of 0.4.0 installs the newest programs but leaves itself as the uninstaller, and that one refuses a recovery code ("wrong or has expired"). The normal uninstall code works. Seen in the VM with the published files. The next version replaces it by itself | Goes away with 0.5.1. Still to see in the VM |
-| V44 | If the PC loses power while the uninstaller still shows its last window, the program folder stays behind with four unused files, and nothing in Windows Settings removes it. The filter itself is gone. Deleting them at the next start of Windows must not harm a filter that was installed again before it | TODO after 0.5.0 |
-| V33 | Server history and the audit log have no end date | TODO |
+| V44 | If the PC loses power while the uninstaller still shows its last window, the program folder stays behind with four unused files, and nothing in Windows Settings removes it. The filter itself is gone. Deleting them at the next start of Windows must not harm a filter that was installed again before it | DONE in code with a test. Still to see in the VM, with a real restart |
+| V33 | Server history and the audit log have no end date | WON'T: the owner keeps history; the privacy page says so |
 | V34 | The category lists miss many sites and mislabel others. They are a demo for now, and the README says so | LATER, on the owner's word |
 | V12 | 60: one record per release | DONE. `docs/releases.md`, with v0.4.0 and v0.5.0 |

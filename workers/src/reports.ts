@@ -1,6 +1,6 @@
 import { Env } from './types';
 import { execute, queryAll, queryOne } from './db';
-import { adminAuth, deviceAuth, jsonResponse, pageOf } from './middleware';
+import { adminAuth, deviceAuth, jsonResponse, ownPcs, pageOf } from './middleware';
 
 const KINDS = ['should_open', 'should_block', 'other'];
 const PER_HOUR = 20;
@@ -47,10 +47,10 @@ export async function listReports(request: Request, env: Env): Promise<Response>
   if (auth instanceof Response) return auth;
   const { account } = auth;
 
-  const everyone = account.role === 'super_admin';
+  const own = ownPcs(account);
   const { limit, offset } = pageOf(new URL(request.url));
-  const from = `FROM problem_reports r JOIN devices d ON d.id = r.device_id ${everyone ? '' : 'WHERE d.managed_by = ?'}`;
-  const params = everyone ? [] : [account.id];
+  const from = `FROM problem_reports r JOIN devices d ON d.id = r.device_id WHERE d.id IN (${own.sql})`;
+  const { params } = own;
   const total = await queryOne<{ n: number }>(env.DB, `SELECT COUNT(*) AS n ${from}`, params);
   const reports = await queryAll(
     env.DB,
@@ -65,12 +65,13 @@ export async function updateReport(request: Request, env: Env, reportId: string)
   if (auth instanceof Response) return auth;
   const { account } = auth;
 
+  const own = ownPcs(account);
   const { done } = await request.json<{ done?: boolean }>();
   const changed = await execute(
     env.DB,
-    `UPDATE problem_reports SET done_at = ${done === false ? 'NULL' : "datetime('now')"} WHERE id = ?1
-     AND (?2 = 'super_admin' OR device_id IN (SELECT id FROM devices WHERE managed_by = ?3))`,
-    [reportId, account.role, account.id]
+    `UPDATE problem_reports SET done_at = ${done === false ? 'NULL' : "datetime('now')"} WHERE id = ?
+     AND device_id IN (${own.sql})`,
+    [reportId, ...own.params]
   );
   return changed.meta.changes ? jsonResponse({ success: true }) : jsonResponse({ error: 'Report not found' }, 404);
 }

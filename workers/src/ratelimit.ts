@@ -128,14 +128,16 @@ export async function countAttempt(env: Env, key: string): Promise<number> {
   return row?.attempts ?? Infinity;
 }
 
+/** Only what no longer works. The history of a PC and the audit log stay: the owner decided so, and the privacy page says it. */
 export async function cleanupExpiredEntries(env: Env): Promise<void> {
   await execute(env.DB,
-    `DELETE FROM rate_limits WHERE locked_until IS NOT NULL AND locked_until < datetime('now')`
+    `DELETE FROM rate_limits WHERE locked_until IS NOT NULL AND datetime(locked_until) < datetime('now')`
   );
   await execute(env.DB,
     `DELETE FROM rate_limits WHERE locked_until IS NULL AND first_attempt < datetime('now', '-1 hour')`
   );
   await execute(env.DB, "DELETE FROM sessions WHERE expires_at < datetime('now')");
+  await execute(env.DB, "DELETE FROM uninstall_challenges WHERE datetime(expires_at) < datetime('now')");
   // Kept for two days, because the daily mail limit counts them.
   await execute(env.DB, "DELETE FROM email_otps WHERE created_at < datetime('now', '-2 days')");
   await execute(env.DB, "DELETE FROM password_resets WHERE created_at < datetime('now', '-2 days')");

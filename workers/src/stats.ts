@@ -1,6 +1,6 @@
 import { Env, Account } from './types';
 import { queryAll, queryOne } from './db';
-import { adminAuth, jsonResponse, pageOf } from './middleware';
+import { adminAuth, jsonResponse, ownPcs, pageOf } from './middleware';
 
 /** Longest time one question may cover. It keeps the rows read, and so the cost, within bounds. */
 const MAX_DAYS = 31;
@@ -12,13 +12,6 @@ const TOP_SITES = 10;
 
 const sqlTime = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 19).replace('T', ' ');
 const tooLong = () => jsonResponse({ error: `Choose at most ${MAX_DAYS} days.` }, 400);
-
-/** The PCs this account may manage. Every query here goes through it. */
-function ownPcs(account: Account): { sql: string; params: unknown[] } {
-  return account.role === 'super_admin'
-    ? { sql: 'SELECT id FROM devices', params: [] }
-    : { sql: 'SELECT id FROM devices WHERE managed_by = ?', params: [account.id] };
-}
 
 interface PcRow {
   id: string;

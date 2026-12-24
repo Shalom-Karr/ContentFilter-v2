@@ -58,15 +58,21 @@ export async function adminAuth(request: Request, env: Env, alsoPending = false)
   return { account };
 }
 
+/** The PCs an account may manage: those it added, and those it is in charge of as IT partner. Every "own PCs" goes through this. */
+export function ownPcs(account: Account): { sql: string; params: unknown[] } {
+  return account.role === 'super_admin'
+    ? { sql: 'SELECT id FROM devices', params: [] }
+    : { sql: 'SELECT id FROM devices WHERE managed_by = ? OR partner_id = ?', params: [account.id, account.id] };
+}
+
 /** The signed-in manager and one of the PCs they may manage. */
 export async function ownDevice(request: Request, env: Env, deviceId: string): Promise<{ account: Account; device: Device } | Response> {
   const auth = await adminAuth(request, env);
   if (auth instanceof Response) return auth;
-  const device = await queryOne<Device>(env.DB, 'SELECT * FROM devices WHERE id = ?', [deviceId]);
+  const own = ownPcs(auth.account);
+  const device = await queryOne<Device & { mine: number }>(env.DB, `SELECT *, id IN (${own.sql}) AS mine FROM devices WHERE id = ?`, [...own.params, deviceId]);
   if (!device) return jsonResponse({ error: 'Device not found' }, 404);
-  if (auth.account.role !== 'super_admin' && device.managed_by !== auth.account.id) {
-    return jsonResponse({ error: 'Access denied' }, 403);
-  }
+  if (!device.mine) return jsonResponse({ error: 'Access denied' }, 403);
   return { account: auth.account, device };
 }
 

@@ -19,9 +19,9 @@ const picked = new Set();
 const isOpen = device => currentDevice?.id === device.id;
 
 registerActions({
-  updateMany, closeDetail, removeDevice, restoreDevice, deleteForever, toggleRemoved, blockAgain, checkForUpdates, pauseFilter, resumeFilter, openPresets, savePreset, savePin,
+  updateMany, closeDetail, removeDevice, restoreDevice, deleteForever, toggleRemoved, blockAgain, checkForUpdates, pauseFilter, resumeFilter, openPresets, savePreset, savePin, removePin, linkPc, endLink, givePc,
   getUninstallCode, showRecoveryCode, addDevice, copyActivationKey, addPage, addPrivateSite, addSchedule, addApp, runTypedCommand,
-  runCommand, selectDevice: openPc, chooseTab, addDomain, toggleCategory, chooseMode, changeMode, keepMode, toggleFileKind, removeDomain, removePage, removePrivateSite,
+  runCommand, selectDevice: openPc, chooseTab, addDomain, toggleCategory, chooseMode, changeMode, keepMode, listAtHours, chooseOpens, toggleFileKind, removeDomain, removePage, removePrivateSite,
   removeSchedule, removeApp, pick, pickAll,
   toggleSetting: (key, { checked: on }) => saveSettings(() => ({ [key]: on })),
   toggleInspection: (_, { checked: on }) => changeInspection(() => ({ inspect_https: on })),
@@ -32,6 +32,8 @@ registerActions({
 
 (async () => {
   if (!await initPage('Devices')) return;
+  document.getElementById('link-btn').hidden = API.user.role !== 'it_partner';
+  if (isSuperAdmin()) loadPartnerChoices();
   loadDevices();
   followAddress();
   window.onpopstate = followAddress;
@@ -65,6 +67,9 @@ function showTab(name) {
   document.getElementById('pc-tab').value = name;
   if (!currentDevice) return;
   if (name === 'overview') renderSummary();
+  // The list may have changed on its own tab.
+  if (name === 'blocking') chooseMode();
+  if (name === 'hours') renderScheduleHint();
   if (name === 'overview' || name === 'activity') loadDeviceLogs(currentDevice.id);
 }
 
@@ -103,7 +108,7 @@ function renderDevices() {
       <td><span class="badge ${online ? 'badge-green' : 'badge-muted'}">${online ? 'Online' : 'Offline'}</span>${d.watch_only || d.unprotected ? ' <span class="badge badge-red">Not protected</span>' : ''}${d.full_block ? ' <span class="badge badge-blue">Full Internet Block</span>' : ''}</td>
       <td>${escapeHtml(d.agent_version || 'Not installed')}<br><small style="color:var(--text-muted)" title="${escapeHtml(d.update_state?.details)}">${escapeHtml(updateStatus(d))}</small></td>
       <td style="font-family:monospace;font-size:.8125rem">${escapeHtml(truncate(d.device_id || d.id, 16))}</td>
-      <td data-role="super_admin">${escapeHtml(d.manager || d.managed_by || '--')}</td>
+      <td data-role="super_admin">${escapeHtml(d.manager || d.managed_by || '--')}${d.partner ? `<br><small>IT partner: ${escapeHtml(d.partner)}</small>` : ''}</td>
       <td>${d.last_heartbeat ? timeAgo(d.last_heartbeat) : 'Never'}</td>
     </tr>`;
   }).join('') || `<tr><td colspan="7" class="empty-state">${showRemoved ? 'No removed PCs' : 'No devices registered'}</td></tr>`;
@@ -204,7 +209,8 @@ function renderDeviceState(d) {
   badge.textContent = name;
   document.getElementById('policy-state').textContent = text;
   document.getElementById('removed-note').style.display = d.removed_at ? '' : 'none';
-  document.getElementById('remove-part').style.display = d.removed_at ? 'none' : '';
+  document.getElementById('remove-part').style.display = d.removed_at || d.linked_to_me ? 'none' : '';
+  renderPartner(d);
   document.getElementById('not-protected').style.display = watching ? '' : 'none';
   document.getElementById('not-protected-text').textContent =
     !wanted ? 'Watch-only mode was turned off. This PC has not confirmed yet that it blocks again.'
@@ -221,18 +227,95 @@ function renderDeviceState(d) {
   document.querySelectorAll('.needs-update').forEach(note => { note.hidden = !d.agent_version || !tooOld; });
   const box = document.getElementById('watch-only');
   box.checked = wanted;
-  box.disabled = tooOld && !wanted;
-  document.getElementById('watch-only-hint').textContent = tooOld
-    ? 'Needs filter version 0.5.0 on this PC.'
+  box.disabled = (tooOld || isFamily()) && !wanted;
+  document.getElementById('watch-only-hint').textContent = isFamily()
+    ? 'Only your IT partner or the owner can turn on watch-only mode.' + (wanted ? ' You can turn it off.' : '')
+    : tooOld ? 'Needs filter version 0.5.0 on this PC.'
     : 'Blocks nothing, and lists the sites and programs that would have been blocked. For finding wrong blocks on a new PC.';
+  document.getElementById('pin-family').hidden = !isFamily();
+  document.getElementById('pin-form').hidden = isFamily();
+  document.getElementById('pin-exists').hidden = !d.has_pin;
   document.getElementById('recovery-missing').hidden = !!d.recovery_ready;
   document.getElementById('recovery-btn').disabled = !d.recovery_ready;
   renderFullBlock(d);
+  const now = document.getElementById('opens-now'), line = opensNow(d);
+  if (now.textContent !== line) now.textContent = line;
   document.getElementById('version-row').style.display = d.agent_version ? '' : 'none';
   document.getElementById('no-version').hidden = !!d.agent_version;
   document.getElementById('agent-version').textContent = `Filter version ${d.agent_version}`;
-  document.getElementById('pause-controls').style.display = paused || watching || !d.last_heartbeat ? 'none' : 'flex';
+  const canPause = !paused && !watching && !!d.last_heartbeat;
+  document.getElementById('pause-controls').style.display = canPause && !isFamily() ? 'flex' : 'none';
+  document.getElementById('pause-family').hidden = !canPause || !isFamily();
   document.getElementById('resume-btn').style.display = paused ? '' : 'none';
+}
+
+function renderPartner(d) {
+  const owner = isSuperAdmin();
+  document.getElementById('partner-part').hidden = !(owner || isFamily() || d.linked_to_me);
+  document.getElementById('partner-name').textContent = d.linked_to_me ? 'You look after this PC for a family' : d.partner ? `IT partner: ${d.partner}` : 'No IT partner';
+  document.getElementById('partner-text').textContent = d.linked_to_me ? 'The family sees that you do, and can end it.'
+    : isFamily() ? d.partner ? 'Your IT partner can see this PC\'s activity and change its settings.' : 'To have an IT partner look after this PC, give them its device ID, which is shown above.'
+    : 'This is about PCs that a family added, or that you give to a partner.';
+  document.getElementById('give-form').hidden = !owner;
+  const end = document.getElementById('end-link');
+  end.hidden = !d.partner;
+  end.textContent = d.linked_to_me ? 'Stop looking after it' : 'End this';
+}
+
+async function loadPartnerChoices() {
+  try {
+    const partners = await API.get('/partners?status=approved');
+    document.getElementById('give-to').innerHTML = '<option value="">Choose an IT partner</option>'
+      + partners.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} (${escapeHtml(p.email)})</option>`).join('');
+  } catch (e) { ToastManager.error(e.message); }
+}
+
+async function givePc() {
+  if (!currentDevice) return;
+  const { id, name } = currentDevice, choice = document.getElementById('give-to');
+  if (!confirm(`Put ${choice.selectedOptions[0].textContent} in charge of ${name}? An earlier partner loses access at once, and their PIN, codes and pause stop working.`)) return;
+  try {
+    await API.put(`/devices/${id}/partner`, { partner_id: choice.value });
+    ToastManager.success('Saved. Everyone concerned is told.');
+    choice.value = '';
+  } catch (e) { ToastManager.error(e.message); }
+  refreshDeviceState();
+  loadDevices();
+}
+
+async function endLink() {
+  if (!currentDevice) return;
+  const { id, name, linked_to_me: mine } = currentDevice;
+  if (!confirm(mine ? `Stop looking after ${name}? You no longer see it, and your PIN there stops working.`
+    : `End this? ${currentDevice.partner} no longer sees ${name} and cannot change it. Their PIN there stops working. Settings and allowed sites stay.`)) return;
+  try {
+    await API.delete(`/devices/${id}/partner`);
+    ToastManager.success('Ended');
+  } catch (e) { return ToastManager.error(e.message); }
+  if (mine) closeDetail(); else refreshDeviceState();
+  loadDevices();
+}
+
+async function linkPc(_, form) {
+  const button = form.querySelector('[type=submit]'), error = document.getElementById('link-error');
+  const device_id = document.getElementById('link-id').value.trim();
+  const ask = take_over => API.fetch('POST', '/devices/link', { device_id, ...(take_over && { take_over }) });
+  error.textContent = '';
+  setLoading(button, true);
+  try {
+    const { data } = await API.signedIn(ask().catch(e => {
+      // Someone else looks after it. Asked once, with the server's words.
+      if (e.status !== 409) throw e;
+      return confirm(e.message) ? ask(true) : { data: null };
+    }));
+    if (data) {
+      form.reset();
+      closeModal('link-modal');
+      ToastManager.success(`${data.name} is in your list`);
+      loadDevices();
+    }
+  } catch (e) { error.textContent = e.message; }
+  setLoading(button, false);
 }
 
 function checkForUpdates() {
@@ -249,7 +332,7 @@ async function refreshDeviceState() {
     if (currentDevice !== device) return;
     // A change made here in the meantime is newer than this answer.
     if (!saving && device.settings_revision === known) {
-      const differs = d.settings_revision !== known || ['approved_sites', 'locked_categories'].some(key => JSON.stringify(d[key]) !== JSON.stringify(device[key]));
+      const differs = d.settings_revision !== known || ['approved_sites', 'locked_categories', 'agent_version'].some(key => JSON.stringify(d[key]) !== JSON.stringify(device[key]));
       Object.assign(device, d);
       if (differs) renderSettings();
     }
@@ -299,6 +382,7 @@ function clearDetail() {
   }
   document.getElementById('recovery-unconfirmed').hidden = true;
   document.getElementById('full-block-programs').open = false;
+  opensPicked = '';
   for (const id of LOG_TABLES) document.getElementById(id).innerHTML = '<tr class="loading-row"><td colspan="3"><span class="spinner"></span></td></tr>';
   const output = document.getElementById('console-output');
   output.textContent = '';
@@ -351,7 +435,7 @@ function renderSettings() {
   const enabled = settings.categories || [], locked = currentDevice.locked_categories || [];
   const mode = modeOf(settings);
   document.getElementById('site-mode').innerHTML = modeCards(mode, 'data-action="chooseMode"');
-  document.getElementById('mode-change').hidden = true;
+  chooseMode();
   document.getElementById('kinds').hidden = mode === 'sites';
   document.getElementById('kinds-title').textContent = mode === 'kinds' ? 'Kinds of sites' : 'Blocked categories';
   document.getElementById('cat-grid').classList.toggle('kinds', mode === 'kinds');
@@ -361,7 +445,7 @@ function renderSettings() {
   document.getElementById('allow-work-tools').checked = settings.allow_work_tools === true;
   document.getElementById('strict-udp').checked = settings.strict_udp === true;
   document.getElementById('time-zone').textContent = (settings.timezone || MY_TIME_ZONE).replace(/_/g, ' ');
-  renderScheduleHint();
+  renderHoursChoice();
   renderInspection(settings);
   renderSchedules(settings.schedules || []);
   renderApps(settings.blocked_apps || []);
@@ -376,22 +460,74 @@ function renderSummary() {
   const settings = parseSettings(currentDevice), mode = modeOf(settings);
   const names = key => (settings[key] || []).map(id => CATEGORIES[id] || id).join(', ');
   const search = `Safe search is ${settings.safe_search === false ? 'off' : 'on'}`;
-  const hours = (settings.schedules || []).map(scheduleText), apps = settings.blocked_apps || [];
+  const hours = (settings.schedules || []).map(row => scheduleText(row)), apps = settings.blocked_apps || [];
   const sites = (settings.whitelisted_domains || []).length + (currentDevice.approved_sites || []).length;
   document.getElementById('summary').innerHTML = [
     ...(settings.full_block === true ? [['blocking', 'Full Internet Block is on', 'No website opens. The rest applies when you turn it off.']] : []),
     ['blocking', MODES[mode].name, mode === 'sites' ? search : `${search}. ${mode === 'kinds' ? `Allowed kinds: ${names('allowed_categories') || 'none'}` : `Blocked kinds: ${names('categories') || 'none'}`}`],
     ['sites', 'Your sites', `${sites} allowed, ${(settings.blacklisted_domains || []).length} blocked`],
-    ['hours', hours.length ? 'No-internet hours' : 'Internet all day', hours.join('. ')],
+    ['hours', hours.length ? 'Set hours' : 'Internet all day', hours.join('. ')],
     ...(apps.length ? [['blocking', 'Blocked apps', apps.join(', ')]] : []),
   ].map(([tab, title, text]) => `<div class="summary-row"><span><strong>${title}</strong><small>${escapeHtml(text)}</small></span><a class="btn btn-outline btn-sm" href="#${tab}" aria-label="Change: ${title}">Change</a></div>`).join('');
 }
 
-/** Must say what is_blocked() in agent/src/dns/blocklist.rs does. */
+/** How many sites the manager's list opens, with those opened after a request. */
+const listSize = d => new Set([...(parseSettings(d).whitelisted_domains || []), ...(d.approved_sites || []).map(a => a.domain)]).size;
+const siteCount = n => `${n} ${n === 1 ? 'site' : 'sites'}`;
+const listLink = n => `<a href="#sites">${n ? `See your list (${siteCount(n)})` : 'Add sites to your list'}</a>`;
+
+/** In one line, what opens on a PC at this hour, or ''. Must say what hours_now() in agent/src/config/mod.rs does. */
+function opensNow(d) {
+  const settings = parseSettings(d), mode = modeOf(settings), rows = settings.schedules || [];
+  if (!d.last_heartbeat || settings.full_block === true || settings.watch_only === true || d.unprotected || pcState(d)[3]) return '';
+  const now = Math.floor(Date.now() / 60000) + (d.utc_offset_minutes || 0);
+  const at = time => {
+    const day = new Date(time * 60000).getUTCDay(), minute = time % 1440;
+    const on = rows.filter(s => s.start < s.end ? s.days.includes(day) && minute >= s.start && minute < s.end
+      : s.days.includes(day) && minute >= s.start || s.days.includes((day + 6) % 7) && minute < s.end).map(s => opensIn(s, mode, d.agent_version));
+    return on.includes('nothing') ? 'nothing' : on[0];
+  };
+  const opens = at(now), sites = listSize(d);
+  if (!opens && mode !== 'sites') return '';
+  let end = now + 1;
+  while (end <= now + 7 * 1440 && at(end) === opens) end++;
+  const until = !opens || end > now + 7 * 1440 || (opens === 'list' && mode === 'sites') ? ''
+    : ` until ${end - now > 1440 ? `${new Date(end * 60000).toLocaleDateString([], { weekday: 'long', timeZone: 'UTC' })}, ` : ''}${clock(end % 1440)}`;
+  if (opens === 'nothing') return `No site opens${until}.`;
+  return sites ? `Only ${siteCount(sites)} ${sites === 1 ? 'opens' : 'open'}${until}.` : `No site opens${until}, because your list is empty.`;
+}
+
+/** What the manager picked for new hours of the open PC, or '' while it follows the mode. */
+let opensPicked = '';
+const chosenOpens = () => document.querySelector('#hours-choice input:checked').value;
+
+/** A PC that is too old offers only what it does anyway. */
+function renderHoursChoice() {
+  const usual = opensByMode(modeOf(parseSettings(currentDevice)), currentDevice.agent_version);
+  const tooOld = isOlder(currentDevice.agent_version, '0.5.1');
+  const chosen = tooOld ? usual : opensPicked || usual;
+  const about = { nothing: 'Not even the sites on your list.', list: 'Everything else is closed.' };
+  const focused = document.activeElement?.closest?.('#hours-choice input')?.value;
+  document.getElementById('hours-choice').innerHTML = `<fieldset class="modes"><legend class="sr-only">In these hours</legend>${Object.entries(HOURS).map(([id, name]) => `
+    <label class="mode"><input type="radio" name="opens" value="${id}" data-action="chooseOpens" ${id === chosen ? 'checked' : ''} ${tooOld && id !== usual ? 'disabled' : ''}><span><strong>${name}</strong><small>${about[id]}${
+      tooOld && id !== usual ? ' Needs filter version 0.5.1 on this PC.' : ''}</small></span></label>`).join('')}</fieldset>`;
+  if (focused) document.querySelector(`#hours-choice input[value=${focused}]`).focus();
+  renderScheduleHint();
+}
+
+function chooseOpens() {
+  opensPicked = chosenOpens();
+  renderScheduleHint();
+}
+
 function renderScheduleHint() {
-  document.getElementById('schedule-hint').textContent = modeOf(parseSettings(currentDevice)) !== 'all'
-    ? 'No site opens during these hours, not even those on the Whitelist.'
-    : 'Sites on the Whitelist still open during these hours.';
+  const sites = listSize(currentDevice), list = chosenOpens() === 'list';
+  const hint = document.getElementById('schedule-hint');
+  hint.classList.toggle('empty', list && !sites);
+  hint.innerHTML = !list ? 'No site opens during these hours, not even those on your list.'
+    : (modeOf(parseSettings(currentDevice)) === 'sites' ? 'This PC already opens only the sites on your list all day, so these hours change nothing. '
+      : sites ? 'Sites on your list still open during these hours. '
+      : 'Sites on your list still open during these hours, but your list is empty: nothing will open. ') + listLink(sites);
 }
 
 function closeDetail() {
@@ -483,7 +619,7 @@ function renderFullBlock(d) {
   document.getElementById('full-block-hint').textContent = box.disabled
     ? 'Turn off Watch-only mode first.'
     : 'No website opens and no program gets online, not even allowed sites. Printing over WiFi keeps working.';
-  if (on && !watch.checked) {
+  if (on && !watch.checked && !isFamily()) {
     watch.disabled = true;
     document.getElementById('watch-only-hint').textContent = 'Turn off Full Internet Block first.';
   }
@@ -562,7 +698,7 @@ let presetsFor = null;
 function openPresets() {
   if (!currentDevice) return;
   presetsFor = currentDevice.id;
-  presets = presetForm(document.getElementById('preset-box'), parseSettings(currentDevice), currentDevice.locked_categories);
+  presets = presetForm(document.getElementById('preset-box'), parseSettings(currentDevice), currentDevice.locked_categories, currentDevice.agent_version);
   openModal('preset-modal');
 }
 
@@ -640,13 +776,16 @@ function addPrivateSite() {
   return addTo('private_sites', input, site);
 }
 
+/** One row of hours, with what the PC really does in them. */
 function scheduleText(s) {
+  const version = currentDevice.agent_version, opens = opensIn(s, modeOf(parseSettings(currentDevice)), version);
   const days = s.days.length === 7 ? 'Every day' : s.days.map(d => DAYS[d]).join(', ');
-  return `${days}: ${clock(s.start)} until ${clock(s.end)}${s.end < s.start ? ' the next morning' : ''}`;
+  return `${days}: ${clock(s.start)} until ${clock(s.end)}${s.end < s.start ? ' the next morning' : ''}. ${HOURS[opens]}${s.opens && s.opens !== opens
+    ? ` for now. You chose "${HOURS[s.opens]}", which needs filter version 0.5.1 on this PC` : ''}`;
 }
 
 function renderSchedules(list) {
-  renderRows('schedules', list.map(scheduleText), 'No hours set. The internet is on all day.', 'data-action="removeSchedule"');
+  renderRows('schedules', list.map(row => scheduleText(row)), 'No hours set. The internet is on all day.', 'data-action="removeSchedule"');
 }
 
 async function addSchedule() {
@@ -655,9 +794,10 @@ async function addSchedule() {
     const [hours, minutes] = document.getElementById(id).value.split(':').map(Number);
     return hours * 60 + minutes;
   });
+  const opens = chosenOpens();
   if (!days.length) return ToastManager.error('Pick at least one day.');
   if (start === end) return ToastManager.error('The two times must be different.');
-  const change = settings => ({ schedules: [...(settings.schedules || []), { days, start, end }], timezone: settings.timezone || MY_TIME_ZONE });
+  const change = settings => ({ schedules: [...(settings.schedules || []), { days, start, end, opens }], timezone: settings.timezone || MY_TIME_ZONE });
   if (await saveSettings(change)) renderSchedules(parseSettings(currentDevice).schedules);
 }
 
@@ -755,10 +895,26 @@ const chosenMode = () => document.querySelector('#site-mode input:checked').valu
 
 /** Says what the chosen mode will do. Nothing changes before "Change". */
 function chooseMode() {
-  const settings = parseSettings(currentDevice), mode = chosenMode();
-  const open = new Set([...(settings.whitelisted_domains || []), ...(currentDevice.approved_sites || []).map(a => a.domain)]);
-  document.getElementById('mode-change').hidden = mode === modeOf(settings);
-  document.getElementById('mode-effect').textContent = modeEffect(mode, (settings.allowed_categories || []).length, open.size);
+  const settings = parseSettings(currentDevice), mode = chosenMode(), sites = listSize(currentDevice);
+  const same = mode === modeOf(settings), list = document.getElementById('mode-list');
+  document.getElementById('mode-change').hidden = same;
+  document.getElementById('mode-effect').textContent = modeEffect(mode, (settings.allowed_categories || []).length, sites);
+  document.getElementById('mode-save').textContent = mode === 'sites' ? 'Always' : 'Change';
+  document.getElementById('mode-hours').hidden = mode !== 'sites';
+  list.hidden = mode !== 'sites';
+  list.classList.toggle('empty', !sites);
+  list.innerHTML = (!same ? '' : sites ? `Only the ${siteCount(sites)} on your list ${sites === 1 ? 'opens' : 'open'}, always. For only certain hours, choose here what opens the rest of the day, then add the hours. `
+    : 'Your list is empty, so no site opens. ') + listLink(sites);
+}
+
+/** The mode stays, because it says what opens the rest of the day. */
+function listAtHours() {
+  keepMode();
+  opensPicked = 'list';
+  renderHoursChoice();
+  location.hash = 'hours';
+  showTab('hours');
+  document.querySelector('#hours-choice input:checked').focus();
 }
 
 async function changeMode() {
@@ -790,6 +946,18 @@ async function savePin() {
     if (isOpen(device)) document.getElementById('pin-input').value = '';
     ToastManager.success(`PIN settings saved for ${device.name || 'the PC'}`);
   } catch (e) { ToastManager.error(e.message); }
+  refreshDeviceState();
+}
+
+async function removePin() {
+  if (!currentDevice) return;
+  const { id, name } = currentDevice;
+  if (!confirm(`Remove the PIN of ${name || 'this PC'}? Nobody can pause the filter at that PC any more.`)) return;
+  try {
+    await API.delete(`/devices/${id}/pin`);
+    ToastManager.success('PIN removed');
+  } catch (e) { ToastManager.error(e.message); }
+  refreshDeviceState();
 }
 
 const COMMAND_STATES = {

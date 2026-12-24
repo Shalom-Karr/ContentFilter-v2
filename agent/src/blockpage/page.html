@@ -179,17 +179,25 @@
   var params = new URLSearchParams(location.search);
   var domain = params.get('domain') || host;
   var category = params.get('category') || 'Restricted';
+  var hours = null;
   document.getElementById('blocked-domain').textContent = domain;
   if (category === 'FullBlock') {
     document.querySelector('h1').textContent = 'Full Internet Block is on';
     document.querySelector('.header p').textContent = 'This PC has no internet. Printing over WiFi works.';
     document.getElementById('unblock-btn').hidden = true;
   }
+  // Null when those hours ended after the site was looked up.
+  if (category === 'OffHours' && hours) {
+    var end = hours.until && new Date(hours.until);
+    var until = end ? ' until ' + end.toLocaleTimeString([], end - Date.now() > 864e5 ? { weekday: 'long', hour: 'numeric', minute: '2-digit' } : { hour: 'numeric', minute: '2-digit' }) : '';
+    document.querySelector('.header p').textContent = hours.list_opens
+      ? 'Only the sites on the allowed list open' + until + '. This site is not on it.' : 'No site opens' + until + '.';
+  }
   // The same words as in dashboard/presets.js. The other names already read well.
   var plainNames = { FullBlock: 'All websites', SocialMedia: 'Social media', AlcoholTobacco: 'Alcohol and tobacco', Proxy: 'VPNs and proxies', RemoteControl: 'Remote control programs', Piracy: 'Illegal downloads',
     Forums: 'Forums and blogs', Ai: 'AI chat and pictures', Gaming: 'Games', Comics: 'Comics and manga', Gossip: 'Celebrities', Money: 'Banking and money',
     Webmail: 'Web mail', FileSharing: 'File sharing', ShortLinks: 'Short links', Ads: 'Ads and trackers',
-    OffHours: 'No-internet hours', NotListed: 'Not on the allowed list', Unknown: 'We do not know this site', BlockedByManager: 'Blocked by the manager' };
+    OffHours: hours && hours.list_opens ? 'Not on the allowed list' : 'No-internet hours', NotListed: 'Not on the allowed list', Unknown: 'We do not know this site', BlockedByManager: 'Blocked by the manager' };
   document.getElementById('blocked-category').textContent = plainNames[category] || category;
   document.getElementById('blocked-time').textContent = new Date().toLocaleString();
   var btn = document.getElementById('unblock-btn');

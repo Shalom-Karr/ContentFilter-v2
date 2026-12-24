@@ -58,11 +58,18 @@ function categoryGrid(mode, blocked, allowed, locked, attributes) {
 
 /** How it is decided whether a site opens. */
 const MODES = {
-  sites: { name: 'Only sites on my list', about: 'Everything else is blocked. For a young child.' },
+  sites: { name: 'Only sites on my list', about: 'Everything else is closed, always or only at certain hours. For a young child.' },
   kinds: { name: 'Only kinds of sites I allow', about: 'You pick kinds, such as News. A site we do not know is blocked. For a teen.' },
   all: { name: 'Everything except what I block', about: 'Every site opens unless you block it or its kind. For an adult or for work.' },
 };
 const modeOf = settings => MODES[settings.mode] ? settings.mode : settings.whitelist_only === true ? 'sites' : 'all';
+
+const isOlder = (version, than) => !!version && version.localeCompare(than, undefined, { numeric: true }) < 0;
+const HOURS = { nothing: 'Nothing opens', list: 'Only the sites on your list open' };
+/** What opens in hours that were saved without a choice, and on a PC that does not know the choice. The same as in workers/src/policy.ts. */
+const opensByMode = (mode, version) => mode === 'all' || isOlder(version, '0.5.0') ? 'list' : 'nothing';
+/** What the PC really does in these hours. */
+const opensIn = (row, mode, version) => !row.opens || isOlder(version, '0.5.1') ? opensByMode(mode, version) : row.opens;
 
 function modeCards(chosen, attributes) {
   return `<fieldset class="modes"><legend class="sr-only">How sites open</legend>${Object.entries(MODES).map(([id, mode]) => `
@@ -135,7 +142,7 @@ const toTime = minutes => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:
 const toMinutes = time => { const [h, m] = time.split(':').map(Number); return h * 60 + m; };
 
 /** Draws the preset buttons and every setting they fill in. Nothing is saved: read() gives what is on screen. */
-function presetForm(box, current, locked = []) {
+function presetForm(box, current, locked = [], version) {
   box.innerHTML = `
     <div class="preset-buttons" role="group" aria-label="Presets">${Object.entries(PRESETS).map(([id, p]) => `
       <button type="button" class="preset" data-preset="${id}" aria-pressed="false">${Icons.users}<span><strong>${p.name}</strong><small>${p.about}</small></span></button>`).join('')}
@@ -149,7 +156,7 @@ function presetForm(box, current, locked = []) {
       <span><strong>Safe search</strong><small>Hides explicit results on Google, Bing, DuckDuckGo and YouTube.</small></span></label>
     <label class="preset-sites">Your list: sites that open, one on each line<textarea class="form-input" data-allowed rows="6" spellcheck="false" autocapitalize="none"></textarea></label>
     <p class="hint" data-sites-note role="status"></p>
-    <h4>No-internet hours</h4>
+    <h4>Set hours</h4>
     <div class="preset-hours"></div>
     <button type="button" class="btn btn-outline btn-sm" data-add-hours>${Icons.plus} Add hours</button>
     <p class="hint">Times use your time zone: ${escapeHtml((current.timezone || PRESET_ZONE).replace(/_/g, ' '))}.</p>`;
@@ -168,7 +175,12 @@ function presetForm(box, current, locked = []) {
       <fieldset><legend>Starting on</legend>${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day, i) => `<label><input type="checkbox" value="${i}" ${s.days.includes(i) ? 'checked' : ''}> ${day}</label>`).join('')}</fieldset>
       <label>From <input type="time" class="form-input" data-start value="${toTime(s.start)}" required></label>
       <label>Until <input type="time" class="form-input" data-end value="${toTime(s.end)}" required></label>
+      <label>In these hours <select class="form-input" data-opens>${Object.entries(HOURS).map(([id, name]) => `<option value="${id}">${name}</option>`).join('')}</select></label>
       <button type="button" class="btn btn-outline btn-sm">Remove</button>`;
+    const opens = row.querySelector('[data-opens]');
+    row.chosen = s.opens;
+    opens.value = s.opens || opensByMode(mode, version);
+    opens.onchange = () => { row.chosen = opens.value; };
     row.querySelector('button').onclick = () => row.remove();
     hours.append(row);
   }
@@ -184,6 +196,8 @@ function presetForm(box, current, locked = []) {
     drawMode();
   }
   function drawMode() {
+    // Hours saved without a choice follow the mode, on the PC too.
+    [...hours.children].filter(row => !row.chosen).forEach(row => { row.querySelector('[data-opens]').value = opensByMode(mode, version); });
     const kinds = box.querySelector('[data-kinds]');
     kinds.hidden = mode === 'sites';
     kinds.querySelector('h4').textContent = mode === 'kinds' ? 'Kinds of sites' : 'Blocked categories';
@@ -225,7 +239,7 @@ function presetForm(box, current, locked = []) {
       press(button.dataset.preset);
     };
   });
-  box.querySelector('[data-add-hours]').onclick = () => addHours({ days: EVERY_DAY, start: 22 * 60, end: 6 * 60 });
+  box.querySelector('[data-add-hours]').onclick = () => addHours({ days: EVERY_DAY, start: 22 * 60, end: 6 * 60, opens: opensByMode(mode, version) });
   fill({ categories: ALWAYS, ...current });
 
   return {
@@ -234,9 +248,9 @@ function presetForm(box, current, locked = []) {
       const schedules = [...hours.children].map(row => {
         const days = [...row.querySelectorAll('fieldset input:checked')].map(input => Number(input.value));
         const [start, end] = ['start', 'end'].map(name => row.querySelector(`[data-${name}]`).value);
-        if (!days.length) throw new Error('Pick at least one day for the no-internet hours.');
-        if (!start || !end || start === end) throw new Error('The no-internet hours need two different times.');
-        return { days, start: toMinutes(start), end: toMinutes(end) };
+        if (!days.length) throw new Error('Pick at least one day for the hours.');
+        if (!start || !end || start === end) throw new Error('The hours need two different times.');
+        return { days, start: toMinutes(start), end: toMinutes(end), ...(row.chosen && { opens: row.chosen }) };
       });
       const sites = [...new Set(sitesTyped().map(siteOf))];
       return {

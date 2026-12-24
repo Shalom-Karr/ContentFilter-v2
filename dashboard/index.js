@@ -9,6 +9,7 @@ registerActions({
   loadStats, loadOverview, setRange,
   loadBlocked: () => loadBlocked(),
   showAllPcs: () => { allPcs = true; renderPcs(); document.querySelector('#pc-list a')?.focus(); },
+  dismissNotice,
   approvePartner: (id, btn) => decidePartner(id, btn, 'approve', 'approved'),
   denyPartner: (id, btn) => decidePartner(id, btn, 'deny', 'denied'),
 });
@@ -87,7 +88,7 @@ async function loadStats() {
 
 async function loadOverview() {
   try {
-    overview = await API.get('/dashboard/overview');
+    [overview, notices] = await Promise.all([API.get('/dashboard/overview'), API.get('/notices')]);
     overviewLoadedAt = new Date();
     overviewProblem = '';
   } catch (e) {
@@ -143,12 +144,28 @@ function attentionRow(color, badge, body, button) {
   return `<li><span class="badge badge-${color}">${escapeHtml(badge)}</span><div class="attention-text">${body}</div>${button}</li>`;
 }
 
+let notices = [];
+async function dismissNotice(id, btn) {
+  setLoading(btn, true);
+  try {
+    await API.put(`/notices/${id}`);
+    notices = notices.filter(n => n.id !== id);
+    renderAttention();
+  } catch (e) {
+    ToastManager.error(e.message);
+    setLoading(btn, false);
+  }
+}
+
 function renderAttention() {
   const box = document.getElementById('attention');
   document.getElementById('attention-time').textContent = overviewLoadedAt ? `Updated ${overviewLoadedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : '';
   const open = [...box.querySelectorAll('details[open]')].map(d => d.dataset.kind);
   const rows = [];
   const pcs = (overview?.pcs || []).map(pc => ({ ...pc, ended: alerts?.find(a => a.device_id === pc.id)?.last_at }));
+  for (const n of notices) {
+    rows.push(attentionRow('blue', 'Change', `<span>${escapeHtml(n.message)} (${timeAgo(n.created_at)})</span>`, `<button class="btn btn-outline btn-sm" data-action="dismissNotice" data-arg="${escapeHtml(n.id)}">Got it</button>`));
+  }
   for (const [color, badge, applies, one, many] of TROUBLE) {
     const found = pcs.filter(applies);
     if (found.length === 1) {

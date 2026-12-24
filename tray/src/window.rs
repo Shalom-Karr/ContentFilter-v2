@@ -438,6 +438,10 @@ pub fn filter_answers() {
     }
 }
 
+pub fn any_open() -> bool {
+    OPEN.with_borrow(|all| !all.is_empty())
+}
+
 pub fn close_all() {
     let windows: Vec<HWND> = OPEN.with_borrow(|all| all.iter().map(|open| open.window).collect());
     for window in windows {

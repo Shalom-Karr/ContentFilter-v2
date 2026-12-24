@@ -289,6 +289,12 @@ async fn answer_query(
         }
     }
     let lifted = paused || watching;
+    // A name with an IPv4 address inside the network can have a public IPv6 one. Windows would take "no such name" as
+    // the answer for both.
+    let not_inside = |found: &Found| match found {
+        Found::Public if qtype != DNS_TYPE_A => build_empty_response(packet, id, question_end),
+        _ => build_error_response(packet, id, question_end, RCODE_NO_SUCH_NAME),
+    };
     let mut upstream = if !lifted && blocklist.wants_family_dns(&domain) {
         vec![primary, secondary, FAMILY_SPARE]
     } else {
@@ -304,7 +310,7 @@ async fn answer_query(
             return Ok(match found {
                 Found::Reply(reply) => reply,
                 // Never the block page's address: Windows would stop looking for the printer in other ways.
-                _ => build_error_response(packet, id, question_end, RCODE_NO_SUCH_NAME),
+                other => not_inside(&other),
             });
         }
         if let Some(category) = blocklist.is_blocked(&domain) {
@@ -350,26 +356,33 @@ async fn answer_query(
             let reply = forward_upstream(packet, &upstream).await;
             if reply[3] & 0x0F != RCODE_NO_SUCH_NAME || finds_a_proxy(&domain) {
                 reply
-            } else if let Found::Reply(known) = ask_network(packet, &networks.all_servers(), NETWORK_PATIENCE, &blocked).await {
-                debug!(domain = %domain, "Known only to the network's own server");
-                known
             } else {
-                reply
+                match ask_network(packet, &networks.all_servers(), NETWORK_PATIENCE, &blocked).await {
+                    Found::Reply(known) => {
+                        debug!(domain = %domain, "Known only to the network's own server");
+                        known
+                    }
+                    found @ Found::Public => not_inside(&found),
+                    _ => reply,
+                }
             }
         }
         Found::Silent => build_error_response(packet, id, question_end, RCODE_SERVFAIL),
-        Found::Public | Found::NoSuchName => build_error_response(packet, id, question_end, RCODE_NO_SUCH_NAME),
+        found => not_inside(&found),
     };
     let addresses = answer_addresses(&response);
     if names_this_pc(&addresses) {
         warn!(domain = %domain, "Refused an answer that points at this PC");
         return Ok(build_empty_response(packet, id, question_end));
     }
-    // Blocking can come back while the answer was on its way.
-    if watching && !blocklist.is_watching() {
+    crate::wfp::gate::allow(&domain, &addresses);
+    // The rules can have become stricter while the answer was on its way. Looked at after the permit: of a change that
+    // comes later still, `forget_old_answers` takes the permit back.
+    let lifted_now = pause.is_paused().await || blocklist.is_watching();
+    if !lifted_now && (lifted || blocklist.is_blocked(&domain).is_some()) {
+        crate::wfp::gate::recheck(|name| name == domain);
         return Box::pin(answer_query(packet, blocklist, blocked_cache, pause, primary, secondary, networks)).await;
     }
-    crate::wfp::gate::allow(&domain, &addresses);
     Ok(response)
 }
 
@@ -881,6 +894,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_answer_that_comes_after_the_rules_became_stricter_opens_nothing() {
+        let lists = std::sync::Arc::new(lists());
+        let changed = lists.clone();
+        let public = fake(move |a| {
+            changed.set_hours(Some(crate::config::Opens::Nothing));
+            add_address(a, "203.0.113.77".parse().unwrap());
+            true
+        })
+        .await;
+        let (_, found) = look_up("late.example", &lists, public, &[]).await;
+        assert!(!found.contains(&"203.0.113.77".to_string()), "{found:?}");
+        assert!(!crate::wfp::gate::permits("203.0.113.77".parse().unwrap()));
+    }
+
+    #[tokio::test]
     async fn names_only_the_network_knows_are_found() {
         let (public, silent) = (no_such_name().await, fake(|_| false).await);
         let nas = answers_with(&["192.168.1.20"]).await;
@@ -1043,6 +1071,26 @@ mod tests {
         assert_eq!(look_up("nas.lan", &lists(), public, &[outside]).await, (RCODE_NO_SUCH_NAME, vec![]));
         assert_eq!(look_up_on("wpad.corp.example", &lists(), public, &office(nas)).await, (RCODE_NO_SUCH_NAME, vec![]));
         assert_eq!(leaked.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_public_ipv6_address_does_not_hide_a_name_of_the_network() {
+        // Has an IPv4 address inside and an IPv6 address outside, as home routers answer.
+        let nas = fake(|a| {
+            let ipv6 = a[a.len() - 3] == DNS_TYPE_AAAA as u8;
+            add_address(a, if ipv6 { "2001:db8::5" } else { "192.168.1.20" }.parse().unwrap());
+            true
+        });
+        let (nas, public, lists, closed) = (nas.await, no_such_name().await, lists(), lists());
+        closed.set_closed(true);
+        for (lists, name) in [(&lists, "nas.lan"), (&lists, "nas.corp.example"), (&lists, "nas.other.example"), (&closed, "nas.lan")] {
+            let networks = connected(&[("corp.example", &[nas])]);
+            let (cache, pause) = (BlockedDomainCache::new(), PauseManager::new());
+            let query = build_query(1, name, DNS_TYPE_AAAA);
+            let reply = answer_query(&query, lists, &cache, &pause, public, public, &networks).await.unwrap();
+            assert_eq!((reply[3] & 0x0F, answer_addresses(&reply)), (0, vec![]), "{name} exists, and the address is not given out");
+            assert_eq!(look_up_on(name, lists, public, &networks).await, (0, vec!["192.168.1.20".into()]), "{name}");
+        }
     }
 
     #[tokio::test]

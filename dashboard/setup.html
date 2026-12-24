@@ -20,6 +20,8 @@
             <label for="device-name">Device Name</label>
             <input type="text" id="device-name" class="form-input" placeholder="e.g. Office Desktop, Kids Laptop" required>
           </div>
+          <p class="hint" id="pin-family" hidden>Only your IT partner or <a href="mailto:support@filter.shalomkarr.com">the owner</a> can set a PIN or pause the filter.</p>
+          <div id="pin-form">
           <div class="form-group">
             <label for="device-pin">Set PIN (optional)</label>
             <input type="password" id="device-pin" class="form-input" placeholder="4-8 digit PIN for temporary pause" maxlength="8" inputmode="numeric" autocomplete="off">
@@ -28,6 +30,7 @@
           <div class="form-group">
             <label for="max-pause">Longest pause in minutes (0 to 1440, 0 means no pausing)</label>
             <input type="number" id="max-pause" class="form-input" value="30" min="0" max="1440">
+          </div>
           </div>
           <h3 style="margin:1.5rem 0 .25rem">What to block</h3>
           <p class="hint">Pick a preset, then change anything you like. These settings are saved when you register the device.</p>
@@ -56,6 +59,7 @@
             <li><a href="/download" target="_blank">Download the installer</a></li>
             <li>Open <code>ShalomKarrFilterSetup.exe</code> and choose <strong>Yes</strong> when Windows asks to allow changes</li>
             <li>Paste the activation key when prompted</li>
+            <li>Give the person being filtered a <strong>standard</strong> Windows account. An administrator can get around the filter</li>
           </ol>
         </div>
       </div>

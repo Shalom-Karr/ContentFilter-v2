@@ -3,6 +3,8 @@ export interface Env {
   /** Needed once, to create the owner's account on a new server. */
   BOOTSTRAP_SECRET?: string;
   RESEND_API_KEY: string;
+  /** Reads the support mail. A key of its own, because the sending key should only be able to send. */
+  RESEND_READ_KEY?: string;
   ASSETS?: { fetch: (request: Request) => Promise<Response> };
 }
 
@@ -11,6 +13,7 @@ export interface Account {
   email: string;
   password_hash: string;
   name: string;
+  /** `user` is a family account: its own PCs only, no approval, and at most MOST_FAMILY_PCS of them. */
   role: 'super_admin' | 'it_partner' | 'user';
   status: 'pending' | 'pending_verification' | 'approved' | 'denied' | 'suspended';
   parent_id: string | null;
@@ -27,6 +30,8 @@ export interface Device {
   device_id: string;
   name: string;
   managed_by: string;
+  /** The IT partner in charge of a family's PC. */
+  partner_id: string | null;
   pin_hash: string | null;
   max_pause_minutes: number;
   pin_permissions: string;

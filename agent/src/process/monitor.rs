@@ -40,6 +40,16 @@ const DEFAULT_BLOCKED_EXES: &[&str] = &[
     "dnscrypt-proxy.exe",
     "stubby.exe",
     "cloudflared.exe",
+    // Not xray.exe and clash.exe, which are also names of harmless programs. What is inside tells them apart.
+    "v2ray.exe",
+    "v2rayn.exe",
+    "sing-box.exe",
+    "mihomo.exe",
+    "verge-mihomo.exe",
+    "clash-verge.exe",
+    "clash for windows.exe",
+    "nekoray.exe",
+    "nekobox.exe",
 ];
 
 /// Part of the company name in the signature. These programs reach the internet through addresses shared
@@ -49,6 +59,9 @@ const BLOCKED_SIGNERS: &[&str] = &[
     "windscribe", "private internet access", "cyberghost", "tunnelbear", "ipvanish", "anchorfree",
 ];
 
+/// Part of the file names, the signatures and the folder of the VPN programs that "Work tools" allows.
+const WORK_VPNS: [&str; 2] = ["openvpn", "wireguard"];
+
 /// Closing one of these stops Windows itself, or the filter.
 const NEVER_CLOSE: &[&str] = &[
     "system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe",
@@ -57,14 +70,17 @@ const NEVER_CLOSE: &[&str] = &[
     "shalomkarrfiltersetup.exe",
 ];
 
+/// When the file was changed, its size, and which way around the filter it is.
+type LookedInto = (SystemTime, u64, Option<&'static str>);
+
 pub struct ProcessMonitor {
     blocked_exes: RwLock<HashSet<String>>,
     blocked_paths: RwLock<Vec<String>>,
+    blocked_signers: Vec<&'static str>,
     seen_pids: RwLock<HashSet<u32>>,
     /// Only record programs that would be closed.
     watch_only: bool,
-    /// Files already looked into: when they were changed, their size, and whether they are Tor.
-    looked_into: RwLock<HashMap<PathBuf, (SystemTime, u64, bool)>>,
+    looked_into: RwLock<HashMap<PathBuf, LookedInto>>,
     /// Full Internet Block: the only programs people may open. Empty means that nothing is closed for it.
     only: Vec<String>,
     /// When a program that is not in `only` was last recorded.
@@ -73,41 +89,32 @@ pub struct ProcessMonitor {
 
 impl ProcessMonitor {
     pub fn new(config: &FilterConfig) -> Self {
+        let is_blocked = |text: &str| !config.allow_work_tools || !WORK_VPNS.iter().any(|vpn| text.contains(vpn));
         let mut exes = HashSet::new();
-        for name in DEFAULT_BLOCKED_EXES {
+        for name in DEFAULT_BLOCKED_EXES.iter().filter(|name| is_blocked(name)) {
             exes.insert(name.to_lowercase());
         }
         exes.extend(config.blocked_apps.iter().map(|app| app.to_lowercase()));
         exes.retain(|exe| !NEVER_CLOSE.contains(&exe.as_str()));
 
-        let blocked_paths = vec![
+        let mut blocked_paths = vec![
             r"c:\program files\openvpn".to_string(),
             r"c:\program files\nordvpn".to_string(),
             r"c:\program files\expressvpn".to_string(),
             r"c:\program files\tor browser".to_string(),
             r"c:\program files (x86)\tor browser".to_string(),
         ];
+        blocked_paths.retain(|path| is_blocked(path));
 
         Self {
             blocked_exes: RwLock::new(exes),
             blocked_paths: RwLock::new(blocked_paths),
+            blocked_signers: BLOCKED_SIGNERS.iter().copied().filter(|company| is_blocked(company)).collect(),
             seen_pids: RwLock::new(HashSet::new()),
             watch_only: config.watch_only,
             looked_into: RwLock::new(HashMap::new()),
             only: if config.full_block { config.allowed_programs.iter().map(|name| name.to_lowercase()).collect() } else { Vec::new() },
             recorded: Mutex::new(HashMap::new()),
-        }
-    }
-
-    pub fn add_blocked_exe(&self, name: &str) {
-        if let Ok(mut exes) = self.blocked_exes.write() {
-            exes.insert(name.to_lowercase());
-        }
-    }
-
-    pub fn add_blocked_path(&self, path: &str) {
-        if let Ok(mut paths) = self.blocked_paths.write() {
-            paths.push(path.to_lowercase());
         }
     }
 
@@ -175,16 +182,14 @@ impl ProcessMonitor {
         }
     }
 
-    fn is_tor(&self, path: &PathBuf) -> bool {
-        let Some((modified, size)) = std::fs::metadata(path).ok().and_then(|m| Some((m.modified().ok()?, m.len()))) else {
-            return false;
-        };
+    fn way_around(&self, path: &PathBuf) -> Option<&'static str> {
+        let (modified, size) = std::fs::metadata(path).ok().and_then(|m| Some((m.modified().ok()?, m.len())))?;
         if let Some(known) = self.looked_into.read().ok().and_then(|known| known.get(path).copied()) {
             if (known.0, known.1) == (modified, size) {
                 return known.2;
             }
         }
-        let Ok(found) = identity::is_tor(path) else { return false };
+        let found = identity::way_around(path).ok()?;
         if let Ok(mut known) = self.looked_into.write() {
             known.insert(path.clone(), (modified, size, found));
         }
@@ -233,16 +238,16 @@ impl ProcessMonitor {
         }
 
         if let Some(company) = identity::signer(&full_path) {
-            if BLOCKED_SIGNERS.iter().any(|blocked| company.to_lowercase().contains(blocked)) {
+            if self.blocked_signers.iter().any(|blocked| company.to_lowercase().contains(blocked)) {
                 info!("Blocked process by maker: {exe_name} from {company} (PID {pid})");
                 self.kill_process(pid, &exe_name, &format!("made by {company}"));
                 return;
             }
         }
 
-        if self.is_tor(&full_path) {
-            info!("Blocked Tor under another name: {exe_name} (PID {pid})");
-            self.kill_process(pid, &exe_name, "Tor under another name");
+        if let Some(name) = self.way_around(&full_path) {
+            info!("Blocked by what is inside: {exe_name} is {name} (PID {pid})");
+            self.kill_process(pid, &exe_name, &format!("recognised as {name}"));
             return;
         }
 
@@ -303,7 +308,7 @@ impl ProcessMonitor {
     }
 }
 
-fn get_process_path(pid: u32) -> Option<PathBuf> {
+pub(crate) fn get_process_path(pid: u32) -> Option<PathBuf> {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_INFORMATION, false, pid).ok()?;
         // Longer than MAX_PATH, or a program in a deep folder would escape every check.
@@ -404,6 +409,56 @@ mod tests {
         let _ = child.wait();
         // A virus scanner can hold the copy for a moment.
         let _ = std::fs::remove_file(&copy);
+    }
+
+    #[test]
+    fn a_clash_program_is_closed_under_any_name() {
+        let name = format!("notes-{}.exe", std::process::id());
+        let copy = std::env::temp_dir().join(&name);
+        let mark: Vec<u8> = b"/omohim/xebucatem/moc.buhtig".iter().rev().copied().collect();
+        for (inside, closed) in [(vec![], false), (mark, true)] {
+            // Windows still starts a program with something added at its end.
+            std::fs::write(&copy, [std::fs::read(r"C:\Windows\System32\ping.exe").unwrap(), inside].concat()).unwrap();
+            let mut child = std::process::Command::new(&copy)
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            check(&ProcessMonitor::new(&FilterConfig::safe_defaults()), child.id(), &name);
+            let ended = child.try_wait().unwrap().is_some();
+            let _ = child.kill();
+            let _ = child.wait();
+            assert_eq!(ended, closed);
+        }
+        // A virus scanner can hold the copy for a moment.
+        let _ = std::fs::remove_file(&copy);
+    }
+
+    #[test]
+    fn programs_that_get_around_the_filter_are_known_by_name() {
+        let monitor = ProcessMonitor::new(&FilterConfig::safe_defaults());
+        let exes = monitor.blocked_exes.read().unwrap();
+        for name in ["v2ray.exe", "v2rayn.exe", "sing-box.exe", "mihomo.exe", "clash-verge.exe", "nekoray.exe"] {
+            assert!(exes.contains(name), "{name}");
+        }
+        assert!(!exes.contains("clash.exe") && !exes.contains("xray.exe"), "also a compiler and a cloud tool");
+    }
+
+    #[test]
+    fn work_tools_allow_wireguard_and_openvpn_and_no_other_vpn() {
+        let blocks = |allow_work_tools, blocked_apps: &[&str]| {
+            let blocked_apps = blocked_apps.iter().map(|name| name.to_string()).collect();
+            let monitor = ProcessMonitor::new(&FilterConfig { allow_work_tools, blocked_apps, ..FilterConfig::safe_defaults() });
+            let mut all: Vec<String> = monitor.blocked_exes.read().unwrap().iter().cloned().collect();
+            all.extend(monitor.blocked_paths.read().unwrap().iter().cloned());
+            all.extend(monitor.blocked_signers.iter().map(|company| company.to_string()));
+            all.sort();
+            all
+        };
+        let (off, on) = (blocks(false, &[]), blocks(true, &[]));
+        let opened: Vec<&str> = off.iter().filter(|name| !on.contains(name)).map(String::as_str).collect();
+        assert_eq!(opened, [r"c:\program files\openvpn", "openvpn", "openvpn.exe", "wireguard", "wireguard.exe"]);
+        assert!(blocks(true, &["WireGuard.exe"]).contains(&"wireguard.exe".to_string()), "the manager blocked it by name");
     }
 
     #[test]

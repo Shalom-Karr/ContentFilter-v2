@@ -118,7 +118,27 @@ pub struct PauseState {
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// Hours without internet.
+/// What opens during set hours. Where several apply, the strictest counts, so the order matters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Opens {
+    /// Only the manager's list, as in `Mode::Sites`.
+    List,
+    /// Hours saved without a choice, as before 0.5.1: the list stays open in `Mode::All` only. Where the list is what
+    /// makes everyday sites open, these hours would otherwise change little.
+    #[default]
+    ByMode,
+    Nothing,
+}
+
+impl Opens {
+    /// Whether the manager's list stays open.
+    pub fn list_opens(self, mode: Mode) -> bool {
+        self == Opens::List || self == Opens::ByMode && mode == Mode::All
+    }
+}
+
+/// Hours in which less opens, or nothing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Schedule {
     /// 0=Sun .. 6=Sat, the day the hours start on.
@@ -126,6 +146,8 @@ pub struct Schedule {
     /// Minutes after midnight. An end before the start means the next morning.
     pub start: u16,
     pub end: u16,
+    #[serde(default)]
+    pub opens: Opens,
 }
 
 impl Schedule {
@@ -180,7 +202,7 @@ pub enum FilterCategory {
     Religion,
     ShortLinks,
     Ads,
-    /// Blocked because it is a no-internet hour, not because of a list.
+    /// Blocked because of the hour, not because of a list.
     OffHours,
     /// Blocked because only listed sites are allowed.
     NotListed,
@@ -267,12 +289,27 @@ impl FilterConfig {
         self.categories.iter().chain(allowed).copied().collect()
     }
 
-    pub fn is_off_hours(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+    /// What opens at this hour. None outside every set hour.
+    pub fn hours_at(&self, now: chrono::DateTime<chrono::Utc>) -> Option<Opens> {
         use chrono::{Datelike, Timelike};
         let local = now + chrono::Duration::minutes(self.utc_offset_minutes as i64);
         let day = local.weekday().num_days_from_sunday() as u8;
         let minute = (local.hour() * 60 + local.minute()) as u16;
-        self.schedules.iter().any(|s| s.covers(day, minute))
+        self.schedules.iter().filter(|s| s.covers(day, minute)).map(|s| s.opens).max()
+    }
+
+    pub fn is_off_hours(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.hours_at(now).is_some()
+    }
+
+    /// Whether the manager's list opens in the hours that are on now, and when that changes within a week.
+    pub fn hours_now(&self, now: chrono::DateTime<chrono::Utc>) -> Option<(bool, Option<chrono::DateTime<chrono::Utc>>)> {
+        use chrono::{Duration, DurationRound};
+        let list_opens = |time| self.hours_at(time).map(|opens| opens.list_opens(self.mode()));
+        let current = list_opens(now)?;
+        let minute = now.duration_trunc(Duration::minutes(1)).unwrap_or(now);
+        let end = (1..=7 * 24 * 60).map(|m| minute + Duration::minutes(m)).find(|time| list_opens(*time) != Some(current));
+        Some((current, end))
     }
 
     fn load_from(dir: &Path) -> Result<Self, ConfigError> {
@@ -630,7 +667,7 @@ mod tests {
     fn overnight_hours_belong_to_the_day_they_start() {
         let mut config = FilterConfig::safe_defaults();
         config.utc_offset_minutes = -300;
-        config.schedules = vec![Schedule { days: vec![1], start: 22 * 60, end: 6 * 60 }];
+        config.schedules = vec![Schedule { days: vec![1], start: 22 * 60, end: 6 * 60, opens: Opens::ByMode }];
         let at = |time: &str| config.is_off_hours(time.parse().unwrap());
         // 2026-12-21 is a Monday; times below are UTC, five hours ahead of the PC.
         assert!(!at("2026-12-22T02:59:00Z"));
@@ -639,6 +676,51 @@ mod tests {
         assert!(!at("2026-12-22T11:00:00Z"));
         assert!(!at("2026-12-23T03:00:00Z"));
         assert!(!at("2026-12-21T06:00:00Z"));
+    }
+
+    #[test]
+    fn the_stricter_of_two_hours_counts_and_the_end_is_when_that_changes() {
+        let mut config = FilterConfig::safe_defaults();
+        config.utc_offset_minutes = -300;
+        let set = |config: &mut FilterConfig, rows: serde_json::Value| config.schedules = serde_json::from_value(rows).unwrap();
+        let time = |time: &str| format!("2026-12-{time}:00Z").parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+        // 2026-12-21 is a Monday. 4 to 6 PM there is 21:00 to 23:00 UTC.
+        set(&mut config, serde_json::json!([
+            { "days": [1], "start": 960, "end": 1080, "opens": "list" },
+            { "days": [1], "start": 1020, "end": 1050, "opens": "nothing" },
+            { "days": [1], "start": 1320, "end": 360, "opens": "nothing" },
+        ]));
+        for mode in [Mode::Sites, Mode::Kinds, Mode::All] {
+            config.mode = Some(mode);
+            for (at, expected) in [
+                ("21T20:59", None),
+                ("21T21:00", Some((true, "21T22:00"))),
+                ("21T21:59", Some((true, "21T22:00"))),
+                ("21T22:00", Some((false, "21T22:30"))),
+                ("21T22:30", Some((true, "21T23:00"))),
+                ("21T23:00", None),
+                ("22T03:00", Some((false, "22T11:00"))),
+                ("22T10:59", Some((false, "22T11:00"))),
+                ("22T11:00", None),
+                ("22T21:00", None),
+            ] {
+                assert_eq!(config.hours_now(time(at)), expected.map(|(list, end)| (list, Some(time(end)))), "{mode:?} {at}");
+            }
+        }
+
+        // Saved without a choice: as before, by the mode. A choice for the same hours counts only where it is stricter.
+        let old = serde_json::json!({ "days": [1], "start": 960, "end": 1080 });
+        let at = time("21T21:30");
+        for (mode, alone, with_list, with_nothing) in [(Mode::All, true, true, false), (Mode::Kinds, false, false, false), (Mode::Sites, false, false, false)] {
+            config.mode = Some(mode);
+            let mut list_opens = |rows| { set(&mut config, rows); config.hours_now(at).unwrap().0 };
+            let chosen = |opens: &str| serde_json::json!({ "days": [1], "start": 960, "end": 1080, "opens": opens });
+            assert_eq!(list_opens(serde_json::json!([old])), alone, "{mode:?}");
+            assert_eq!(list_opens(serde_json::json!([old, chosen("list")])), with_list, "{mode:?}");
+            assert_eq!(list_opens(serde_json::json!([chosen("nothing"), old])), with_nothing, "{mode:?}");
+        }
+        set(&mut config, serde_json::json!([{ "days": [0, 1, 2, 3, 4, 5, 6], "start": 0, "end": 1440, "opens": "list" }]));
+        assert_eq!(config.hours_now(at), Some((true, None)), "it never ends");
     }
 
     /// How versions before 0.5.0 wrote the file.

@@ -17,7 +17,7 @@ async function registerDevice() {
     const pin = document.getElementById('device-pin').value.trim();
     deviceData = await API.post('/devices', {
       name, settings, request_id: registration,
-      ...(pin && { pin }), max_pause_minutes: Number(document.getElementById('max-pause').value),
+      ...(!isFamily() && { ...(pin && { pin }), max_pause_minutes: Number(document.getElementById('max-pause').value) }),
     });
 
     showInstallStep();
@@ -71,5 +71,8 @@ async function checkConnection(deviceId) {
 registerActions({ registerDevice, copyKey, checkConnection: () => checkConnection() });
 
 (async () => {
-  if (await initPage('Device Setup')) presets = presetForm(document.getElementById('preset-box'), {}, API.user.locked_categories);
+  if (!await initPage('Device Setup')) return;
+  document.getElementById('pin-family').hidden = !isFamily();
+  document.getElementById('pin-form').hidden = isFamily();
+  presets = presetForm(document.getElementById('preset-box'), {}, API.user.locked_categories);
 })();

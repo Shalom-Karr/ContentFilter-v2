@@ -7,6 +7,8 @@
 
 Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv4+IPv6), process monitoring, browser policy enforcement, PIN-based pause system, and a tamper-resistant watchdog. Admin dashboard at **filter.shalomkarr.com/admin**.
 
+> **Beta testing.** The filter is still being tested. It can miss sites or block wrong ones, and it was tested on Windows 11 only. Do not rely on it alone.
+>
 > **The filtering categories are a demo for now.** The category lists (Adult, Gambling, Social media and the rest) come from public sources and are there to show how the filter works. They miss many sites, and they block or label some sites wrongly. In an outside test of v0.4.0, the gambling list matched only 8 of 37 licensed New Jersey gambling sites, and Google Analytics was listed as adult and as gambling. Do not rely on the categories to protect anyone yet, and do not judge a person by a category in the log. Better lists come later. Sites you block or allow yourself do not depend on these lists.
 
 ---
@@ -34,7 +36,7 @@ Not tried on a PC yet: names that only an office or home network knows, "Work to
 - **DNS Filtering** — Local resolver on 127.0.0.1:53 and [::1]:53, enforced on every connected network, with category-based blocklists (a demo for now, see above); pause-aware (bypasses blocklist during PIN pause)
 - **WFP Network Blocking** — IPv4 AND IPv6 filters blocking VPN, Tor, known DoH servers, DoT, SSH tunnels, SOCKS, HTTP/Squid proxies, Cloudflare WARP
 - **Browser Policy Enforcement** — Registry policies disable built-in DoH in Chrome, Edge, Firefox, Brave, Vivaldi, Opera, and Zen; put back when they change
-- **Process Monitoring** — Closes VPN, Tor and proxy programs, and the apps blocked in the dashboard, within seconds. Recognises them by file name, the original name inside the file, the company that signed them, or install folder, so renaming is not enough
+- **Process Monitoring** — Closes VPN, Tor and proxy programs, and the apps blocked in the dashboard, within seconds. Recognises them by file name, the original name inside the file, the company that signed them, install folder, or for some what is inside the file, so renaming is not enough
 - **Proxy Lock & Hosts Guard** — Windows ignores each user's own proxy settings, managed browsers cannot be given another proxy, and changes to the hosts file are reverted within seconds
 - **Block Page + PIN API** — Branded block page at `filter.shalomkarr.com` with PIN verification, temporary pause, and unblock request endpoints on 127.0.0.1:80
 - **TLS Block Page** — Self-signed CA with per-domain certificate generation; HTTPS-only blocked sites show a block page on 127.0.0.1:443 instead of "connection refused"
@@ -48,7 +50,7 @@ Not tried on a PC yet: names that only an office or home network knows, "Work to
 - **Report a Problem** — On the block page, status page and tray. Kept on the PC until the internet is back. Email and street addresses, phone numbers and names used on the PC are removed before sending; other names the person types are not recognised
 - **Presets** — Child opens only a list of learning sites. Teen opens eight kinds of sites and blocks unknown ones. Adult opens everything except unsafe kinds. Work also blocks social media, videos, music and games. Every setting is shown before it is saved and can be changed
 - **Safe Search** — On by default for Google, Bing, DuckDuckGo, Brave Search, Yandex and YouTube (moderate), enforced through DNS
-- **No-Internet Hours** — Days and times without internet; whitelisted sites still open, unless only allowed sites are open at all. Windows Update, Defender's updates and the clock keep working. Uses the manager's time zone, not the PC's
+- **Set Hours** — Days and times when nothing opens, or only the sites on your list. So "only these five sites" works all day or, for example, from 4 to 6 PM. Windows Update, Defender's updates and the clock keep working. Uses the manager's time zone, not the PC's
 - **Blocked Apps** — Programs named in the dashboard are closed whenever they are opened, without a restart
 - **Config Sync + Log Upload** — Pulls the latest settings every 30 seconds and uploads activity logs every minute; keeps logs until the internet is back
 - **Web Page Checking** — Optional and off by default. Opens HTTPS pages in managed browsers so single pages and file types (video, audio, pictures, programs) can be blocked. Banking, government and other private sites are not read, and page content is not saved
@@ -58,14 +60,14 @@ Not tried on a PC yet: names that only an office or home network knows, "Work to
 - **Browser Extension** — Shows whether the filter on this PC is on or paused, and asks for a blocked site to be opened. **It does not install by itself on a home PC yet:** Chrome, Edge and Firefox refuse it until it is in their stores or signed by Mozilla. The filter works without it. See [Browser Extension](docs/architecture.md#browser-extension)
 - **Admin Dashboard** — Web UI at filter.shalomkarr.com/admin with device management, PIN config, activity logs, unblock request review. It shows what each PC itself reported: settings applied, paused, or a problem. A removed PC keeps its history and can still be uninstalled with a code
 - **Overview and Activity** — The start page shows first what needs attention, then what was blocked and what each PC does now. Activity can be searched, filtered and downloaded, and a blocked site opened from its entry
-- **Role-Based Access** — Super Admin + IT Partners (manually approved sub-admins who manage their own devices)
+- **Families and IT Partners** — A family signs up alone, confirms its email address and manages up to 10 PCs of its own. IT partners, who look after PCs for others, are approved by the owner first, or by their address at a chosen domain. A partner takes charge of a PC by its device ID; its family sees who it is and can end it. Everyone sees only their own PCs; the owner sees all
 - **Categories** — 36 kinds of sites in five groups, from shopping, news, education and religion to videos and music. The seven basic ones are on by default. The lists are a demo
-- **Locked Categories** — The basic categories stay on for partners; only the owner can turn them off, or allow a partner to
+- **Locked Categories** — The basic categories stay on for partners and families; only the owner can turn them off, or allow an account to
 - **Remote Console** — Run a fixed set of commands on a PC from the dashboard: check the filter, test the internet, see events and open programs, check a site, restart the filter or the PC
 - **Uninstall Protection** — One-time codes issued from the dashboard (8 digits, 1-hour expiry); PIN allows temporary pause but cannot uninstall. A recovery code per PC works without internet and when the filter does not start
 - **Proper Uninstaller** — Starts from Windows Settings, the Start Menu or the tray; needs a dashboard code; restores DNS and removes everything it added
 - **Static CRT** — No VC++ runtime dependency; nothing else to install. Tested on Windows 11; Windows 10 has not been tested yet
-- **Activity Logging** — SQLite logs with upload tracking. The PC keeps them 30 days; the server keeps them until the PC is deleted for good
+- **Activity Logging** — SQLite logs with upload tracking. The PC keeps them 30 days; the server keeps them until the PC is deleted for good. The audit log of what managers did stays. See the [privacy page](https://filter.shalomkarr.com/privacy)
 
 ## Architecture
 
@@ -205,16 +207,17 @@ ContentFilter-v2/
 │   └── *.test.js                       # Package and popup tests
 ├── dashboard/                              # Admin web UI
 │   ├── login.html                      # Sign in, code from the email, password reset
-│   ├── register.html                   # IT Partner registration
+│   ├── register.html                   # Sign-up for families and IT partners
 │   ├── awaiting.html                   # Pending approval page
 │   ├── index.html                      # Dashboard overview
 │   ├── devices.html                    # List of PCs, and the page of one PC in tabs
-│   ├── partners.html                   # IT Partner approval (admin only)
+│   ├── partners.html                   # Accounts: partner approval, families (admin only)
 │   ├── logs.html                       # Filterable activity logs
 │   ├── unblock-requests.html           # Unblock request review
 │   ├── reports.html                    # Problem reports from the PCs
+│   ├── mail.html                       # Mail to and from the support address (admin only)
 │   ├── account.html                    # Name, organization and password, at /account
-│   ├── download.html, index-block.html # Public pages
+│   ├── download.html, privacy.html, index-block.html # Public pages
 │   ├── <page>.js                       # Each page's own script
 │   ├── presets.js                      # Child, Teen, Adult and Work, and the form that shows them
 │   ├── app.js                          # Shared JS (API client, session, button actions)
@@ -233,7 +236,8 @@ ContentFilter-v2/
 │       ├── commands.ts                 # Remote console
 │       ├── updates.ts                  # Ask many PCs to update
 │       ├── reports.ts                  # Problem reports
-│       ├── partners.ts                 # IT Partner approval workflow
+│       ├── mail.ts                     # Support mail, read live from Resend
+│       ├── partners.ts                 # IT partner approval, family accounts
 │       ├── pin.ts                      # PIN, pause and resume
 │       ├── uninstall.ts                # One-time uninstall codes
 │       ├── blocklists.ts               # Unblock requests

@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use tracing::{info, warn};
 
-use crate::config::{FilterCategory, Mode};
+use crate::config::{FilterCategory, Mode, Opens};
 use crate::dns::{matcher, safesearch};
 
 #[derive(Default)]
@@ -84,7 +84,8 @@ pub struct BlocklistManager {
     closed: RwLock<bool>,
     /// Our own server, which must stay reachable in every mode.
     server: RwLock<String>,
-    off_hours: RwLock<bool>,
+    /// What opens at this hour, if it is a set hour.
+    off_hours: RwLock<Option<Opens>>,
     safe_search: RwLock<bool>,
     adult: RwLock<bool>,
 }
@@ -160,20 +161,6 @@ impl BlocklistManager {
         Ok(count)
     }
 
-    pub fn load_whitelist(&self, path: &Path) -> io::Result<usize> {
-        let domains = parse_domain_file(path)?;
-        let count = domains.len();
-        self.whitelist.write().unwrap().extend(domains);
-        Ok(count)
-    }
-
-    pub fn load_blacklist(&self, path: &Path) -> io::Result<usize> {
-        let domains = parse_domain_file(path)?;
-        let count = domains.len();
-        self.blacklist.write().unwrap().extend(domains);
-        Ok(count)
-    }
-
     /// Swap in a fully loaded policy, so no query is ever answered from a half-loaded one.
     pub fn replace_with(&self, next: BlocklistManager) {
         let mut categories = self.categories.write().unwrap();
@@ -237,8 +224,13 @@ impl BlocklistManager {
     }
 
     /// Returns true if this changed anything.
-    pub fn set_off_hours(&self, off: bool) -> bool {
-        std::mem::replace(&mut *self.off_hours.write().unwrap(), off) != off
+    pub fn set_hours(&self, hours: Option<Opens>) -> bool {
+        std::mem::replace(&mut *self.off_hours.write().unwrap(), hours) != hours
+    }
+
+    #[cfg(test)]
+    pub fn set_off_hours(&self, off: bool) {
+        self.set_hours(off.then_some(Opens::ByMode));
     }
 
     pub fn set_safe_search(&self, enabled: bool) {
@@ -295,8 +287,7 @@ impl BlocklistManager {
         let mode = *self.mode.read().unwrap();
         let windows_care = matcher::matches_any(domain, |d| WINDOWS_CARE.contains(&d));
         if is_whitelisted {
-            // Where the list is what makes everyday sites open, no-internet hours would otherwise change little.
-            let night = mode != Mode::All && *self.off_hours.read().unwrap();
+            let night = self.off_hours.read().unwrap().is_some_and(|opens| !opens.list_opens(mode));
             let ours = matcher::normalize_domain(domain) == *self.server.read().unwrap();
             return (night && !ours && !windows_care).then_some(FilterCategory::OffHours);
         }
@@ -304,7 +295,7 @@ impl BlocklistManager {
         if mode == Mode::Sites && !windows_care {
             return Some(FilterCategory::NotListed);
         }
-        if *self.off_hours.read().unwrap() && !windows_care {
+        if self.off_hours.read().unwrap().is_some() && !windows_care {
             return Some(FilterCategory::OffHours);
         }
 
@@ -576,6 +567,11 @@ pub(crate) fn parse_domain_file(path: &Path) -> io::Result<Vec<String>> {
     Ok(domains)
 }
 
+/// Not said of a list that is missing or empty, which may only wait for its download.
+pub fn is_unreadable(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|file| file.len() > 0) && parse_domain_file(path).unwrap_or_default().is_empty()
+}
+
 fn extract_domain(line: &str) -> &str {
     let line = line.trim();
     let line = line.split('#').next().unwrap_or("").trim();
@@ -628,6 +624,19 @@ pub fn has_public_list(category: FilterCategory) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_that_is_missing_is_not_an_unreadable_one() {
+        let dir = std::env::temp_dir().join(format!("filter-unreadable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let list = |content: &[u8]| {
+            std::fs::write(dir.join("chat.txt"), content).unwrap();
+            is_unreadable(&dir.join("chat.txt"))
+        };
+        assert!(list(b"\xff\xfe\x00") && list(b"# another format\n"));
+        assert!(!list(b"chat.example\n") && !list(b"") && !is_unreadable(&dir.join("missing.txt")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     use crate::config::FilterConfig;
 
     /// Our own lists only: the public ones are checked when they are collected.
@@ -768,6 +777,44 @@ mod tests {
     }
 
     #[test]
+    fn set_hours_open_what_was_chosen_in_every_mode() {
+        use FilterCategory::{BlockedByManager, FullBlock, NotListed, OffHours, Unknown};
+        let next = BlocklistManager::new();
+        next.set_server("filter.example");
+        for site in ["filter.example", "school.example"] {
+            next.add_whitelist(site);
+        }
+        next.add_blacklist("games.school.example");
+        next.set_hours(Some(Opens::List));
+        let live = BlocklistManager::new();
+        live.replace_with(next);
+        assert!(!live.set_hours(Some(Opens::List)), "a new policy brings its hours");
+        for (mode, other, part) in [(Mode::Sites, Some(NotListed), Some(NotListed)), (Mode::Kinds, Some(Unknown), None), (Mode::All, None, None)] {
+            live.set_mode(mode);
+            let closed = Some(if mode == Mode::Sites { NotListed } else { OffHours });
+            for (hours, listed, other, part) in [
+                (None, None, other, part),
+                (Some(Opens::List), None, closed, closed),
+                (Some(Opens::Nothing), Some(OffHours), closed, closed),
+                (Some(Opens::ByMode), (mode != Mode::All).then_some(OffHours), closed, closed),
+            ] {
+                assert!(live.set_hours(hours), "a change of the choice alone is noticed");
+                assert_eq!(live.is_blocked("www.school.example"), listed, "{mode:?} {hours:?}");
+                assert_eq!(live.is_blocked("news.example"), other, "{mode:?} {hours:?}");
+                assert_eq!(live.is_blocked("fonts.gstatic.com"), part, "{mode:?} {hours:?}");
+                let blocked = if hours.is_none() && mode != Mode::Sites { Some(BlockedByManager) } else { closed };
+                assert_eq!(live.is_blocked("games.school.example"), blocked, "{mode:?} {hours:?}");
+                for open in ["filter.example", "ctldl.windowsupdate.com", "time.windows.com"] {
+                    assert_eq!(live.is_blocked(open), None, "{mode:?} {hours:?} {open}");
+                }
+                live.set_closed(true);
+                assert_eq!(live.is_blocked("school.example"), Some(FullBlock), "{mode:?} {hours:?}");
+                live.set_closed(false);
+            }
+        }
+    }
+
+    #[test]
     fn full_block_leaves_only_our_server() {
         let live = BlocklistManager::new();
         let next = BlocklistManager::new();
@@ -870,7 +917,7 @@ mod tests {
         lists.add_whitelist("microsoft.com");
         for (only_allowed_sites, night) in [(true, false), (false, true), (true, true)] {
             lists.set_whitelist_only(only_allowed_sites);
-            *lists.off_hours.write().unwrap() = night;
+            lists.set_off_hours(night);
             for open in ["ctldl.windowsupdate.com", "fe3.delivery.mp.microsoft.com", "wdcp.microsoft.com", "time.windows.com"] {
                 assert_eq!(lists.is_blocked(open), None, "{open}");
             }

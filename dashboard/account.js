@@ -1,5 +1,3 @@
-const ROLES = { super_admin: 'Admin', it_partner: 'IT Partner' };
-
 function showMessage(id, text, kind) {
   const el = document.getElementById(id);
   el.textContent = text;
@@ -41,6 +39,6 @@ registerActions({ saveProfile, changePassword });
   document.getElementById('prof-email').value = API.user.email;
   document.getElementById('prof-name').value = API.user.name;
   document.getElementById('prof-org').value = API.user.organization || '';
-  document.getElementById('prof-role').textContent = ROLES[API.user.role] || API.user.role;
+  document.getElementById('prof-role').textContent = ROLES[API.user.role];
   document.getElementById('prof-created').textContent = parseDate(API.user.created_at).toLocaleDateString('en-US', { dateStyle: 'long' });
 })();

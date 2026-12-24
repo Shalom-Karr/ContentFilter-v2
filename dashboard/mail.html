@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Support Mail - ShalomKarr Filter</title>
+<link rel="stylesheet" href="/admin/style.css">
+</head>
+<body>
+<div class="layout">
+  <div class="main">
+    <div class="content">
+      <div class="card card-body mail-setup" id="mail-setup" hidden>
+        <h2>One step is missing</h2>
+        <p>This page reads the mail from Resend and needs its own key for that.</p>
+        <ol>
+          <li>Open <strong>resend.com/api-keys</strong> and choose <strong>Create API Key</strong>.</li>
+          <li>Name it "Read support mail" and choose <strong>Full access</strong>. A key with "Sending access" cannot read.</li>
+          <li>In the folder of this project, run this command and paste the key when it asks:<br>
+            <code>npx --prefix workers wrangler secret put RESEND_READ_KEY</code></li>
+          <li>Reload this page.</li>
+        </ol>
+        <p class="hint">A key with full access can also send and delete. Keep it nowhere else. The key that sends codes stays as it is.</p>
+      </div>
+      <div id="mail-box">
+        <p class="hint">Mail to and from support@filter.shalomkarr.com. Resend keeps it for 30 days, then it is gone. Numbers with 6 to 8 digits are hidden, because they can be sign-in codes.</p>
+        <div class="tabs">
+          <button class="tab-btn active" data-action="showMail" data-arg="received" aria-pressed="true">Received</button>
+          <button class="tab-btn" data-action="showMail" data-arg="sent" aria-pressed="false">Sent</button>
+        </div>
+        <div class="card" id="mail-list" aria-live="polite"><div class="empty-state"><span class="spinner"></span></div></div>
+        <div class="pagination">
+          <button id="mail-newer" data-action="newerMail" hidden>Newer</button>
+          <button id="mail-older" data-action="olderMail" hidden>Older</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="mail-view">
+  <div class="modal">
+    <div class="modal-header"><h3>Received mail</h3><button class="btn btn-ghost btn-sm" data-close-modal>Close</button></div>
+    <div class="modal-body">
+      <p id="mail-status" role="status"></p>
+      <div id="mail-open" hidden>
+        <h4 id="mail-subject" dir="auto"></h4>
+        <p>From <strong id="mail-address" dir="auto"></strong> <span id="mail-name" dir="auto"></span></p>
+        <p id="mail-sender"></p>
+        <p id="mail-reply-to"></p>
+        <p class="hint" id="mail-time"></p>
+        <div id="mail-text" dir="auto"></div>
+        <div id="mail-files"></div>
+        <a class="btn btn-primary" id="mail-reply">Reply in your mail program</a>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="/admin/app.js"></script>
+<script src="/admin/mail.js"></script>
+</body>
+</html>

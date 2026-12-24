@@ -45,7 +45,21 @@ function sameText(a: string, b: string): boolean {
 const MAX_GUESSES = 5;
 const MAX_CODES_PER_HOUR = 5;
 const MAX_PASSWORDS_PER_HOUR = 30;
+/** Mail that anyone can ask for, without a password. */
 const MAX_OPEN_MAIL_PER_DAY = 50;
+/**
+ * Family accounts have a share of their own, because anyone can make one. Together with the line above it stays under the
+ * 100 emails a day of the mail service, so the owner and partners can always sign in.
+ */
+const MAX_FAMILY_MAIL_PER_DAY = 40;
+const MAX_OPEN_FAMILY_MAIL_PER_DAY = 20;
+
+/** An IT partner with an address at exactly one of these is approved once the emailed code is confirmed. register.html names them too, and a test compares. */
+export const AUTO_PARTNER_DOMAINS = ['tag.org'];
+
+/** Only plain addresses: one @, no quotes, spaces or other scripts, so nothing can look like the domain and be delivered elsewhere. */
+const approvedByAddress = (email: string) =>
+  /^[a-z0-9._+-]+@[a-z0-9.-]+$/.test(email) && AUTO_PARTNER_DOMAINS.includes(email.slice(email.lastIndexOf('@') + 1));
 
 type CodeTable = 'email_otps' | 'password_resets';
 interface Code { id: string; code: string; expires_at: string; used: number; challenge_hash?: string | null }
@@ -85,18 +99,26 @@ async function tooManyCodes(env: Env, table: CodeTable, accountId: string, purpo
   return (sent?.n ?? 0) >= MAX_CODES_PER_HOUR;
 }
 
-/** Mail that anyone can ask for, without a password. Kept under the mail service's daily limit, so login codes still go out. */
-async function tooMuchOpenMail(env: Env): Promise<boolean> {
-  const sent = await queryOne<{ n: number }>(
+/** `open` is mail that anyone can ask for without a password. Family accounts and all others are counted apart. */
+export async function mailIsUsedUp(env: Env, role: Account['role'], open: boolean): Promise<boolean> {
+  const family = role === 'user';
+  const sent = await queryOne<{ all_mail: number; open_mail: number }>(
     env.DB,
-    `SELECT (SELECT COUNT(*) FROM email_otps WHERE purpose = 'verify_email' AND created_at > datetime('now', '-1 day'))
-          + (SELECT COUNT(*) FROM password_resets WHERE created_at > datetime('now', '-1 day')) AS n`
+    `SELECT COUNT(*) AS all_mail, COALESCE(SUM(m.open), 0) AS open_mail FROM (
+       SELECT account_id, purpose = 'verify_email' AS open FROM email_otps WHERE created_at > datetime('now', '-1 day')
+       UNION ALL SELECT account_id, 1 FROM password_resets WHERE created_at > datetime('now', '-1 day')
+       UNION ALL SELECT account_id, 1 FROM notices WHERE mailed_at > datetime('now', '-1 day')
+     ) m JOIN accounts a ON a.id = m.account_id WHERE (a.role = 'user') = ?`,
+    [Number(family)]
   );
-  return (sent?.n ?? 0) >= MAX_OPEN_MAIL_PER_DAY;
+  return (family && sent!.all_mail >= MAX_FAMILY_MAIL_PER_DAY)
+    || (open && sent!.open_mail >= (family ? MAX_OPEN_FAMILY_MAIL_PER_DAY : MAX_OPEN_MAIL_PER_DAY));
 }
 
 const mailUsedUp = () => jsonResponse({ error: 'Too many emails were sent today. Try again tomorrow.' }, 429);
 const codesUsedUp = () => jsonResponse({ error: 'Too many codes were sent. Try again in an hour.' }, 429);
+type Mail = 'sent' | 'failed' | 'hour' | 'day';
+const refusedMail = (mail: Mail) => (mail === 'hour' ? codesUsedUp() : mail === 'day' ? mailUsedUp() : null);
 
 export async function login(request: Request, env: Env): Promise<Response> {
   const body = await request.json<{ email: string; password: string }>();
@@ -132,8 +154,9 @@ export async function login(request: Request, env: Env): Promise<Response> {
   }
 
   if (account.status === 'pending_verification') {
-    const mail = await sendOtp(env, account.id, account.email, account.name, 'verify_email');
-    if (mail === 'limit') return codesUsedUp();
+    const mail = await sendOtp(env, account, 'verify_email');
+    const refused = refusedMail(mail);
+    if (refused) return refused;
     await logAudit(env, 'login_pending_verification', { accountId: account.id, ip });
     return jsonResponse({ requires_verification: true, email: account.email, sent: mail === 'sent' }, 200);
   }
@@ -149,8 +172,9 @@ export async function login(request: Request, env: Env): Promise<Response> {
   await clearRateLimit(request, env, 'login', email);
   await execute(env.DB, 'DELETE FROM rate_limits WHERE key = ?', [`password:${account.id}`]);
   const challenge = generateId() + generateId();
-  const mail = await sendOtp(env, account.id, account.email, account.name, 'login', await sha256Hex(challenge));
-  if (mail === 'limit') return codesUsedUp();
+  const mail = await sendOtp(env, account, 'login', await sha256Hex(challenge));
+  const refused = refusedMail(mail);
+  if (refused) return refused;
   await logAudit(env, mail === 'sent' ? 'otp_sent' : 'otp_not_sent', { accountId: account.id, details: 'login OTP', ip });
 
   return jsonResponse({ requires_otp: true, email: account.email, challenge, sent: mail === 'sent' });
@@ -167,6 +191,7 @@ export async function register(request: Request, env: Env): Promise<Response> {
     name: string;
     organization?: string;
     application_reason?: string;
+    account_type?: string;
     bootstrap_secret?: string;
   }>();
 
@@ -191,11 +216,12 @@ export async function register(request: Request, env: Env): Promise<Response> {
     return jsonResponse({ error: 'Wrong bootstrap secret' }, 403);
   }
 
-  if (!isOwner && await tooMuchOpenMail(env)) return mailUsedUp();
+  // Anything but "family" is a partner, who waits for approval. A role in the request is not read.
+  const role = isOwner ? 'super_admin' : body.account_type === 'family' ? 'user' : 'it_partner';
+  if (!isOwner && await mailIsUsedUp(env, role, true)) return mailUsedUp();
 
   const id = generateId();
   const passwordHash = await hashPassword(body.password);
-  const role = isOwner ? 'super_admin' : 'it_partner';
   const status = isOwner ? 'approved' : 'pending_verification';
 
   const created = await env.DB.prepare(
@@ -212,7 +238,7 @@ export async function register(request: Request, env: Env): Promise<Response> {
   await logAudit(env, 'account_registered', { accountId: id, details: `role: ${role}, org: ${body.organization ?? 'none'}`, ip });
 
   if (!isOwner) {
-    await sendOtp(env, id, email, body.name, 'verify_email');
+    await sendOtp(env, { id, email, name: body.name, role }, 'verify_email');
   }
 
   return jsonResponse({
@@ -244,9 +270,14 @@ export async function verifyEmail(request: Request, env: Env): Promise<Response>
     return jsonResponse({ error: 'Invalid or expired verification code' }, 400);
   }
 
-  const newStatus = account.role === 'super_admin' ? 'approved' : 'pending';
-  await execute(env.DB, 'UPDATE accounts SET status = ? WHERE id = ?', [newStatus, account.id]);
+  // Whoever was looked at before keeps that decision.
+  const byAddress = account.role === 'it_partner' && !account.reviewed_at && approvedByAddress(account.email);
+  const newStatus = account.role === 'it_partner' && !byAddress ? 'pending' : 'approved';
+  // Without a name under reviewed_by the page of the owner says "approved by address".
+  const confirmed = await execute(env.DB, `UPDATE accounts SET status = ?${byAddress ? ", reviewed_at = datetime('now')" : ''} WHERE id = ? AND status = 'pending_verification'`, [newStatus, account.id]);
+  if (!confirmed.meta.changes) return jsonResponse({ error: 'Invalid or expired verification code' }, 400);
   await clearRateLimit(request, env, 'verify_email');
+  if (byAddress) await logAudit(env, 'partner_approved_by_address', { accountId: account.id, targetType: 'account', targetId: account.id, details: account.email, ip: getClientIp(request) });
   await logAudit(env, 'email_verified', { accountId: account.id, details: `new status: ${newStatus}`, ip: getClientIp(request) });
 
   return jsonResponse({
@@ -307,19 +338,20 @@ export async function resendOtp(request: Request, env: Env): Promise<Response> {
   if (body.purpose === 'login') {
     const open = account && await openLogin(env, account.id, body.challenge);
     if (!open) return jsonResponse({ error: 'Sign in again to get a new code' }, 401);
-    const mail = await sendOtp(env, account.id, account.email, account.name, 'login', open.challenge_hash);
-    return mail === 'limit' ? codesUsedUp() : jsonResponse({ success: true, sent: mail === 'sent' });
+    const mail = await sendOtp(env, account, 'login', open.challenge_hash);
+    return refusedMail(mail) ?? jsonResponse({ success: true, sent: mail === 'sent' });
   }
 
-  if (await tooMuchOpenMail(env)) return mailUsedUp();
+  if (await mailIsUsedUp(env, 'it_partner', true)) return mailUsedUp();
   if (account?.status !== 'pending_verification') return jsonResponse({ success: true });
   // No `sent` here: anyone can ask, and it would tell them which addresses have an account.
-  if (await sendOtp(env, account.id, account.email, account.name, 'verify_email') === 'limit') return codesUsedUp();
+  if (await sendOtp(env, account, 'verify_email') === 'hour') return codesUsedUp();
   return jsonResponse({ success: true });
 }
 
-async function sendOtp(env: Env, accountId: string, email: string, name: string, purpose: string, challengeHash: string | null = null): Promise<'sent' | 'failed' | 'limit'> {
-  if (await tooManyCodes(env, 'email_otps', accountId, purpose)) return 'limit';
+async function sendOtp(env: Env, { id: accountId, email, name, role }: Pick<Account, 'id' | 'email' | 'name' | 'role'>, purpose: string, challengeHash: string | null = null): Promise<Mail> {
+  if (await tooManyCodes(env, 'email_otps', accountId, purpose)) return 'hour';
+  if (await mailIsUsedUp(env, role, purpose === 'verify_email')) return 'day';
   const code = randomCode(6);
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
@@ -356,12 +388,13 @@ export async function forgotPassword(request: Request, env: Env): Promise<Respon
 
   const body = await request.json<{ email: string }>();
   if (!body.email) return jsonResponse({ error: 'Email required' }, 400);
-  if (await tooMuchOpenMail(env)) return mailUsedUp();
+  if (await mailIsUsedUp(env, 'it_partner', true)) return mailUsedUp();
 
   const account = await queryOne<Account>(
     env.DB, 'SELECT * FROM accounts WHERE email = ?', [body.email.toLowerCase()]
   );
-  if (!account || await tooManyCodes(env, 'password_resets', account.id)) return jsonResponse({ success: true });
+  // The same answer for a family account over its limit: another one would tell strangers that the account exists.
+  if (!account || await tooManyCodes(env, 'password_resets', account.id) || await mailIsUsedUp(env, account.role, true)) return jsonResponse({ success: true });
 
   const code = randomCode(8);
 

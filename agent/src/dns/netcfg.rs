@@ -41,6 +41,13 @@ const PC_POLICY_KEY: &str = r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient";
 /// The only value here that is not text: 16 bytes for each address.
 const DHCP_V6_SERVERS: &str = "Dhcpv6DNSServers";
 
+/// Windows' policy table (NRPT): names that Windows asks at a server of their own. Work VPNs add such rules. Only an
+/// administrator can.
+const POLICY_TABLES: [&str; 2] = [
+    r"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters\DnsPolicyConfig",
+    r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient\DnsPolicyConfig",
+];
+
 /// Endings that exist only inside networks.
 const LOCAL_ENDINGS: [&str; 4] = ["local", "lan", "home.arpa", "internal"];
 /// One-word endings a network may call its own. The internet has none of them.
@@ -221,10 +228,14 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn adapter_ids(family: &Family) -> Vec<String> {
+    subkeys(family.key)
+}
+
+fn subkeys(path: &str) -> Vec<String> {
     let mut ids = Vec::new();
     unsafe {
         let mut key = HKEY::default();
-        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(wide(family.key).as_ptr()), 0, KEY_READ, &mut key).is_err() {
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(wide(path).as_ptr()), 0, KEY_READ, &mut key).is_err() {
             return ids;
         }
         loop {
@@ -239,6 +250,20 @@ fn adapter_ids(family: &Family) -> Vec<String> {
         let _ = RegCloseKey(key);
     }
     ids
+}
+
+/// The DNS servers in Windows' policy table that are inside a network.
+pub fn policy_servers() -> Vec<IpAddr> {
+    let rules = POLICY_TABLES.iter().flat_map(|table| subkeys(table).into_iter().map(move |rule| format!(r"{table}\{rule}")));
+    servers_inside(rules.filter_map(|rule| registry_text(&rule, "GenericDNSServers")))
+}
+
+fn servers_inside(lists: impl Iterator<Item = String>) -> Vec<IpAddr> {
+    let mut found: Vec<IpAddr> = lists.flat_map(|list| list.split(';').filter_map(|ip| ip.trim().parse().ok()).collect::<Vec<_>>()).collect();
+    found.retain(|ip| is_private(*ip));
+    found.sort();
+    found.dedup();
+    found
 }
 
 #[derive(Clone, Default)]
@@ -560,6 +585,13 @@ mod tests {
             }
         }
         assert!(home_and_office("home", "").owner("tv.home").is_some());
+    }
+
+    #[test]
+    fn only_servers_inside_a_network_count_in_the_policy_table() {
+        let lists = ["10.8.0.53; 10.8.0.1", "100.100.100.100;fd00::53", "8.8.8.8;10.8.0.53", "2001:db8::53;169.254.1.1", "127.0.0.1", "dns.example", ""];
+        let expected: Vec<IpAddr> = ["10.8.0.1", "10.8.0.53", "100.100.100.100", "fd00::53"].iter().map(|ip| ip.parse().unwrap()).collect();
+        assert_eq!(servers_inside(lists.iter().map(|list| list.to_string())), expected);
     }
 
     #[test]

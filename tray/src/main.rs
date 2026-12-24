@@ -6,8 +6,9 @@ mod window;
 use std::io::{Read, Write};
 use std::mem;
 use std::net::{SocketAddr, TcpStream};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
@@ -45,6 +46,8 @@ const IDM_PAUSE: u32 = 1006;
 const IDM_ASK: u32 = 1007;
 
 const ASK_EVERY: Duration = Duration::from_secs(5);
+/// Setup checks a new version for some minutes and may put the old one back. A program that runs would be in its way.
+const UPDATE_IS_OVER: Duration = Duration::from_secs(10 * 60);
 
 /// What the filter says about itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +143,35 @@ fn clock_after(minutes: u32) -> String {
     String::from_utf16_lossy(&text[..(length as usize).saturating_sub(1)])
 }
 
+/// Size and time of a program file. An update puts another file under the same name.
+type Stamp = (u64, SystemTime);
+
+static STARTED_FROM: OnceLock<Option<Stamp>> = OnceLock::new();
+
+fn stamp(program: &Path) -> Option<Stamp> {
+    let file = std::fs::metadata(program).ok()?;
+    Some((file.len(), file.modified().ok()?))
+}
+
+/// Whether an update has put another program in place of the one that was started, and is over.
+fn was_replaced(started_from: Option<Stamp>, there: Option<Stamp>, now: SystemTime) -> bool {
+    let (Some(old), Some(new)) = (started_from, there) else { return false };
+    old != new && now.duration_since(new.1).is_ok_and(|age| age >= UPDATE_IS_OVER)
+}
+
+/// Goes on as the new program after an update, with the rights of the person who is signed in.
+unsafe fn follow_update(hwnd: HWND) {
+    let Ok(program) = std::env::current_exe() else { return };
+    // Someone may be typing in an open window.
+    if window::any_open() || !was_replaced(STARTED_FROM.get().copied().flatten(), stamp(&program), SystemTime::now()) {
+        return;
+    }
+    // First, because a second copy ends at once while it finds this window.
+    if DestroyWindow(hwnd).is_ok() {
+        let _ = std::process::Command::new(program).spawn();
+    }
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -149,6 +181,7 @@ fn main() {
 }
 
 unsafe fn run_tray() {
+    STARTED_FROM.get_or_init(|| stamp(&std::env::current_exe().ok()?));
     let class_name = wide("ShalomKarrFilterTray");
     // Someone started the program again: show its window instead of a second icon.
     if let Ok(running) = FindWindowExW(HWND_MESSAGE, None, PCWSTR(class_name.as_ptr()), None) {
@@ -237,6 +270,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if state().0 != State::NotRunning {
                 window::filter_answers();
             }
+            follow_update(hwnd);
             LRESULT(0)
         }
         WM_COMMAND => {
@@ -350,6 +384,27 @@ mod tests {
     fn tells_a_running_service_from_a_missing_one() {
         assert!(check_service("EventLog"));
         assert!(!check_service("NoSuchServiceHere"));
+    }
+
+    #[test]
+    fn a_new_program_takes_over_once_the_update_is_over() {
+        let dir = std::env::temp_dir().join(format!("filter-tray-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (program, new) = (dir.join("tray.exe"), dir.join("tray.exe.new"));
+        std::fs::write(&program, "old").unwrap();
+        let started_from = stamp(&program);
+        let (now, later) = (SystemTime::now(), SystemTime::now() + UPDATE_IS_OVER + Duration::from_secs(60));
+        assert!(!was_replaced(started_from, stamp(&program), later), "nothing was updated");
+
+        // As setup does it. The program that runs keeps its old file under another name.
+        std::fs::write(&new, "newer").unwrap();
+        std::fs::rename(&program, dir.join("tray.exe.old")).unwrap();
+        assert!(!was_replaced(started_from, stamp(&program), later), "nothing to start for a moment, or after an uninstall");
+        std::fs::rename(&new, &program).unwrap();
+        assert!(!was_replaced(started_from, stamp(&program), now), "setup may still go back");
+        assert!(was_replaced(started_from, stamp(&program), later));
+        assert!(!was_replaced(stamp(&program), stamp(&program), later), "the new one does not start itself again");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -51,6 +51,15 @@ body {
 .brand span { font-size: 1.125rem; font-weight: 700; }
 h1 { font-size: 2rem; font-weight: 800; line-height: 1.2; margin-bottom: .5rem; }
 .subtitle { color: var(--muted); font-size: 1.0625rem; margin-bottom: 2rem; line-height: 1.5; }
+.beta {
+  border: 1px solid #f59e0b;
+  background: rgba(245, 158, 11, .1);
+  border-radius: 8px;
+  padding: .75rem 1rem;
+  margin-bottom: 1.5rem;
+  font-size: .875rem;
+  line-height: 1.5;
+}
 .download-card {
   background: var(--card);
   border: 1px solid var(--border);
@@ -149,6 +158,8 @@ h1 { font-size: 2rem; font-weight: 800; line-height: 1.2; margin-bottom: .5rem; 
   <h1>Free content filtering for Windows</h1>
   <p class="subtitle">Open-source, multi-layer content filter. Blocks inappropriate sites, prevents bypasses, and gives you full control from a web dashboard.</p>
 
+  <p class="beta"><strong>Beta testing.</strong> The filter is still being tested. It can miss sites or block wrong ones, and it was tested on Windows 11 only. Do not rely on it alone.</p>
+
   <div class="download-card">
     <h2>ShalomKarr Filter for Windows</h2>
     <p class="version" id="version">Newest version</p>
@@ -163,7 +174,7 @@ h1 { font-size: 2rem; font-weight: 800; line-height: 1.2; margin-bottom: .5rem; 
     <h2>Setup in 3 steps</h2>
     <div class="step">
       <div class="step-num">1</div>
-      <div class="step-text"><strong>Ask for an account</strong> on the <a href="/admin/register.html" style="color:var(--accent)">sign-up page</a>. When it is approved, add your PC in the <a href="/admin/setup.html" style="color:var(--accent)">dashboard</a> and copy its activation key.</div>
+      <div class="step-text"><strong>Make an account</strong> on the <a href="/admin/register.html" style="color:var(--accent)">sign-up page</a>. For your family you can start as soon as you enter the code from our email. If you look after PCs for others, your account is approved first. Then add your PC in the <a href="/admin/setup.html" style="color:var(--accent)">dashboard</a> and copy its activation key.</div>
     </div>
     <div class="step">
       <div class="step-num">2</div>
@@ -197,6 +208,7 @@ h1 { font-size: 2rem; font-weight: 800; line-height: 1.2; margin-bottom: .5rem; 
   <div class="links">
     <a href="/account">My Account</a>
     <a href="/admin/">Dashboard</a>
+    <a href="/privacy">Privacy</a>
     <a href="https://github.com/Shalom-Karr/ContentFilter-v2/blob/main/CHANGELOG.md" target="_blank" rel="noopener">What is new</a>
     <a href="https://github.com/Shalom-Karr/ContentFilter-v2" target="_blank" rel="noopener">Source Code</a>
   </div>

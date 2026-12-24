@@ -240,14 +240,14 @@ test('strangers cannot use up the day\'s emails, and signing in still works', as
 });
 
 test('every address shows the right page', async () => {
-  const pages = { '/index.html': 'dashboard', '/login.html': 'sign in', '/index-block.html': 'blocked', '/download.html': 'download', '/style.css': 'css', '/updates.xml': 'xml' };
+  const pages = { '/index.html': 'dashboard', '/login.html': 'sign in', '/index-block.html': 'blocked', '/download.html': 'download', '/privacy.html': 'privacy', '/style.css': 'css', '/updates.xml': 'xml' };
   const site = new Miniflare({
     modules: true, script: worker, compatibilityDate: '2024-09-23', d1Databases: ['DB'],
     serviceBindings: { ASSETS: req => { const body = pages[new URL(req.url).pathname]; return new Response(body ?? '', { status: body ? 200 : 404 }); } },
   });
   try {
     for (const [path, want] of [['/', 'blocked'], ['/anything/else', 'blocked'], ['/admin', 'dashboard'], ['/admin/', 'dashboard'], ['/admin/index.html', 'dashboard'],
-      ['/admin/login.html', 'sign in'], ['/admin/login', 'sign in'], ['/login', 'sign in'], ['/admin/style.css', 'css'], ['/style.css', 'css'], ['/download', 'download'], ['/download/', 'download'], ['/administrator', 'blocked']]) {
+      ['/admin/login.html', 'sign in'], ['/admin/login', 'sign in'], ['/login', 'sign in'], ['/admin/style.css', 'css'], ['/style.css', 'css'], ['/download', 'download'], ['/download/', 'download'], ['/privacy', 'privacy'], ['/administrator', 'blocked']]) {
       const res = await site.dispatchFetch(`http://filter.test${path}`);
       assert.equal(await res.text(), want, path);
       assert.match(res.headers.get('content-security-policy'), /default-src 'self'/);

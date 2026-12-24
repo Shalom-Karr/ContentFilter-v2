@@ -17,6 +17,14 @@ export function pinProblem({ pin, max_pause_minutes: longest }: { pin?: unknown;
   return null;
 }
 
+/** A family account cannot pause: only a PIN from an IT partner or the owner works. Looks in the settings too, so that no field gets by. */
+export function pinRefusal(account: Account, body: object): Response | null {
+  const fields = ['pin', 'pin_hash', 'pin_permissions', 'max_pause_minutes'];
+  const settings = (body as { settings?: object | null }).settings;
+  return account.role === 'user' && fields.some(field => field in body || (settings && typeof settings === 'object' && field in settings))
+    ? jsonResponse({ error: 'Only your IT partner or the owner can set a PIN' }, 403) : null;
+}
+
 export async function hashPin(pin: string): Promise<string> {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const keyMaterial = await crypto.subtle.importKey(
@@ -49,6 +57,8 @@ export async function setPin(request: Request, env: Env, deviceId: string): Prom
   const updates: string[] = [];
   const params: unknown[] = [];
 
+  const refused = pinRefusal(owned.account, body);
+  if (refused) return refused;
   const problem = pinProblem(body);
   if (problem) return jsonResponse({ error: problem }, 400);
 
@@ -77,10 +87,21 @@ export async function setPin(request: Request, env: Env, deviceId: string): Prom
     return jsonResponse({ error: 'No fields to update' }, 400);
   }
 
-  params.push(deviceId);
-  await execute(env.DB, `UPDATE devices SET ${updates.join(', ')} WHERE id = ?`, params);
-  await audited(env, request, owned, 'pin_changed', { changed: updates.map(u => u.split(' ')[0]) });
+  updates.push('pin_set_by = ?');
+  // Someone else may have taken charge since this was asked. Their PC must not get this PIN.
+  params.push(owned.account.id, deviceId, owned.device.managed_by, owned.device.partner_id);
+  const saved = await execute(env.DB, `UPDATE devices SET ${updates.join(', ')} WHERE id = ? AND managed_by = ? AND partner_id IS ?`, params);
+  if (!saved.meta.changes) return jsonResponse({ error: 'This PC was changed at the same moment. Reload the page.' }, 409);
+  await audited(env, request, owned, 'pin_changed', { changed: updates.map(u => u.split(' ')[0]).filter(name => name !== 'pin_set_by') });
 
+  return jsonResponse({ success: true });
+}
+
+export async function removePin(request: Request, env: Env, deviceId: string): Promise<Response> {
+  const owned = await ownDevice(request, env, deviceId);
+  if (owned instanceof Response) return owned;
+  await execute(env.DB, "UPDATE devices SET pin_hash = NULL, pin_permissions = '[]', pin_set_by = NULL WHERE id = ?", [deviceId]);
+  await audited(env, request, owned, 'pin_changed', { changed: ['pin_removed'] });
   return jsonResponse({ success: true });
 }
 
@@ -103,6 +124,7 @@ export async function pauseDevice(request: Request, env: Env, deviceId: string):
   const owned = await ownDevice(request, env, deviceId);
   if (owned instanceof Response) return owned;
   const { account, device } = owned;
+  if (account.role === 'user') return jsonResponse({ error: 'To pause the filter, ask your IT partner or the owner' }, 403);
   if (!device.last_heartbeat) return jsonResponse({ error: 'The filter is not installed on this PC yet.' }, 409);
 
   const { minutes } = await request.json<{ minutes: number }>();

@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Privacy - ShalomKarr Filter</title>
+<style>
+:root {
+  --bg: #f8f9fa;
+  --card: #ffffff;
+  --text: #1a1a2e;
+  --muted: #5b6470;
+  --accent: #2563eb;
+  --border: #e5e7eb;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f172a;
+    --card: #1e293b;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #60a5fa;
+    --border: #334155;
+  }
+}
+* { margin:0; padding:0; box-sizing:border-box; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+  padding: 16px;
+  line-height: 1.6;
+}
+.page { max-width: 720px; margin: 0 auto; padding: 2rem 0; }
+.brand { display: flex; align-items: center; gap: .625rem; margin-bottom: 2rem; }
+.brand svg { width: 32px; height: 32px; color: var(--accent); }
+.brand span { font-size: 1.125rem; font-weight: 700; }
+h1 { font-size: 2rem; font-weight: 800; line-height: 1.2; margin-bottom: .5rem; }
+.subtitle { color: var(--muted); font-size: 1.0625rem; margin-bottom: 2rem; }
+section {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1.5rem;
+  margin-bottom: 1.25rem;
+}
+h2 { font-size: 1.125rem; margin-bottom: .5rem; }
+h3 { font-size: .9375rem; margin-top: 1rem; }
+p + p, ul + p, table + p { margin-top: .75rem; }
+ul { padding-left: 1.25rem; }
+li { margin-top: .375rem; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; vertical-align: top; padding: .5rem .75rem .5rem 0; border-bottom: 1px solid var(--border); }
+a { color: var(--accent); }
+.links { text-align: center; font-size: .8125rem; }
+.links a { text-decoration: none; display: inline-block; padding: .875rem .75rem; }
+.links a:hover { text-decoration: underline; }
+@media (max-width: 480px) {
+  h1 { font-size: 1.5rem; }
+  section { padding: 1.25rem 1rem; }
+}
+</style>
+</head>
+<body>
+<main class="page">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+    <span>ShalomKarr Filter</span>
+  </div>
+
+  <h1>Privacy</h1>
+  <p class="subtitle">What the filter sends from a PC, what our server keeps and for how long, and who can see it.</p>
+
+  <section>
+    <h2>In short</h2>
+    <ul>
+      <li>The person who manages a PC sees which sites and programs were <strong>blocked</strong> on it, and when. The filter does not send them a list of the sites that opened.</li>
+      <li>What is on a web page, what you type into it, and your passwords for other sites are not sent to us.</li>
+      <li><strong>This history is kept.</strong> It stays on our server until the PC is deleted for good, and is not deleted by age.</li>
+      <li>This website has no advertising and no visitor statistics from other companies.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>What a PC sends to our server</h2>
+    <h3>About every 30 seconds</h3>
+    <ul>
+      <li>That the filter runs, its version, and which settings it uses</li>
+      <li>Whether it is paused and until when, whether it blocks nothing now, and problems such as a missing firewall rule</li>
+    </ul>
+    <p>Our server keeps only the latest state.</p>
+    <h3>Within about a minute after it happens</h3>
+    <ul>
+      <li>The name of a blocked site, such as <em>games.example</em>, with its category and the time. Not the page, and not what was searched for. When only listed sites may open, every other site that is tried counts as blocked</li>
+      <li>In watch-only mode: the name of each site or program that would have been blocked</li>
+      <li>The file name of a program that was closed, and why</li>
+      <li>Pauses, updates, and attempts to end or change the filter</li>
+      <li>Requests to open a site: the name of the site</li>
+    </ul>
+    <h3>When the manager asks</h3>
+    <p>From the dashboard, the manager can ask a PC for the filter's status, its network addresses, the names of the programs that are running, the filter's latest events without websites, or whether one site opens. They can also restart the filter or the PC. They cannot see the screen, open files or run other commands.</p>
+    <h3>When the filter is installed</h3>
+    <p>The activation key and the PC's name in Windows.</p>
+  </section>
+
+  <section>
+    <h2>What stays on the PC</h2>
+    <ul>
+      <li><strong>Sites that open.</strong> The filter keeps no list of them and does not send them to our server. Like on any PC, their names are looked up at a DNS service, see "Other companies" below.</li>
+      <li><strong>Page checking.</strong> It is off unless the manager turns it on. The filter then reads web pages on the PC itself, to block single pages and kinds of files. Pages are not saved, not logged and not sent to us. Banks, health and government sites on its lists, sign-in pages it recognises by their name, and sites the manager adds are not read. The lists cannot name every such site. In watch-only mode the name of the site is recorded, not the page.</li>
+      <li><strong>The filter's own log.</strong> The PC deletes its entries after 30 days.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Problem reports</h2>
+    <p>A report holds what you chose as the problem, the name of the site, your text, the time and the filter's version. Before it is saved or sent, the PC takes out what it recognises as:</p>
+    <ul>
+      <li>email addresses, street addresses, phone numbers and other long numbers</li>
+      <li>everything after the site name in a web address, file paths and network addresses</li>
+      <li>names of the Windows accounts and of the PC, and names after words such as "my name is"</li>
+    </ul>
+    <p>It cannot recognise everything. Other names you type stay in, so please leave them out. The filter shows you the text that it kept.</p>
+  </section>
+
+  <section>
+    <h2>What our server keeps, and for how long</h2>
+    <table>
+      <thead><tr><th scope="col">What</th><th scope="col">How long</th></tr></thead>
+      <tbody>
+        <tr><td>Activity and pauses of a PC, requests to open a site, and problem reports</td><td>Until the PC is deleted for good</td></tr>
+        <tr><td>Commands from the dashboard, and the PC's answers</td><td>Until the PC is deleted for good. Those older than 30 days are deleted when the next command is sent</td></tr>
+        <tr><td>A PC: its name, settings, PIN (as a hash), recovery code and latest state</td><td>Until the PC is deleted for good</td></tr>
+        <tr><td>Audit log: sign-ins, wrong passwords, emails sent, and what managers changed, with email address and internet address (IP)</td><td>No end. It stays when a PC is deleted</td></tr>
+        <tr><td>An account: name, email address, password (as a hash), and for IT partners the organization and the reason for applying</td><td>Until the owner of this server deletes it</td></tr>
+        <tr><td>Codes sent by email</td><td>2 days. They stop working after 10 or 15 minutes</td></tr>
+        <tr><td>Uninstall codes and sign-ins</td><td>Until they end: 1 hour and 24 hours</td></tr>
+        <tr><td>Counts of wrong tries, with the internet address</td><td>About an hour</td></tr>
+      </tbody>
+    </table>
+    <p>Codes, sign-ins and counts that have ended are deleted once an hour. Backup copies of the database are not covered by these times.</p>
+  </section>
+
+  <section>
+    <h2>Who can see it</h2>
+    <ul>
+      <li><strong>The manager of the PC</strong>, a parent with a family account or an IT partner, sees that PC's activity, requests, reports, settings and command answers, and nothing of other managers' PCs.</li>
+      <li><strong>An IT partner in charge of a family's PC.</strong> Any approved IT partner who types the whole device ID of a PC takes charge of it, also from another IT partner. They then see that PC's activity, requests and reports, also from before, and can change its settings. The family is told, sees the partner's name on the page of the PC, and can end it. Whoever sits at the PC can read its device ID, so only show it to people you trust.</li>
+      <li><strong>The owner of this server</strong> (super admin) sees the same for all PCs, also those of families, and the accounts and the audit log.</li>
+      <li><strong>The person at the PC</strong> has no dashboard. Ask your manager what is recorded about your PC.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Other companies</h2>
+    <ul>
+      <li><strong>Cloudflare</strong> runs our server and database. It handles every connection to them and keeps technical logs of requests and errors for us.</li>
+      <li><strong>Resend</strong> sends our emails to managers: codes, and the answer to an application. It gets the name, the email address and the text. Mail you send to support@filter.shalomkarr.com is kept there for 30 days and is read by the owner of the filter.</li>
+      <li><strong>GitHub</strong> holds the installer, updates and category lists. PCs download from it, and the download page asks it for the newest version. Some lists can also come straight from the public site that makes them, such as oisd.nl. They see the internet address that downloads.</li>
+      <li><strong>DNS services.</strong> Every PC asks a DNS service for the address of a site before it opens. The filter asks Cloudflare, OpenDNS, Quad9, Google or your own network's server. They see the names of the sites and your internet address. We do not get these from them.</li>
+    </ul>
+    <p>These companies have their own privacy rules.</p>
+  </section>
+
+  <section>
+    <h2>On this website</h2>
+    <p>Signing in sets one cookie, which ends after 24 hours or when you sign out. The choice of light or dark colours is saved in your browser. There are no other cookies.</p>
+  </section>
+
+  <section>
+    <h2>Having data deleted</h2>
+    <ul>
+      <li><strong>A PC.</strong> Ask its manager. They remove the PC from the list and then delete it for good. That deletes its settings, activity, pauses, requests, reports and commands at once. The audit log stays. It names the PC and says who changed what and when, which sites were allowed or refused on request, and which commands were sent.</li>
+      <li><strong>On the PC.</strong> Uninstalling the filter deletes its log and settings there. What the server has stays until the manager deletes the PC.</li>
+      <li><strong>An account.</strong> There is no button for this yet. Ask <a href="mailto:support@filter.shalomkarr.com?subject=Delete%20my%20account">the owner of this server</a>.</li>
+    </ul>
+    <p>Questions, or something to have deleted: <a href="mailto:support@filter.shalomkarr.com">support@filter.shalomkarr.com</a>.</p>
+  </section>
+
+  <section>
+    <h2>About this page</h2>
+    <p>It describes version 0.5 of the filter and the server at filter.shalomkarr.com, and was written from the program's code, which <a href="https://github.com/Shalom-Karr/ContentFilter-v2">anyone can read</a>.</p>
+  </section>
+
+  <nav class="links" aria-label="Other pages">
+    <a href="/download">Download</a>
+    <a href="/account">My Account</a>
+    <a href="/admin/">Dashboard</a>
+  </nav>
+</main>
+</body>
+</html>

@@ -19,9 +19,10 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows::core::{Interface, PCWSTR};
+use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
@@ -80,7 +81,7 @@ const WIN_H: i32 = 450;
 const HEADER_H: i32 = 80;
 // The text on the last screen
 const DONE_X: i32 = 20;
-const DONE_H: i32 = 230;
+const DONE_H: i32 = 240;
 
 // Install steps
 const TOTAL_STEPS: usize = 7;
@@ -505,7 +506,7 @@ unsafe fn create_controls(hwnd: HWND, state: &mut AppState) {
     set_ctrl_font(state.lbl_device, state.font_normal);
 
     state.btn_finish =
-        create_owner_button(hwnd, inst, "Finish", 190, 370, 120, 42, ID_BTN_FINISH);
+        create_owner_button(hwnd, inst, "Finish", 190, 380, 120, 42, ID_BTN_FINISH);
     set_ctrl_font(state.btn_finish, state.font_normal);
 
     // Show the first screen
@@ -663,7 +664,7 @@ fn installed_text(verdict: Verdict, turned_off: &[&str], not_off: &[&str]) -> St
     if !turned_off.is_empty() {
         text += "\n\nRestart the PC to finish turning off the Windows features.";
     }
-    text + "\n\nManage at: filter.shalomkarr.com/account"
+    text + "\n\nThe person being filtered needs a standard Windows account.\nManage at: filter.shalomkarr.com/account"
 }
 
 fn removed_text(browsers_ok: bool, still_off: &[String]) -> String {
@@ -751,6 +752,9 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<String, String> {
     register_uninstaller()?;
     // The filter works without it.
     let _ = create_start_menu_shortcut();
+    // Before the services: if setup is closed before those are there, it can be run again, and later it cannot.
+    register_tray();
+    install_extension_policy();
     install_services()?;
     // From here Windows starts the filter by itself, also if setup is closed. Once the filter runs, setup
     // has no access to this folder any more.
@@ -760,12 +764,6 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<String, String> {
     // Step 6 -- Start services
     post_step(hwnd_raw, WM_STEP_BEGIN, 6);
     start_services()?;
-    // Register tray app to run at login for all users
-    let tray_path = format!(r"{}\ShalomKarrFilterTray.exe", INSTALL_DIR);
-    if Path::new(&tray_path).exists() {
-        reg_add(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "ShalomKarrFilter", "REG_SZ", &format!("\"{tray_path}\""));
-    }
-    install_extension_policy();
     let mut not_off = features::turn_off(&on, features::recorded(), features::dism, features::record);
     let turned_off: Vec<&str> = on.iter().filter(|id| !not_off.contains(id)).copied().collect();
     not_off.extend(unknown);
@@ -774,6 +772,14 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<String, String> {
     post_step(hwnd_raw, WM_STEP_DONE, 6);
 
     Ok(installed_text(verdict, &turned_off, &not_off))
+}
+
+/// The tray app then runs at login for all users.
+fn register_tray() {
+    let tray_path = format!(r"{INSTALL_DIR}\ShalomKarrFilterTray.exe");
+    if Path::new(&tray_path).exists() {
+        reg_add(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "ShalomKarrFilter", "REG_SZ", &format!("\"{tray_path}\""));
+    }
 }
 
 fn download(name: &str) -> Result<Vec<u8>, String> {
@@ -888,16 +894,15 @@ fn authorize_uninstall(code: &str) -> Result<(), String> {
     Err(body["error"].as_str().unwrap_or("The code could not be checked.").to_string())
 }
 
+/// Also when there is no such service. Not when Windows gives no answer.
+fn is_stopped(name: &str) -> bool {
+    health::service(name).is_ok_and(|service| service.is_none_or(|status| status.current_state == windows_service::service::ServiceState::Stopped))
+}
+
 fn stop_service(name: &str, exe: &str) -> Result<(), String> {
-    let stopped = || {
-        hidden_command("sc").args(["query", name]).output().is_ok_and(|o| {
-            let text = String::from_utf8_lossy(&o.stdout).into_owned();
-            text.contains("STOPPED") || text.contains("1060")
-        })
-    };
     let _ = hidden_command("sc").args(["stop", name]).output();
     for _ in 0..150 {
-        if stopped() {
+        if is_stopped(name) {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(200));
@@ -906,23 +911,33 @@ fn stop_service(name: &str, exe: &str) -> Result<(), String> {
     let _ = hidden_command("sc").args(["failure", name, "reset=", "0", "actions=", ""]).output();
     let _ = hidden_command("taskkill").args(["/F", "/IM", exe]).output();
     thread::sleep(Duration::from_secs(2));
-    if stopped() { Ok(()) } else { Err(format!("{name} could not be stopped.")) }
+    if is_stopped(name) { Ok(()) } else { Err(format!("{name} could not be stopped.")) }
 }
 
 /// Returns whether it worked.
 fn reg_add(key: &str, name: &str, kind: &str, value: &str) -> bool {
-    let output = hidden_command("reg").args(["add", key, "/v", name, "/t", kind, "/d", value, "/f"]).output();
-    output.is_ok_and(|o| o.status.success())
+    let setting = match kind {
+        "REG_SZ" => browser_policy::Setting::text(value),
+        "REG_DWORD" => match value.parse() {
+            Ok(number) => browser_policy::Setting::number(number),
+            Err(_) => return false,
+        },
+        _ => return false,
+    };
+    browser_policy::set(key, name, &setting)
 }
 
+/// Takes a key, or a key, "/v" and the name of a value.
 fn reg_delete(args: &[&str]) {
-    let _ = hidden_command("reg").arg("delete").args(args).arg("/f").output();
+    match args {
+        [key] => browser_policy::delete_key(key),
+        [key, "/v", name] => browser_policy::delete(key, name),
+        _ => unreachable!("reg_delete {args:?}"),
+    };
 }
 
 fn reg_read(key: &str, value: &str) -> Option<String> {
-    let out = hidden_command("reg").args(["query", key, "/v", value]).output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    Some(text.split_once("REG_SZ")?.1.lines().next()?.trim().to_string())
+    browser_policy::get(key, value).ok()??.as_text()
 }
 
 /// Returns the text for the last screen.
@@ -957,7 +972,7 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<String, String> {
     let policies = match POLICIES.get() {
         Some(policies) => policies,
         None => {
-            let now = browser_policy::collect(SOFTWARE)?;
+            let now = browser_policy::collect_for_uninstall(SOFTWARE, UNINSTALL_KEY)?;
             POLICIES.get_or_init(|| now)
         }
     };
@@ -988,8 +1003,32 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<String, String> {
     // Last, so that a failed uninstall can be started again from Settings.
     reg_delete(&[UNINSTALL_KEY]);
     UNINSTALLED.store(true, Ordering::SeqCst);
+    // Only when the entry in Settings is gone for good: it needs this program.
+    let gone = reg_read(UNINSTALL_KEY, "DisplayName").is_none();
+    if gone && update::flush(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall").is_ok() {
+        empty_install_dir(Path::new(INSTALL_DIR), delete_at_next_start);
+        let _ = update::flush(r"SYSTEM\CurrentControlSet\Control\Session Manager");
+    }
     post_step(hwnd_raw, WM_STEP_DONE, TOTAL_STEPS - 1);
     Ok(removed_text(browsers_ok, &still_off))
+}
+
+/// The PC may lose power, or restart, while the last window is still open. A file that is in use, as this program is,
+/// gets a name that a filter installed again before the next start does not have, and Windows deletes a folder then
+/// only if it is empty.
+fn empty_install_dir(dir: &Path, delete_later: impl Fn(&Path)) {
+    let Ok(files) = std::fs::read_dir(dir) else { return };
+    for (n, file) in files.flatten().enumerate() {
+        let aside = dir.join(format!("removed-{}-{n}", std::process::id()));
+        if std::fs::remove_file(file.path()).is_err() && std::fs::rename(file.path(), &aside).is_ok() {
+            delete_later(&aside);
+        }
+    }
+    delete_later(dir);
+}
+
+fn delete_at_next_start(path: &Path) {
+    let _ = unsafe { MoveFileExW(&HSTRING::from(path), PCWSTR::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
 }
 
 /// This program runs from the install folder, so the folder can only go after it exits.
@@ -1004,9 +1043,8 @@ fn remove_install_dir_after_exit() {
 fn remove_empty_keys(key: &str) {
     let mut key = key;
     while !key.ends_with(r"\Policies") && !key.ends_with(r"\Policies\Microsoft") {
-        let query = hidden_command("reg").args(["query", key]).output();
-        // A missing key also fails the query; its parents may still need removing.
-        if query.is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty()) {
+        // A missing key has no names either; its parents may still need removing.
+        if !browser_policy::names(key).is_ok_and(|(values, keys)| values.is_empty() && keys.is_empty()) {
             return;
         }
         reg_delete(&[key]);
@@ -1539,6 +1577,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_running_service_is_not_stopped_and_a_missing_one_is() {
+        assert!(!is_stopped("RpcSs"), "Windows cannot run without it");
+        assert!(is_stopped("ContentFilterNoSuchService"));
+    }
+
+    #[test]
     fn only_an_uninstall_that_was_cut_off_goes_on_without_a_code() {
         let refused = || Err("wrong code".to_string());
         assert!(may_uninstall(Ok::<Option<()>, ()>(None), refused).is_ok(), "the services are gone already");
@@ -1548,9 +1592,41 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_at_the_last_window_removes_the_programs_but_not_a_filter_installed_again() {
+        use windows::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_AS_IMAGE_RESOURCE};
+        for installed_again in [false, true] {
+            let dir = std::env::temp_dir().join(format!("filter-uninstall-{}-{installed_again}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let programs = filter_release::FILES.map(|name| dir.join(name));
+            for program in &programs {
+                std::fs::copy(std::env::current_exe().unwrap(), program).unwrap();
+            }
+            // In use like a program that runs: Windows lets nobody delete it.
+            let running = unsafe { LoadLibraryExW(&HSTRING::from(programs[0].as_path()), None, LOAD_LIBRARY_AS_IMAGE_RESOURCE) }.unwrap();
+            assert!(std::fs::remove_file(&programs[0]).is_err());
+
+            let later = std::cell::RefCell::new(Vec::new());
+            empty_install_dir(&dir, |path| later.borrow_mut().push(path.to_path_buf()));
+            assert!(programs.iter().all(|program| !program.exists()));
+            if installed_again {
+                programs.iter().for_each(|program| std::fs::write(program, "new").unwrap());
+            }
+            // What Windows does when it starts: files, and folders that are empty.
+            unsafe { FreeLibrary(running) }.unwrap();
+            for path in later.take() {
+                let _ = if path.is_dir() { std::fs::remove_dir(&path) } else { std::fs::remove_file(&path) };
+            }
+            let left = std::fs::read_dir(&dir).map_or(0, |files| files.count());
+            assert_eq!((dir.exists(), left), if installed_again { (true, programs.len()) } else { (false, 0) });
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
     fn says_protected_only_when_blocking_was_seen() {
         let text = |verdict| installed_text(verdict, &[], &[]);
         assert!(text(Verdict::Working(Mode::Blocking)).contains("now protected"));
+        assert!(text(Verdict::Bad("it does not block")).contains("needs a standard Windows account"));
         for verdict in [
             Verdict::Working(Mode::WatchOnly),
             Verdict::Working(Mode::Paused),
@@ -1595,6 +1671,16 @@ mod tests {
         assert!(is_new(true, false, false).unwrap_err().contains("already installed"));
         assert_eq!(is_new(true, true, false), Ok(false), "a retry after the services were made");
         assert_eq!(is_new(true, false, true), Ok(false), "setup was closed while it made the services");
+    }
+
+    #[test]
+    fn nothing_that_setup_must_write_comes_after_the_services() {
+        let source = include_str!("main.rs");
+        let install = source.split_once("\nfn run_install(").unwrap().1.split_once("\n}").unwrap().0;
+        let at = |step: &str| install.find(step).unwrap_or_else(|| panic!("{step} is gone"));
+        for step in ["save_previous()?", "register_uninstaller()?", "register_tray();", "install_extension_policy();"] {
+            assert!(at(step) < at("install_services()?"), "{step} is lost for good when setup is closed before it");
+        }
     }
 
     #[test]

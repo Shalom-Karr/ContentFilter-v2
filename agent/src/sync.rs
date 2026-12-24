@@ -223,7 +223,7 @@ async fn sync_once(
 
     // Report success only once the DNS filter is really using the new policy.
     let wanted = shared.current().revision.clone();
-    let applied = reported["applied_revision"] != wanted && shared.wait_applied(&wanted, APPLY_TIMEOUT).await;
+    let applied = shared.applied_revision() != wanted && shared.wait_applied(&wanted, APPLY_TIMEOUT).await;
     let now = state(shared, pause).await;
     if now != reported {
         fetch(client, &shared.current(), &now, false).await?;
@@ -244,6 +244,8 @@ pub async fn run(
         warn!("Device has no token; dashboard changes cannot reach it until it is activated again");
         return;
     }
+    // Setup looks at a new version for a short time only, and must hear if it cannot save.
+    save_policy(&shared, true, FilterConfig::save);
     let client = http_client();
     let mut last_pause = None;
     let mut console_until = Instant::now();

@@ -132,7 +132,7 @@ DNS messages follow RFC 1035. Our parser handles:
 
 Domains are stored in `HashSet<String>` collections, one per category. A site on several lists is always reported under the first of these: Malware, Adult, Gambling, Drugs, Violence, Weapons, AlcoholTobacco, Proxy, RemoteControl, Piracy, Dating, Chat, Ai, SocialMedia, Gaming, Videos, Music, Comics, Astrology, Gossip, Sports, Forums, Webmail, FileSharing, Crypto, Money, Jobs, Travel, Food, Shopping, News, Health, Education, Religion, ShortLinks, Ads. Malware leads because the public adult, gambling and social media lists repeat the whole malware list. The order is that of `FilterCategory` in `agent/src/config/mod.rs`. A category name the agent does not know is left out, so one added later cannot make the settings unreadable. Agents before 0.5.0 stop taking changes when they meet a name they do not know.
 
-Four more reasons are not lists: `BlockedByManager` (the manager's own blocked sites), `OffHours` (no-internet hours) `NotListed` (the PC opens only the sites on the list) and `Unknown` (the PC opens only some kinds of sites, and this one is on no list of theirs).
+Four more reasons are not lists: `BlockedByManager` (the manager's own blocked sites), `OffHours` (closed at this hour, see [Set hours](#set-hours)), `NotListed` (the PC opens only the sites on the list) and `Unknown` (the PC opens only some kinds of sites, and this one is on no list of theirs).
 
 **Public blocklists:** Until signed lists are published (see [Category lists](#category-lists)), the agent downloads blocklists from public sources:
 - **Steven Black hosts** — unified hosts, porn, gambling, social media variants
@@ -166,7 +166,7 @@ This means blocking `example.com` automatically blocks all subdomains.
 
 **Allowed and blocked under one another:** the closer name wins. With `school.example` allowed and `games.school.example` blocked, the games part stays blocked. The same name in both lists is allowed.
 
-**Always open:** Windows Update, Defender's updates and the Windows clock are not touched by no-internet hours or by the mode, because a PC that never gets them is less safe. A manager can still block them by name.
+**Always open:** Windows Update, Defender's updates and the Windows clock are not touched by set hours or by the mode, because a PC that never gets them is less safe. A manager can still block them by name.
 
 ### Upstream forwarding
 
@@ -180,13 +180,19 @@ The network's own server is there for hotels, schools and sign-in pages that blo
 
 **Names of a network:** some names are asked only at the network's own DNS servers: names under a connected network's DNS suffix, the PC's domain or its search list, one-word names, `.local`, `.lan`, `.home.arpa`, `.internal`, and reverse lookups of private addresses. Servers given out by the network (DHCP) and servers typed in by hand both count, IPv4 and IPv6, but only if their own address is private or link-local. If two networks are connected, the one with the longest matching suffix is asked. Suffixes shared by everyone, such as `com`, are ignored.
 
-If the network's server gives a public address for a name under a suffix, as offices do for their website, the public servers are asked and their answer counts. Local-only names such as `nas.lan` never go to a public server. If a suffix's network has no DNS server inside it, its names are looked up like any other.
+If the network's server gives a public address for a name under a suffix, as offices do for their website, the public servers are asked and their answer counts. Local-only names such as `nas.lan` never go to a public server. If only the network knows a name and its IPv6 address is public, the IPv6 lookup gets an empty answer, not "no such name": Windows would take that as the answer for IPv4 too. If a suffix's network has no DNS server inside it, its names are looked up like any other.
 
 All other names go to the public servers first. If those say the name does not exist, the network's servers are asked too, for at most 0.3 seconds. In every case the network's answer counts only if each address in it is private (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) and it does not lead to a blocked name. Otherwise whoever controls the router could give a made-up name a blocked site's address. `wpad` is never accepted, because browsers look for a proxy under that name. In the modes `sites` and `kinds`, such names must be on the allowed list.
 
-Limits: DNS servers typed in after the filter took over are not used. IPv6 servers known only from router announcements are missed. Windows sends names with a policy table (NRPT) rule straight to that rule's server, and the firewall blocks this.
+Limits: DNS servers typed in after the filter took over are not used. IPv6 servers known only from router announcements are missed. Windows sends names with a policy table (NRPT) rule straight to that rule's server, and the firewall blocks this, except for the servers of a work VPN (next paragraph).
 
-The filter's own downloads (updates and category lists) are looked up the same way but skip the PC's own rules, so a strict mode, no-internet hours or a block on GitHub cannot stop updates.
+**A work VPN with rules in Windows' policy table (NRPT).** Windows sends the names in such a rule straight to the rule's server, past the filter. With `allow_work_tools` on, the firewall lets `svchost.exe`, which holds Windows' DNS client, ask exactly the servers in those rules, on port 53, and only those with a private address (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7). The agent reads the rules every 15 seconds (`policy_servers` in `agent/src/dns/netcfg.rs`), both those of programs and those of a group policy. Why this is not a way around the filter:
+
+- Only an administrator, or a member of Network Configuration Operators, can add a rule. No other program can ask these servers itself
+- The answers do not pass the filter, so their public addresses are not permitted either (see [Connections only to addresses from our DNS](#connections-only-to-addresses-from-our-dns)). Only servers inside the work network open. A rule for all names therefore leaves the PC without websites, and so does a public website of the office that is named in a rule, unless its address was already permitted for another site
+
+
+The filter's own downloads (updates and category lists) are looked up the same way but skip the PC's own rules, so a strict mode, set hours or a block on GitHub cannot stop updates.
 
 ---
 
@@ -198,9 +204,21 @@ The filter's own downloads (updates and category lists) are looked up the same w
 
 Lookups go to Cloudflare's family service (`1.1.1.3`), which adds its own adult blocking and forces safe search on Google, Bing and DuckDuckGo. It cannot be told otherwise, so `1.1.1.1` is used instead during a pause, for whitelisted sites, when the Adult category is off, and for search sites when safe search is off.
 
-### No-internet hours
+### Set hours
 
-The dashboard stores days, a start and an end, plus the manager's time zone. The server turns the time zone into `utc_offset_minutes` on every sync, because any Windows user can change the PC's own time zone. During these hours every site is blocked except whitelisted ones. The agent checks every 10 seconds, and open connections are ended.
+The dashboard stores rows of days, a start, an end and `opens`, plus the manager's time zone. The server turns the time zone into `utc_offset_minutes` on every sync, because any Windows user can change the PC's own time zone. The agent checks every 10 seconds, and open connections are ended when something changes.
+
+| `opens` | On screen | In these hours, in every mode |
+|---------|-----------|-------------------------------|
+| `nothing` | "Nothing opens" | No site opens, not even those on the manager's list |
+| `list` | "Only the sites on your list open" | As in the mode `sites`: the manager's list opens and nothing else, also no allowed kinds and no page parts |
+| missing | what it does in the current mode | Rows from before 0.5.1: `list` in the mode `all`, `nothing` in `sites` and `kinds` |
+
+- **Overlap:** the strictest row counts (`Opens` in `agent/src/config/mod.rs` is in that order). In the mode `sites` a `list` row changes nothing.
+- **Priority:** Full Internet Block, watch-only mode and a pause win over set hours. Our own server and the names under "Always open" stay open.
+- **Page parts:** a site that loads parts from other names needs those names on the list too, as in the mode `sites`.
+- **What is said:** `/api/status` gives `hours` (`list_opens` and `until`, or null) and `allowed_sites`, a number. The status page, the block page and the dashboard's Overview make one line of it. "Until" is when what opens changes, so two rows that follow each other count as one.
+- **Older filters ignore `opens`.** 0.5.0 treats every row as one without it. 0.4.0 leaves the list open in every mode. So "nothing" could be less strict there than chosen, and "list" on 0.5.0 stricter. The server answers 409 "Needs filter version 0.5.1 for these hours" when a change would bring such a row, also when only the mode changes, and the dashboard does not offer it. If a PC goes back to an older version later, its row says what the PC does for now.
 
 ### Web page checking (HTTPS inspection)
 
@@ -271,7 +289,15 @@ Installed atomically in a WFP transaction on startup:
 | Permit local network | Any, local addresses | **PERMIT** (weight 5) | This PC, the home network, DHCP |
 | Block address not from DNS | All TCP, 443 UDP | BLOCK (weight 1) | Everything the address gate below has not permitted |
 
-**`allow_work_tools`** (off unless the server sends it) leaves out the rules for SSH (22), IKEv2 (500, 4500) and L2TP (1701), for git over SSH and a VPN from work. The other rules stay, and connections still only go to addresses our DNS server handed out. The price: with SSH or such a VPN, a person who has a server elsewhere can go around the filter. Use it for someone who needs these tools for work, not for a child.
+**`allow_work_tools`** (off unless the server sends it) is for git over SSH and a VPN from work. It opens this and nothing else:
+
+- The rules for SSH (22 TCP), IKEv2 (500, 4500 UDP), L2TP (1701 UDP), OpenVPN (1194 UDP and TCP) and WireGuard (51820 UDP) are left out, for every program
+- The programs of WireGuard and OpenVPN are no longer closed: `wireguard.exe`, `openvpn.exe`, the folder `C:\Program Files\OpenVPN*`, and files signed by their makers. A program under Blocked apps is still closed. Other VPN programs on the list below stay closed. Some that are not on it bring their own `openvpn.exe` or `wireguard.exe`, and those parts are no longer closed either
+- Windows may ask the DNS servers of a work VPN, see [Upstream forwarding](#upstream-forwarding)
+
+The other rules stay, and connections still only go to addresses our DNS server handed out, also inside the tunnel. **The price:** with SSH or such a VPN, a person who has a server elsewhere can go around the filter, for example with a proxy on the server's private address. WireGuard and OpenVPN are free and need no permission from an office, so this is easier than with the older VPNs. Use the switch for someone who needs these tools for work, not for a child.
+
+Limits, none tried with a real VPN yet: a VPN server given as an address and not as a name is not reached over TCP, and with `strict_udp` not over UDP either. A WireGuard tunnel for all traffic (`0.0.0.0/0`) with a DNS server in its settings lets the PC ask only that DNS server ([WireGuard's own rule](https://github.com/WireGuard/wireguard-windows/blob/master/docs/netquirk.md)), which the filter does not allow, so no name opens. Use a tunnel for the addresses of the office only.
 
 ### What the list of encrypted DNS addresses adds
 
@@ -362,9 +388,8 @@ Most work goes through the Windows API. These places still start a Windows progr
 | `ipconfig /flushdns` | `agent/src/dns/netcfg.rs` | Windows has no documented API for it |
 | `ipconfig` | `agent/src/console.rs` | Its text is what the manager wants to read |
 | `shutdown` | `agent/src/console.rs`: restart from the dashboard | It shows the notice and counts down. Only testable by restarting a PC |
-| `sc` | Setup: create, start, stop, delete and query services, and set recovery | Updates and going back to the old version depend on it. Tested in the VM |
-| `icacls` | Setup: permissions of the data folder | It resets a whole folder that another user may have prepared. The agent's own lock (`agent/src/lockdown.rs`) uses the API |
-| `reg` | Setup: uninstall entry, tray start, browser policies | Can only be tested by changing a PC's registry, and would gain nothing |
+| `sc` | Setup: create, start, stop and delete services, and set recovery | Updates and going back to the old version depend on it. It was tested in the VM, and a unit test cannot cover it without changing the services of a PC. Whether a service has stopped is asked through the API |
+| `icacls` | Setup: permissions of the data folder | Another user may have prepared this folder. With `/L`, `icacls` changes a link itself and not what it leads to. The function the agent's own lock uses (`agent/src/lockdown.rs`) has no such choice |
 | `dism` | Setup: Windows features | The API is a separate library that is loaded at run time, for no gain |
 | `taskkill` | Setup: the tray, and a service that does not stop by itself | Only used after a normal stop failed, or for the tray |
 | `cmd` | Setup: deletes the install folder after setup has closed | A program cannot delete itself |
@@ -384,7 +409,7 @@ Detects and kills applications that could be used to bypass the filter.
    - **Path match**: e.g., contains `\Tor Browser\`
    - **Original name**: the name the maker put inside the file, so renaming `openvpn.exe` does not help
    - **Maker**: part of the company name in the file's signature, for example `Psiphon`
-   - **Contents**: Tor and its helpers are recognised by a text inside the file
+   - **Contents**: Tor and its helpers, v2ray, Xray, sing-box and Clash (mihomo) are recognised by a text inside the file (`way_around` in `agent/src/process/identity.rs`). Checked on 2026-12-24 with v2ray 5.53.0, Xray 26.12.22, sing-box 1.14.11, mihomo 1.19.35 and nekoray 4.0.1. A copy that was packed or built to hide this text is not found
 3. If matched: `TerminateProcess` immediately
 4. Log the blocked launch (app name, process name, PID, path, reason)
 
@@ -418,6 +443,10 @@ Limits: a program runs for up to about 2 seconds before it is closed, it is not 
 | DNSCrypt | `dnscrypt-proxy.exe` | Encrypted DNS |
 | Stubby | `stubby.exe` | DNS-over-TLS client |
 | Cloudflared | `cloudflared.exe` | Cloudflare DNS tunnel |
+| v2ray, sing-box, Clash (mihomo) | `v2ray.exe`, `sing-box.exe`, `mihomo.exe`, `verge-mihomo.exe` | Proxy tool |
+| Their windows | `v2rayn.exe`, `clash-verge.exe`, `clash for windows.exe`, `nekoray.exe`, `nekobox.exe` | Proxy tool |
+
+`clash.exe` and `xray.exe` are not blocked by name, because a compiler and a cloud tool are called that too. The proxy tools of that name are recognised by their contents. With `allow_work_tools` on, OpenVPN and WireGuard are allowed.
 
 ---
 
@@ -560,6 +589,14 @@ The watchdog reads `C:\Program Files\ShalomKarr Filter\content-filter-agent.exe`
 
 **Limits:** the copy is what was there when the watchdog started. This is not proof that the file came from us: a file changed while the watchdog was not running is taken as the right one. Only the agent program is checked, not the watchdog, tray or setup program. The signature is checked when a version is installed or updated, not here. The real barrier is that only SYSTEM can change the program folder (see Service hardening). The watchdog keeps no log, so a change is not shown in the dashboard.
 
+**Why the watchdog does not check the file when it starts:** we looked at comparing it with the signed `update.json`, or with a hash saved by setup, and left it out:
+
+- Whoever can change the agent file can also change the watchdog, or delete the saved hash. They are in folders with the same lock. A missing hash would have to be accepted, because PCs that come from 0.4.0 or 0.5.0 have none
+- The watchdog would know that the file is wrong, but have no right one to put back. Not starting the agent leaves the PC without internet, and the alert to the manager is sent by the agent, which is the changed program
+- During an update, after a power loss, the files can be mixed until setup has finished or undone it. Windows may start the watchdog before that, and a check at that moment would be a false alarm
+
+To close this, setup would have to keep a second, signed copy of the agent, and replace it together with the programs in every update and every return to an older version. It would still not stop someone who also changes the watchdog.
+
 ### WFP rule lifecycle
 
 WFP filter rules are created as persistent (not tied to the engine session). During normal operation, even if the agent process crashes, the WFP rules remain active in the kernel. Every 15 seconds the agent compares the installed rules with the expected set and reinstalls them if they differ. A clean stop leaves them in place; only uninstall removes the rules and the sublayer.
@@ -653,14 +690,16 @@ Each PC has one `mode`. The manager picks it in the dashboard, or a preset fills
 | `kinds` | "Only kinds of sites I allow" | The manager's list and the categories in `allowed_categories`. A site that is on no list is blocked as `Unknown` |
 | `all` | "Everything except what I block" | Every site, except the blocked categories and the manager's blocked sites |
 
-- **Order of the checks:** the manager's own lists (the closer name wins), mode `sites`, no-internet hours, blocked categories, mode `kinds`. A blocked category wins over an allowed one.
+- **Order of the checks:** the manager's own lists (the closer name wins), mode `sites`, set hours, blocked categories, mode `kinds`. A blocked category wins over an allowed one.
 - **Page parts:** in `kinds`, 30 exact names for fonts, scripts and sign-in checks open too (`PAGE_PARTS` in `agent/src/dns/blocklist.rs`), because many pages need them. Networks where anyone can put a site, such as `cloudfront.net`, are not among them, so some pages miss pictures.
-- **No-internet hours** also close the manager's list in `sites` and `kinds`. In `all`, the list stays open.
+- **Set hours** open nothing or only the manager's list, whatever the mode is. See [Set hours](#set-hours).
 - **Always open:** our own server, Windows Update, Defender's updates and the clock. Full Internet Block closes all but our own server, whatever the mode is.
 - **Locked categories:** a partner who may not turn a category off may not allow it either. The server answers 403.
 - **Older settings and versions:** settings without a `mode` keep their meaning: `whitelist_only` true is `sites`, false is `all`. The server still sends `whitelist_only`, true for both strict modes, so an older filter is too strict, never open.
 
 ### Watch-only mode
+
+Only an IT partner or a super admin can turn it on. A family account can turn it off.
 
 `FilterConfig.watch_only` (default `false`). The checks still run, but their answer is only recorded:
 
@@ -674,6 +713,7 @@ Each PC has one `mode`. The manager picks it in the dashboard, or a preset fills
 - **Who can turn it on:** the setting comes only from the server, in the policy a PC gets with its own token. The server takes it from the PC's manager or a super admin. The local web server on the PC has no way to set it, and only SYSTEM can write the config file.
 - **Turning it off:** the next sync puts the rules back and withdraws every address that was looked up meanwhile. The PC tells the server when its firewall is open (`devices.unprotected`), and the dashboard shows "Not protected" until the PC says it is closed again.
 - **Never saved:** the config file does not hold it, so a restarted PC blocks until the first sync. It also ends after 10 minutes without an answer from the server, so blocking our server does not keep a PC open.
+- **Confirmed:** the revision of the settings can be the same as the last time the mode was on. So turning it on clears what the PC had confirmed, and it counts as confirmed only when the PC also reports an open firewall. The agent (0.5.1 and later) confirms after its DNS server uses the setting.
 - `PUT /api/devices/{id}` takes it as its own `watch_only` field. In `settings` it is ignored, so a page opened earlier cannot turn it back on.
 - The server records each change in `audit_log`, and the PC reports `watch_only_on` or `watch_only_off`.
 - Versions before 0.5.0 ignore the setting and keep blocking, so the dashboard does not offer it for them.
@@ -684,7 +724,7 @@ Each PC has one `mode`. The manager picks it in the dashboard, or a preset fills
 
 ### Presets
 
-`dashboard/presets.js` holds the four presets. They are ordinary settings: mode, categories, safe search, allowed sites and no-internet hours.
+`dashboard/presets.js` holds the four presets. They are ordinary settings: mode, categories, safe search, allowed sites and set hours. Their hours have no `opens`, so they also work on older filters.
 
 | Preset | Mode | Opens | No internet |
 |--------|------|-------|-------------|
@@ -738,11 +778,13 @@ The activation key works for one PC. Setup makes the device token itself and sav
 3. **Write config** — `config.json` with device_id, account_id, device_token, api_endpoint
 4. **Download programs** — agent, watchdog and tray from the latest GitHub release, checked against the signed `update.json`, into the install directory
 5. **First gambling list** — Writes the 10 sites of `blocklists/gambling.txt` to `C:\ProgramData\ContentFilter\blocklists\`. It matters only until the agent has downloaded the full lists, or while it cannot. The DNS server the agent asks (1.1.1.3) already blocks adult and malware sites, but not gambling
-6. **Install services** — `sc.exe create` for both services as LocalSystem, auto-start
-7. **Start services** — `sc.exe start` for both
-8. **Register uninstaller** — Writes to `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter` for Add/Remove Programs
-9. **Create Start Menu shortcut** — Dashboard `.url` shortcut in Start Menu
-10. **Register tray app** — Adds `ShalomKarrFilterTray.exe` to `HKLM\...\Run` for auto-start at login
+6. **Register uninstaller** — Writes to `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter` for Add/Remove Programs
+7. **Create Start Menu shortcut** — Dashboard `.url` shortcut in Start Menu
+8. **Register tray app and browser extension** — Adds `ShalomKarrFilterTray.exe` to `HKLM\...\Run` for auto-start at login, and writes the [browser policies](#policies-that-setup-writes)
+9. **Install services** — `sc.exe create` for both services as LocalSystem, auto-start
+10. **Start services** — `sc.exe start` for both
+
+Everything that must be written comes before the services. If setup is closed before the services are there, it can be run again with the same key and does all steps again. If it is closed later, Windows starts the filter by itself and nothing is missing, except that Windows features that setup was to turn off may still be on.
 
 ### Uninstaller
 
@@ -752,9 +794,9 @@ The same EXE handles uninstall when invoked with `/uninstall` or `--uninstall`:
 2. Stops the watchdog, then the agent, and ends the tray app
 3. Cleans up by itself, so a damaged agent program does not matter: original DNS back, firewall rules and certificate removed
 4. Deletes both services
-5. Puts browser policies back to what they were before setup, unless someone changed them since. Setup saves the earlier values in our uninstall registry key. A PC that was set up by 0.4.0 or older has no saved values, so there ours are deleted
+5. Puts browser policies back to what they were before setup, unless someone changed them since. Setup saves the earlier values in our uninstall registry key. Step 3 deletes some of the policies, so before it the uninstaller saves what is there in the same key (`PoliciesAtUninstall`). A second try after a power cut uses that copy only for values that step 3 deletes: something else that is missing was deleted by someone, and stays so. A PC that was set up by 0.4.0 or older has no saved values, so there ours are deleted
 6. Turns Windows features back on only if the installer turned them off, and names any it could not turn back on
-7. Removes the data folder, Start Menu entries and registry entries, and the install folder once its window closes
+7. Removes the data folder, Start Menu entries, registry entries and programs. The uninstaller itself still runs, so it gets another name (`removed-...`), and the install folder goes once its window closes. If the PC restarts before that, Windows deletes that one file and then the folder, but only if it is empty. So a filter that was installed again meanwhile stays
 
 It can be started from Windows Settings, the Start Menu or the tray menu.
 
@@ -816,10 +858,10 @@ For a PC without internet, or where the agent does not run. The manager chooses 
 - **Auth for PCs:** a secret token for each device
 - **Passwords:** six chained PBKDF2-SHA-256 calls of 100,000 rounds each, 600,000 in all. Each call uses the result of the one before as its salt, because Cloudflare allows 100,000 rounds in one call. The work for an attacker is the same as 600,000 rounds, but it is our own construction, not one standard 600,000-round PBKDF2. Older hashes had one call and are replaced at the next sign-in
 - **Page headers:** every answer carries a content security policy that allows no inline script. No other website may read the API (no CORS headers)
-- **Email:** Resend API (free tier) for codes and notifications. Mail that anyone can ask for without a password stops at 50 a day for the whole server, so sign-in codes still go out. The cost: once 50 sign-ups or password resets were asked for in a day, by anyone, nobody can sign up or reset a password until the count falls again
+- **Email:** Resend API (free tier) for codes and notifications. Mail that anyone can ask for without a password stops at 50 a day for the whole server, so sign-in codes still go out. Family accounts are counted apart (see [Rate limiting](#rate-limiting)). The cost: once 50 sign-ups or password resets were asked for in a day, by anyone, nobody can sign up or reset a password until the count falls again
 - **Deployment:** `npx wrangler deploy` from repo root (config in `wrangler.jsonc`) to `filter.shalomkarr.com`
 - **Dashboard assets:** served from `dashboard/` directory via Cloudflare Assets binding at `/admin/*`
-- **Public pages:** `/download` (installer download), `/` (block page)
+- **Public pages:** `/download` (installer download), `/` (block page), `/privacy` (what is sent, kept and seen). Change `dashboard/privacy.html` in the same commit as what a PC sends or what the server keeps
 - **Account page:** `/account` (name, organization, password). People who are not signed in go to the sign-in page
 
 ### Dashboard pages
@@ -840,9 +882,9 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| `POST` | `/api/auth/register` | None | Create IT partner account (pending email verify) |
+| `POST` | `/api/auth/register` | None | Create an account (pending email verify). `account_type: "family"` makes a family account; anything else, or nothing, an IT partner. A role in the request is not read |
 | `POST` | `/api/auth/login` | None | Login → password check → sends OTP email |
-| `POST` | `/api/auth/verify-email` | None | Verify email with 6-digit code → status becomes `pending` (admin approval) |
+| `POST` | `/api/auth/verify-email` | None | Verify email with 6-digit code → a partner becomes `pending` (admin approval), a family `approved` and signed in |
 | `POST` | `/api/auth/verify-login-otp` | None | Complete login with the emailed code → session cookie |
 | `POST` | `/api/auth/logout` | None | End this session |
 | `POST` | `/api/auth/resend-otp` | None | Send a new code. For a login code it needs the challenge from `/api/auth/login` |
@@ -865,7 +907,8 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 | `POST` | `/api/devices/{id}/restore` | Session | Put a removed device back in the list |
 | `GET` | `/api/updates` | Session | The PCs that "Update all" would ask |
 | `POST` | `/api/updates` | Session | Ask PCs to update now: `{"device_ids": [...]}`, or `{}` for all of the account's PCs |
-| `PUT` | `/api/devices/{id}/pin` | Session | Set the PIN, whether it may pause, and the longest pause |
+| `PUT` | `/api/devices/{id}/pin` | Session | Set the PIN, whether it may pause, and the longest pause. 403 for a family |
+| `DELETE` | `/api/devices/{id}/pin` | Session | Remove the PIN |
 | `GET` | `/api/devices/{id}/logs` | Session | Activity logs of one PC. Filters: event_type, from and before; `X-Total-Count` gives the number of all matches |
 | `GET` | `/api/devices/{id}/unblock-requests` | Session | Device-specific unblock requests |
 | `POST` | `/api/devices/sync` | Device | Send the applied revision, the pause that is running and any problems; get the current policy, its revision and any pause command. Also marks the device as seen |
@@ -874,7 +917,7 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 | `POST` | `/api/devices/reports` | Device | Send a problem report. The PC picks the id, so sending twice stores it once. 20 per hour per PC |
 | `GET` | `/api/reports` | Session | Problem reports from the account's PCs |
 | `PUT` | `/api/reports/{id}` | Session | `{"done": true}` or `false` |
-| `POST` | `/api/devices/{id}/pause` | Session | Pause filtering for `minutes` (1 to 1440). 409 for a PC whose filter never reported |
+| `POST` | `/api/devices/{id}/pause` | Session | Pause filtering for `minutes` (1 to 1440). 409 for a PC whose filter never reported, 403 for a family |
 | `DELETE` | `/api/devices/{id}/pause` | Session | Resume filtering |
 | `POST` | `/api/devices/{id}/commands` | Session | Remote console: ask the PC to run one of the fixed commands |
 | `GET` | `/api/devices/{id}/commands` | Session | Commands and what the PC answered |
@@ -882,11 +925,20 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 | `POST` | `/api/devices/{id}/uninstall-code` | Session | Issue a one-time uninstall code |
 | `POST` | `/api/devices/{id}/recovery-code` | Session | Show the recovery code |
 | `POST` | `/api/devices/uninstall` | Device | Redeem an uninstall code |
+| `GET` | `/api/mail/received` | Super Admin | Mail to the support address, 50 of the Resend account's mails at a time. `after` takes the `next` of the page before. `{"needs_key": true}` without `RESEND_READ_KEY` |
+| `GET` | `/api/mail/received/{id}` | Super Admin | One received mail as text, with the names and sizes of its files |
+| `GET` | `/api/mail/sent` | Super Admin | Mail from the support address: recipient, subject, time and delivery state, never the text |
 | `GET` | `/api/partners` | Session | List partner accounts (filterable by status) |
+| `POST` | `/api/devices/link` | Session (IT partner) | Take charge of the PC with this `device_id`. 409 with `taken` when another partner has it, until `take_over` is `true`. 404 for everything that cannot be linked |
+| `PUT` | `/api/devices/{id}/partner` | Super Admin | Put the partner `partner_id` in charge |
+| `DELETE` | `/api/devices/{id}/partner` | Session | End a link to a partner |
+| `GET` | `/api/notices` | Session | What the account has to know, newest first |
+| `PUT` | `/api/notices/{id}` | Session | Do not show this notice again |
+| `GET` | `/api/families` | Super Admin | Family accounts, newest first. `limit`, `offset`, `X-Total-Count` |
 | `PUT` | `/api/partners/{id}/approve` | Super Admin | Approve partner |
 | `PUT` | `/api/partners/{id}/deny` | Super Admin | Deny partner |
-| `PUT` | `/api/partners/{id}/suspend` | Super Admin | Suspend partner |
-| `PUT` | `/api/partners/{id}/activate` | Super Admin | Reactivate partner |
+| `PUT` | `/api/partners/{id}/suspend` | Super Admin | Suspend partner, or an active family |
+| `PUT` | `/api/partners/{id}/activate` | Super Admin | Reactivate partner, or a suspended family. 409 for a family that never confirmed its address |
 | `GET` | `/api/unblock-requests` | Session | List all unblock requests (filterable by status) |
 | `PUT` | `/api/unblock-requests/{id}` | Session | Approve or deny an unblock request, or end an approval (`revoked`) |
 
@@ -899,8 +951,18 @@ Counts are kept in D1.
 - **Per address:** 5 wrong tries in 15 minutes lock that address out of the action for 30 minutes. For signing up, asking for a new code and asking for a password reset, every request counts.
 - **Per account, from all addresses together:** 30 wrong passwords, 5 codes of each kind an hour.
 - **Per code:** 5 wrong guesses, then the code is dead. A new code cancels the older ones, and every code works once.
+- **Emails a day, whole server** (`workers/src/auth.ts`):
 
-An hourly cron job removes old counts.
+| | Asked for without a password, and news about a PC | With sign-in codes |
+|---|---|---|
+| Families | 20 | 40 |
+| Partners and the owner | 50 | No limit for the day |
+
+Anyone can make a family account, so families have their own share. Both shares together stay under the 100 emails a day of Resend's free plan, and at least 10 are left for partners and the owner to sign in. The cost: once families used their 40, for example because of an attack, no family can sign in until the count falls. People who are signed in stay signed in for 24 hours. Raise the numbers together with the mail plan.
+
+A family over its limit that asks for a password reset gets the same answer as an address without an account.
+
+The hourly clean-up removes old counts (see [Retention](#retention)).
 
 ### Signing in
 
@@ -909,18 +971,30 @@ An hourly cron job removes old counts.
 
 A forgotten password is replaced with an 8-digit code from an email. Someone who can read a manager's mailbox can therefore still take over the account.
 
+### Support mail
+
+`workers/src/mail.ts` reads mail live from [Resend's API](https://resend.com/docs/api-reference/emails/list-received-emails) when a super admin opens the page. Nothing is stored in D1, so what Resend deletes after 30 days is gone here too.
+
+- **Key:** `RESEND_READ_KEY`. Resend has only "Full access" and "Sending access", and reading needs the first. So `RESEND_API_KEY` can stay a key that only sends. The key never leaves the Worker.
+- **Codes:** the server's own mail holds sign-in and reset codes. Only the list of sent mail is requested, never `GET /emails/{id}`, which answers with the text. Every run of 6 to 8 digits is masked in subjects, texts and file names, also in received mail, because an answer can quote a code. Mail that is not from or to the support address is left out.
+- **Strangers' mail:** the server turns HTML into text, removes invisible and direction-changing characters, and cuts texts at 100,000 characters. An answer over 5 MB is refused. The page writes all of it as text.
+- **Sender:** "checked" needs a DMARC or DKIM pass from Resend's own check. A DMARC fail is shown as probably forged. Letters outside plain ASCII in an address are pointed out.
+- **Limits:** one request to Resend per action, given up after 8 seconds and not repeated; 300 an hour for each account.
+- The list finds mail that names the address in To, Cc or Bcc. A blind copy that Resend does not list there is missing.
+
 ### User roles and registration flow
 
 | Role | Permissions |
 |------|------------|
-| `super_admin` | Manage all accounts, approve/deny/suspend partners |
+| `super_admin` | Manage all accounts, approve/deny/suspend partners, read support mail |
 | `it_partner` | Manage own devices, view own device logs and unblock requests |
+| `user` | A family. The same as a partner, for its own devices only, without approval and with at most 10 PCs (`MOST_FAMILY_PCS`). Removed PCs count, because their filter still runs |
 
 **Registration flow:**
 1. The owner's account → `super_admin`, approved at once. It needs the server's `BOOTSTRAP_SECRET` and is refused once there is an owner
-2. All other accounts → `it_partner`, `pending_verification`
-3. User verifies email with 6-digit code → status becomes `pending`
-4. Super admin approves → status becomes `approved`, notification email sent
+2. "For my family" → `user`; all others → `it_partner`. Both start as `pending_verification`
+3. User verifies email with 6-digit code → a family becomes `approved` and is signed in; a partner becomes `pending`
+4. For a partner: super admin approves → status becomes `approved`, notification email sent
 5. Approved users can log in (password + OTP) and manage devices
 
 ### Database schema (D1)
@@ -931,7 +1005,8 @@ accounts            (id TEXT PK, email UNIQUE, name, organization, application_r
 devices             (id TEXT PK, device_id TEXT UNIQUE, name, managed_by FK→accounts,
                      pin_hash, max_pause_minutes DEFAULT 0, pin_permissions DEFAULT '[]',
                      settings DEFAULT '{}', activation_key, last_heartbeat, token_hash, applied_revision,
-                     applied_at, agent_version, update_state, reported, removed_at, request_id, created_at)
+                     applied_at, agent_version, update_state, reported, removed_at, request_id, created_at,
+                     partner_id FK→accounts, partner_change, pin_set_by)
 device_commands     (id TEXT PK, device_id FK, command, argument, created_by, created_at, sent_at, output)
 device_pauses       (id TEXT PK, device_id FK, started_at, expires_at, cancelled DEFAULT 0, created_by)
 activity_log        (id TEXT PK, device_id FK, event_type, details, created_at)
@@ -944,6 +1019,9 @@ problem_reports     (id TEXT PK, device_id FK, kind, domain, message, version, c
 email_otps          (id TEXT PK, account_id FK, code, purpose, expires_at, used DEFAULT 0, created_at, challenge_hash)
 password_resets     (id TEXT PK, account_id FK, code, expires_at, used DEFAULT 0, created_at)
 rate_limits         (key TEXT PK, attempts, first_attempt, last_attempt, locked_until)
+notices             (id TEXT PK, account_id FK, message, created_at, mailed_at, seen_at)
+sessions            (token_hash TEXT PK, account_id FK, expires_at, created_at)
+audit_log           (id TEXT PK, account_id FK, action, target_type, target_id, details, ip_address, created_at)
 ```
 
 ---
@@ -976,8 +1054,15 @@ SQLite database at `C:\ProgramData\ContentFilter\logs.db` with five tables:
 
 **On the server**
 
-- Activity, reports, site requests and the audit log are kept until the PC is deleted for good. There is no automatic expiry
-- Console commands older than 30 days are deleted when the next one is added
+History has no end date. The owner decided this, and `/privacy` says so.
+
+- **Until the PC is deleted for good:** activity, pauses, site requests, problem reports and console commands. Deleting the PC deletes them all at once. Commands older than 30 days are also deleted when the next one is added
+- **No end:** the audit log. It stays when a PC is deleted, and names the PC, who changed what, the sites allowed or refused on request, and the commands
+- **Hourly clean-up** (`cleanupExpiredEntries` in `workers/src/ratelimit.ts`, started by the cron trigger in `wrangler.jsonc`): sessions and uninstall codes that have ended, codes from emails after 2 days because the daily mail limit counts them, and counts of wrong tries after an hour or when the lock ends
+- An event gets the time it arrived when its own time cannot be read or is more than a day ahead
+
+**Access on the PC**
+
 - Thread-safe access via `Mutex<rusqlite::Connection>`
 
 ### Backend upload
@@ -1012,11 +1097,13 @@ A release is the four programs plus `update.json` (version and SHA-384 of each f
 2. It ignores versions that are not higher than its own, and refuses a list with a bad signature or a file that does not match. Refusals appear in the device activity as `update_rejected`.
 3. It downloads into the locked data folder and starts the new setup program with `/apply-update`.
 4. Setup keeps the old programs and puts the new files in place while the filter still runs. Only then does it restart the service. The agent hands its list of allowed addresses to the new version, so open calls and downloads are not cut.
-5. The new version has to show that it filters (`installer/src/health.rs`): it answers with its version and the same device ID, its DNS server blocks a name that is always blocked, its firewall rules are in place, the second service runs, and it reaches our server, twice, 15 seconds apart. The answer must come from the agent service itself, not from another program on the same port. In watch-only mode and during a pause the blocked name is not asked.
+5. The new version has to show that it filters (`installer/src/health.rs`): it answers with its version and the same device ID, its DNS server blocks a name that is always blocked, its firewall rules are in place, the second service runs, and it reaches our server, twice, 15 seconds apart. The answer must come from the agent service itself, not from another program on the same port. In watch-only mode and during a pause the blocked name is not asked. The new version also fails if it says that it cannot save its settings or cannot read site lists that are on the PC, and the old version reported no such problem before. It saves its settings once at every start, so that this shows in time. Lists that are missing do not count: they may still be downloading, and the dashboard names that problem.
 6. It gets 60 seconds when it does not answer at all, 90 seconds for any other fault, and 5 minutes when it filters but nothing on the internet answers. On a PC without any network, a version that filters stays. Otherwise the old programs come back.
 7. The old version has to pass the same check. If it does, the dashboard shows `update_failed`. If not, it shows `update_unconfirmed`: go and look at that PC. The version is not tried again for a day.
 
 New site names cannot be looked up while the service restarts.
+
+**The DNS port during a restart** (`agent/src/dns/port.rs`). While the agent restarts, nobody holds port 53 on 127.0.0.1 and ::1, and any program of any user can take it. That opens no blocked site: the firewall still permits only addresses that the agent handed out. But the agent then had no DNS server, so no name opened, the false answers of that program counted, and an update was undone. Now, when the port is taken, the agent looks up which program has it. If a person opened that program, the agent ends it, takes the port at once, clears Windows' stored answers and reports `dns_port_taken`. A service or another program of Windows' own accounts is left alone, because only an administrator can put one there; the agent then tries again every 5 seconds. While the agent runs, Windows does not let another program share the port.
 
 **Power loss during an update** (`installer/src/update.rs`). Before the first file is replaced, setup keeps the old programs, registers a Windows service named `ContentFilterUpdate`, and writes `update\journal.json` in the data folder. Everything is written through to the disk first. The service is a copy of the setup program that is running, so it does not depend on the new agent or watchdog. If the PC restarts before the update is finished, Windows starts the service, which reads the journal:
 
@@ -1044,8 +1131,9 @@ See [RELEASE.md](../RELEASE.md). `.github/workflows/release.yml` builds and sign
 - **Status window:** a left click opens `http://127.0.0.1/` in WebView2, which is part of Windows 11. The page gets no way into the program: no host objects, messages, downloads or developer tools, and no other site opens in it. If the filter does not answer, the window says so and tries again. Without WebView2 the page opens in the default browser
 - **Pausing:** the page says first that it needs a PIN from the person who manages the PC. The PIN field is the second step
 - **Manage this PC:** the dashboard in a second window with its own private profile. The sign-in is gone when the window closes. Someone who uses the same Windows account could still record what the manager types
-- **`GET /api/status`:** for that page. Adds categories, no-internet hours and the last contact with the server to the state, never sites, programs, tokens or the PIN hash. `POST /api/check-update` looks at most once in 10 minutes, waits 15 seconds, and does not promise a version that was undone in the last day. Both answer only to `127.0.0.1` and `localhost`, so a website cannot read or start them
+- **`GET /api/status`:** for that page. Adds categories, set hours, the number of allowed sites and the last contact with the server to the state, never sites, programs, tokens or the PIN hash. `POST /api/check-update` looks at most once in 10 minutes, waits 15 seconds, and does not promise a version that was undone in the last day. Both answer only to `127.0.0.1` and `localhost`, so a website cannot read or start them
 - **Left behind by uninstall:** `%LOCALAPPDATA%\ShalomKarr Filter`, with the window's place on the screen and WebView2's own files
+- **After an update:** every 5 seconds the tray looks whether its program file was replaced. When the new file is 10 minutes old and no window is open, the tray ends and starts the new program. By then setup has finished its check, so a running new tray cannot be in the way of going back. Each signed-in person's tray does this itself, with that person's rights. Nothing is started as SYSTEM
 - **Auto-start:** Registered in `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` by installer
 
 ---
@@ -1144,7 +1232,7 @@ Each line can be checked in the code. Other filters were not measured, so there 
 | **Language** | Rust, compiled to native programs. No runtime to install | `agent/`, `watchdog/`, `installer/`, `tray/` |
 | **Network filtering** | Windows Filtering Platform, IPv4 and IPv6 | `agent/src/wfp/` |
 | **Encrypted DNS** | Known servers blocked by name (Proxy list) and by address (11 providers), DNS over TLS by port, and turned off in browsers by policy | `agent/src/wfp/rules.rs`, `agent/src/registry/` |
-| **VPN and proxy ports** | OpenVPN, WireGuard, L2TP, PPTP, IKEv2, SSH, SOCKS, WARP, Tor. `allow_work_tools` opens SSH, L2TP and IKEv2 | `agent/src/wfp/rules.rs` |
+| **VPN and proxy ports** | OpenVPN, WireGuard, L2TP, PPTP, IKEv2, SSH, SOCKS, WARP, Tor. `allow_work_tools` opens SSH, L2TP, IKEv2, OpenVPN and WireGuard | `agent/src/wfp/rules.rs` |
 | **Repair** | Agent and watchdog restart each other. Firewall rules, DNS settings, browser policies and the hosts file are put back | `watchdog/`, `agent/src/wfp/manager.rs`, `agent/src/registry/` |
 | **Agent program** | The watchdog compares its SHA-256 every 30 seconds and puts a changed or removed program back | `watchdog/src/file_integrity.rs` |
 | **Settings file** | In a folder only SYSTEM can open, and encrypted by Windows | `agent/src/secret.rs`, `agent/src/lockdown.rs` |

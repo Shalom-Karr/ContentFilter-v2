@@ -8,14 +8,15 @@ use serde_json::{Map, Value};
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteKeyValueW, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+    RegCloseKey, RegDeleteKeyValueW, RegDeleteTreeW, RegEnumKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
     KEY_READ, REG_DWORD, REG_MULTI_SZ, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
 };
 
-use crate::{hidden_command, reg_delete, reg_read, remove_empty_keys, UNINSTALL_KEY};
+use crate::{reg_delete, reg_read, remove_empty_keys, UNINSTALL_KEY};
 
 const SETTINGS: &str = "ExtensionSettings";
 const SAVED: &str = "SavedPolicies";
+const AT_UNINSTALL: &str = "PoliciesAtUninstall";
 pub const SOFTWARE: &str = r"HKLM\SOFTWARE";
 pub const CHROMIUM: [&str; 5] = [
     r"Policies\Google\Chrome",
@@ -38,15 +39,15 @@ pub struct Setting {
 pub type Saved = BTreeMap<String, BTreeMap<String, Setting>>;
 
 impl Setting {
-    fn text(text: &str) -> Self {
+    pub fn text(text: &str) -> Self {
         Self { kind: REG_SZ.0, data: text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect() }
     }
 
-    fn number(number: u32) -> Self {
+    pub fn number(number: u32) -> Self {
         Self { kind: REG_DWORD.0, data: number.to_le_bytes().to_vec() }
     }
 
-    fn as_text(&self) -> Option<String> {
+    pub fn as_text(&self) -> Option<String> {
         let units: Vec<u16> = self.data.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
         [REG_SZ.0, REG_MULTI_SZ.0].contains(&self.kind).then(|| decode(&units))
     }
@@ -64,7 +65,7 @@ fn split_hive(key: &str) -> (HKEY, HSTRING) {
     }
 }
 
-fn get(key: &str, name: &str) -> Result<Option<Setting>, String> {
+pub fn get(key: &str, name: &str) -> Result<Option<Setting>, String> {
     let ((hive, path), name) = (split_hive(key), HSTRING::from(name));
     let mut kind = REG_VALUE_TYPE::default();
     let mut read = |data: Option<*mut std::ffi::c_void>, size: &mut u32| unsafe {
@@ -84,15 +85,21 @@ fn get(key: &str, name: &str) -> Result<Option<Setting>, String> {
     Ok(Some(Setting { kind: kind.0, data }))
 }
 
-fn set(key: &str, name: &str, value: &Setting) -> bool {
+pub fn set(key: &str, name: &str, value: &Setting) -> bool {
     let ((hive, path), name) = (split_hive(key), HSTRING::from(name));
     let data = Some(value.data.as_ptr().cast());
     unsafe { RegSetKeyValueW(hive, &path, &name, value.kind, data, value.data.len() as u32) }.is_ok()
 }
 
-fn delete(key: &str, name: &str) -> bool {
+pub fn delete(key: &str, name: &str) -> bool {
     let ((hive, path), name) = (split_hive(key), HSTRING::from(name));
     unsafe { RegDeleteKeyValueW(hive, &path, &name) }.is_ok()
+}
+
+/// With everything in it. Without a path Windows would empty the whole hive.
+pub fn delete_key(key: &str) -> bool {
+    let (hive, path) = split_hive(key);
+    !path.is_empty() && unsafe { RegDeleteTreeW(hive, &path) }.is_ok()
 }
 
 /// Key, name and our value of the policies that turn off encrypted DNS. The agent keeps the same ones.
@@ -133,7 +140,7 @@ fn touched() -> Vec<(String, &'static str, Vec<Option<Setting>>)> {
 }
 
 /// Names of the values and of the keys directly under a key. Both are empty if it does not exist.
-fn names(key: &str) -> Result<(Vec<String>, Vec<String>), String> {
+pub fn names(key: &str) -> Result<(Vec<String>, Vec<String>), String> {
     let (hive, path) = split_hive(key);
     let mut open = HKEY::default();
     let result = unsafe { RegOpenKeyExW(hive, &path, 0, KEY_READ, &mut open) };
@@ -211,8 +218,30 @@ pub fn save_previous() -> Result<(), String> {
     }
 }
 
-fn saved() -> Option<Saved> {
-    serde_json::from_str(&get(UNINSTALL_KEY, SAVED).ok()??.as_text()?).ok()
+fn saved(key: &str, name: &str) -> Option<Saved> {
+    serde_json::from_str(&get(key, name).ok()??.as_text()?).ok()
+}
+
+/// What `collect` gives, with what the clean-up of an uninstall that was cut off has deleted. The copy for the next
+/// try is in the same registry file as the policies, so Windows never keeps the clean-up on the disk without it.
+pub fn collect_for_uninstall(base: &str, key: &str) -> Result<Saved, String> {
+    let mut now = collect(base)?;
+    let earlier = saved(key, AT_UNINSTALL).unwrap_or_default();
+    // The clean-up leaves these alone.
+    let dns = encrypted_dns_off();
+    for (path, name, ours) in touched().into_iter().filter(|(path, name, _)| !dns.iter().any(|(p, n, _)| (p, n) == (path, name))) {
+        let Some(value) = earlier.get(&path).and_then(|values| values.get(name)) else { continue };
+        // Of the rest it deletes our own values, and these two whatever they hold. Anything else that is gone was
+        // deleted by someone, and must not come back.
+        let deleted = ours.contains(&Some(value.clone())) || ["ProxySettingsPerUser", "Locked"].contains(&name);
+        let current = now.get(&path).and_then(|values| values.get(name));
+        if deleted && (current.is_none() || ours.contains(&current.cloned())) {
+            now.entry(path).or_default().insert(name.to_string(), value.clone());
+        }
+    }
+    // Without the copy only a second try has less to go by.
+    set(key, AT_UNINSTALL, &Setting::text(&serde_json::json!(now).to_string()));
+    Ok(now)
 }
 
 pub fn turn_off_encrypted_dns(base: &str) {
@@ -268,10 +297,10 @@ fn unchanged<'a>(now: &str, before: Option<&'a Setting>, id: &str, ours: &Value)
     before.filter(|b| b.as_text().is_some_and(|text| !text.contains(id) && with_ours(Some(&text), id, ours) == now))
 }
 
-/// Returns whether everything that was still ours is undone. `now` is what `collect` gave before the
-/// agent's clean-up.
+/// Returns whether everything that was still ours is undone. `now` is what `collect_for_uninstall` gave before
+/// the agent's clean-up.
 pub fn put_back(now: &Saved, id: &str, ours: &Value) -> bool {
-    let saved = saved();
+    let saved = saved(UNINSTALL_KEY, SAVED);
     let mut ok = undo(SOFTWARE, saved.as_ref(), now);
     for path in GECKO {
         let key = format!(r"{SOFTWARE}\{path}");
@@ -283,10 +312,13 @@ pub fn put_back(now: &Saved, id: &str, ours: &Value) -> bool {
         ok &= !read(&key, SETTINGS).is_some_and(|text| text.contains(id));
         remove_empty_keys(&key);
     }
+    if ok {
+        delete(UNINSTALL_KEY, AT_UNINSTALL);
+    }
     ok
 }
 
-/// Text of a value under HKLM. Not through reg.exe, whose output loses letters outside its code page.
+/// Text of a value under HKLM.
 fn read(key: &str, name: &str) -> Option<String> {
     let (key, name) = (HSTRING::from(key.strip_prefix(r"HKLM\")?), HSTRING::from(name));
     let get = |data: Option<*mut std::ffi::c_void>, size: &mut u32| unsafe {
@@ -301,7 +333,7 @@ fn read(key: &str, name: &str) -> Option<String> {
 }
 
 fn write(key: &str, name: &str, text: &str) {
-    let _ = hidden_command("reg").args(["add", key, "/v", name, "/t", "REG_SZ", "/d", text, "/f"]).output();
+    set(key, name, &Setting::text(text));
 }
 
 /// The numbers of our entries in a numbered policy list.
@@ -477,6 +509,42 @@ mod tests {
     }
 
     #[test]
+    fn a_second_uninstall_after_a_power_loss_puts_back_what_the_first_one_deleted() {
+        let test = TestKey::new("cut-off");
+        let (base, key) = (test.0.as_str(), format!(r"{}\Uninstall", test.0));
+        let at = |path: &str| format!(r"{base}\Policies\{path}");
+        let (windows, chrome) = (at(r"Microsoft\Windows\CurrentVersion\Internet Settings"), at(r"Google\Chrome"));
+        let (proxy, zen) = (at(r"Mozilla\Firefox\Proxy"), at(r"Zen\Zen\Proxy"));
+        let (text, one) = (Setting::text, Setting::number(1));
+        // Before the filter. "system" is also what the filter sets.
+        assert!(set(&proxy, "Mode", &text("system")) && set(&zen, "Mode", &text("system")));
+        assert!(set(&proxy, "AutoConfigURL", &text("http://proxy.example/pac")) && set(&chrome, "DnsOverHttpsMode", &text("secure")));
+        let saved = collect(base).unwrap();
+        // The filter, and an administrator later.
+        turn_off_encrypted_dns(base);
+        assert!(set(&proxy, "Locked", &one) && set(&chrome, "ProxyMode", &text("system")) && set(&windows, "ProxySettingsPerUser", &one));
+
+        let first = collect_for_uninstall(base, &key).unwrap();
+        assert_eq!(first, collect(base).unwrap(), "nothing was cut off");
+        // The clean-up, a power loss, and what someone did before the second try.
+        for (key, name) in [(&proxy, "Mode"), (&proxy, "Locked"), (&zen, "Mode"), (&chrome, "ProxyMode"), (&windows, "ProxySettingsPerUser")] {
+            assert!(delete(key, name));
+        }
+        assert!(delete(&proxy, "AutoConfigURL") && delete(&chrome, "DnsOverHttpsMode") && set(&zen, "Mode", &text("none")));
+
+        // Also when the second try is cut off.
+        for _ in 0..2 {
+            let now = collect_for_uninstall(base, &key).unwrap();
+            assert!(undo(base, Some(&saved), &now));
+            assert_eq!(get(&proxy, "Mode").unwrap(), Some(text("system")));
+            assert_eq!(get(&windows, "ProxySettingsPerUser").unwrap(), Some(one.clone()));
+            assert_eq!((get(&proxy, "Locked").unwrap(), get(&chrome, "ProxyMode").unwrap()), (None, None), "ours");
+            assert_eq!((get(&proxy, "AutoConfigURL").unwrap(), get(&chrome, "DnsOverHttpsMode").unwrap()), (None, None), "deleted on purpose");
+            assert_eq!(get(&zen, "Mode").unwrap(), Some(text("none")), "changed on purpose");
+        }
+    }
+
+    #[test]
     fn the_agent_writes_the_policies_that_are_saved() {
         let agent = [include_str!("../../agent/src/inspect/browsers.rs"), include_str!("../../agent/src/inspect/mod.rs")].concat();
         let guard = include_str!("../../agent/src/registry/guard.rs");
@@ -512,7 +580,7 @@ mod tests {
         assert_eq!(get(&firefox, "Enabled").unwrap(), Some(Setting::number(1)));
         assert_eq!(get(&firefox, "Locked").unwrap(), None);
         assert_eq!(get(&firefox, "ProviderURL").unwrap(), Some(provider.clone()));
-        let exists = |key: &str| hidden_command("reg").args(["query", key]).output().unwrap().status.success();
+        let exists = |key: &str| crate::hidden_command("reg").args(["query", key]).output().unwrap().status.success();
         assert!(exists(&chrome) && !exists(&format!(r"{base}\Policies\Vivaldi")));
 
         // Installed by an earlier version, which saved nothing.
@@ -539,5 +607,50 @@ mod tests {
         let key = r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion";
         assert!(read(key, "SystemRoot").unwrap().to_lowercase().ends_with(r":\windows"));
         assert_eq!(read(key, "No such value"), None);
+    }
+
+    #[test]
+    fn letters_of_every_language_come_back_from_the_registry() {
+        use crate::{reg_add, reg_read};
+        let test = TestKey::new("text");
+        let key = test.0.as_str();
+        let name = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{4f60}";
+        assert!(reg_add(key, "Name", "REG_SZ", name) && reg_add(key, "Empty", "REG_SZ", ""));
+        assert_eq!(reg_read(key, "Name").as_deref(), Some(name));
+        assert_eq!((reg_read(key, "Empty").as_deref(), reg_read(key, "None")), (Some(""), None));
+    }
+
+    #[test]
+    fn a_text_longer_than_a_command_line_can_be_is_written() {
+        let test = TestKey::new("long");
+        let key = test.0.as_str();
+        let long = "x".repeat(40_000);
+        write(key, SETTINGS, &long);
+        assert_eq!(get(key, SETTINGS).unwrap(), Some(Setting::text(&long)));
+    }
+
+    #[test]
+    fn values_and_keys_are_written_and_deleted_as_reg_exe_did() {
+        use crate::{reg_add, reg_read};
+        let test = TestKey::new("same");
+        let key = test.0.as_str();
+        let empty = format!(r"{key}\Policies\Maker\Browser\List");
+        assert!(reg_add(key, "Number", "REG_DWORD", "1") && !reg_add(key, "Number", "REG_DWORD", "one"));
+        assert_eq!(get(key, "Number").unwrap(), Some(Setting::number(1)));
+        assert!(!reg_add(key, "Number", "REG_OTHER", "1") && reg_read(key, "Number").is_none());
+
+        assert!(reg_add(&empty, "1", "REG_SZ", "ours") && reg_add(&format!(r"{key}\Policies\Maker\Other"), "", "REG_SZ", "theirs"));
+        remove_empty_keys(&empty);
+        assert_eq!(reg_read(&empty, "1").as_deref(), Some("ours"), "not empty");
+        reg_delete(&[&empty, "/v", "1"]);
+        reg_delete(&[&empty, "/v", "1"]);
+        remove_empty_keys(&format!(r"{empty}\Missing"));
+        // Up to the first key that holds something, if only another key or a value without a name.
+        assert_eq!(names(&format!(r"{key}\Policies\Maker")).unwrap().1, ["Other"]);
+        remove_empty_keys(&format!(r"{key}\Policies\Maker\Other"));
+        assert_eq!(names(&format!(r"{key}\Policies\Maker")).unwrap().1, ["Other"]);
+
+        reg_delete(&[&format!(r"{key}\Policies")]);
+        assert_eq!(names(key).unwrap(), (vec!["Number".to_string()], vec![]));
     }
 }

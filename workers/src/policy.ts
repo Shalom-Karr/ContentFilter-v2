@@ -20,11 +20,16 @@ export interface PauseCommand {
   expires_at: string | null;
 }
 
-/** Hours without internet, in minutes after midnight. An end before the start means the next morning. */
+/** What opens during set hours. Must match Opens in agent/src/config/mod.rs. */
+const OPENS = ['nothing', 'list'] as const;
+
+/** Hours in which less opens, in minutes after midnight. An end before the start means the next morning. */
 export interface Schedule {
   days: number[];
   start: number;
   end: number;
+  /** Missing in hours from before 0.5.1: then the list stays open in the mode "all" only. */
+  opens?: typeof OPENS[number];
 }
 
 export interface DevicePolicy {
@@ -61,7 +66,22 @@ function schedules(value: unknown): Schedule[] {
   const isMinute = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0 && (v as number) < 1440;
   return (Array.isArray(value) ? value : [])
     .filter(s => Array.isArray(s?.days) && isMinute(s.start) && isMinute(s.end) && s.start !== s.end)
-    .map(s => ({ days: s.days.filter((d: unknown) => Number.isInteger(d) && (d as number) >= 0 && (d as number) <= 6), start: s.start, end: s.end }));
+    .map(s => ({ days: s.days.filter((d: unknown) => Number.isInteger(d) && (d as number) >= 0 && (d as number) <= 6), start: s.start, end: s.end, ...(OPENS.includes(s.opens) && { opens: s.opens }) }));
+}
+
+/** Whether hours name something to open that does not exist. */
+export function hoursProblem(settings: Record<string, unknown>): string | null {
+  const rows = Array.isArray(settings.schedules) ? settings.schedules : [];
+  return rows.some(s => s?.opens !== undefined && !OPENS.includes(s.opens)) ? 'During set hours either nothing opens, or only the sites on the list.' : null;
+}
+
+/** The hours in which a PC with this version would not do what was chosen, because it does not know the choice. */
+export function hoursNotKept(settings: Record<string, unknown>, version: string | null | undefined): string[] {
+  const older = (than: string) => !!version && version.localeCompare(than, undefined, { numeric: true }) < 0;
+  if (!older('0.5.1')) return [];
+  // Before 0.5.0 the list stayed open in every mode.
+  const does = modeOf(settings) === 'all' || older('0.5.0') ? 'list' : 'nothing';
+  return schedules(settings.schedules).filter(s => s.opens && s.opens !== does).map(s => JSON.stringify(s));
 }
 
 /** Worked out here on every sync, so summer time changes reach the PC. */

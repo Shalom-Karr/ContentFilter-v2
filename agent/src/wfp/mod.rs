@@ -3,9 +3,6 @@ pub mod gate;
 pub mod rules;
 pub mod manager;
 
-pub use engine::WfpEngine;
-pub use rules::{WfpRule, WfpAction, WfpProtocol, default_rules};
-
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use tokio::sync::watch;

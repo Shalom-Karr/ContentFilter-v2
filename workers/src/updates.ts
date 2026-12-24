@@ -1,6 +1,6 @@
 import { Env } from './types';
 import { execute, queryAll } from './db';
-import { adminAuth, jsonResponse } from './middleware';
+import { adminAuth, jsonResponse, ownPcs } from './middleware';
 import { getClientIp, logAudit } from './audit';
 
 /** Events from agent/src/update.rs. */
@@ -13,10 +13,9 @@ const CAN_UPDATE = 'agent_version IS NOT NULL AND token_hash IS NOT NULL AND rem
 export async function listUpdatable(request: Request, env: Env): Promise<Response> {
   const auth = await adminAuth(request, env);
   if (auth instanceof Response) return auth;
-  const { account } = auth;
-  const all = account.role === 'super_admin';
+  const own = ownPcs(auth.account);
   const devices = await queryAll<{ id: string }>(
-    env.DB, `SELECT id FROM devices WHERE ${CAN_UPDATE}${all ? '' : ' AND managed_by = ?'}`, all ? [] : [account.id]);
+    env.DB, `SELECT id FROM devices WHERE ${CAN_UPDATE} AND id IN (${own.sql})`, own.params);
   return jsonResponse({ device_ids: devices.map(d => d.id) });
 }
 
@@ -32,12 +31,9 @@ export async function requestUpdates(request: Request, env: Env): Promise<Respon
   }
 
   const requested_at = new Date().toISOString();
-  let where = CAN_UPDATE;
-  const params: unknown[] = [requested_at];
-  if (account.role !== 'super_admin') {
-    where += ' AND managed_by = ?';
-    params.push(account.id);
-  }
+  const own = ownPcs(account);
+  let where = `${CAN_UPDATE} AND id IN (${own.sql})`;
+  const params: unknown[] = [requested_at, ...own.params];
   if (ids) {
     where += ' AND id IN (SELECT value FROM json_each(?))';
     params.push(JSON.stringify(ids));

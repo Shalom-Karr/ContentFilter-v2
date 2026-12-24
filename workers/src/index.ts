@@ -3,14 +3,16 @@ import { Env } from './types';
 import { jsonResponse, fromDashboard, logout, notFromDashboard } from './middleware';
 import { login, register, verifyEmail, verifyLoginOtp, resendOtp, forgotPassword, resetPassword, changePassword, getProfile, updateProfile } from './auth';
 import { dashboardStats, listDevices, createDevice, getDevice, updateDevice, deleteDevice, restoreDevice, syncConfig, uploadLogs, getDeviceLogs, activateDevice } from './devices';
-import { listPartners, approvePartner, denyPartner, suspendPartner, activatePartner, unlockCategories } from './partners';
-import { setPin, pauseDevice, resumeDevice } from './pin';
+import { listPartners, listFamilies, approvePartner, denyPartner, suspendPartner, activatePartner, unlockCategories } from './partners';
+import { setPin, removePin, pauseDevice, resumeDevice } from './pin';
 import { createCommand, listCommands, saveCommandOutput } from './commands';
 import { listUpdatable, requestUpdates } from './updates';
 import { createReport, listReports, updateReport } from './reports';
 import { createUninstallCode, redeemUninstallCode, showRecoveryCode } from './uninstall';
 import { createUnblockRequest, getDeviceUnblockRequests, listAllUnblockRequests, reviewUnblockRequest } from './blocklists';
 import { listAuditLogs } from './audit';
+import { dismissNotice, endLink, givePc, linkPc, listNotices } from './link';
+import { getReceivedMail, listReceivedMail, listSentMail } from './mail';
 import { blockedStats, exportLogs, overview, searchLogs } from './stats';
 
 type RouteHandler = (request: Request, env: Env, ...args: string[]) => Promise<Response>;
@@ -60,16 +62,27 @@ const routes: Route[] = [
   // Audit log (super admin)
   { method: 'GET', pattern: /^\/api\/audit-logs$/, handler: listAuditLogs },
 
+  // Support mail (super admin)
+  { method: 'GET', pattern: /^\/api\/mail\/received$/, handler: listReceivedMail },
+  { method: 'GET', pattern: /^\/api\/mail\/received\/([^/]+)$/, handler: getReceivedMail },
+  { method: 'GET', pattern: /^\/api\/mail\/sent$/, handler: listSentMail },
+
   // Admin device management
   { method: 'GET', pattern: /^\/api\/devices$/, handler: listDevices },
   { method: 'GET', pattern: /^\/api\/updates$/, handler: listUpdatable },
   { method: 'POST', pattern: /^\/api\/updates$/, handler: requestUpdates },
   { method: 'POST', pattern: /^\/api\/devices$/, handler: createDevice },
+  { method: 'POST', pattern: /^\/api\/devices\/link$/, handler: linkPc },
+  { method: 'PUT', pattern: /^\/api\/devices\/([^/]+)\/partner$/, handler: givePc },
+  { method: 'DELETE', pattern: /^\/api\/devices\/([^/]+)\/partner$/, handler: endLink },
+  { method: 'GET', pattern: /^\/api\/notices$/, handler: listNotices },
+  { method: 'PUT', pattern: /^\/api\/notices\/([^/]+)$/, handler: dismissNotice },
   { method: 'GET', pattern: /^\/api\/devices\/([^/]+)$/, handler: getDevice },
   { method: 'PUT', pattern: /^\/api\/devices\/([^/]+)$/, handler: updateDevice },
   { method: 'DELETE', pattern: /^\/api\/devices\/([^/]+)$/, handler: deleteDevice },
   { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/restore$/, handler: restoreDevice },
   { method: 'PUT', pattern: /^\/api\/devices\/([^/]+)\/pin$/, handler: setPin },
+  { method: 'DELETE', pattern: /^\/api\/devices\/([^/]+)\/pin$/, handler: removePin },
   { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/pause$/, handler: pauseDevice },
   { method: 'DELETE', pattern: /^\/api\/devices\/([^/]+)\/pause$/, handler: resumeDevice },
   { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/uninstall-code$/, handler: createUninstallCode },
@@ -81,6 +94,7 @@ const routes: Route[] = [
 
   // Partner management (super admin)
   { method: 'GET', pattern: /^\/api\/partners$/, handler: listPartners },
+  { method: 'GET', pattern: /^\/api\/families$/, handler: listFamilies },
   { method: 'PUT', pattern: /^\/api\/partners\/([^/]+)\/approve$/, handler: approvePartner },
   { method: 'PUT', pattern: /^\/api\/partners\/([^/]+)\/deny$/, handler: denyPartner },
   { method: 'PUT', pattern: /^\/api\/partners\/([^/]+)\/suspend$/, handler: suspendPartner },

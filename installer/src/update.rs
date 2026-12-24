@@ -78,6 +78,9 @@ struct Journal {
     old_version: Option<String>,
     #[serde(default)]
     device_id: Option<String>,
+    /// What the old version said was wrong before the update. None if it did not say.
+    #[serde(default)]
+    old_problems: Option<Vec<String>>,
     /// Only here when the result file could not be written.
     #[serde(default)]
     outcome: Option<Outcome>,
@@ -123,6 +126,18 @@ impl Journal {
         }
         if self.device_id.as_ref().is_some_and(|id| status["device_id"] != *id) {
             return Err("it lost the settings of this PC");
+        }
+        // Only what the old version could do, or going back would not help.
+        let fresh = |problem: &str, before: &str| {
+            let old_had_none = self.old_problems.as_ref().is_some_and(|old| !old.iter().any(|p| p == before));
+            new && old_had_none && health::has_problem(status, problem)
+        };
+        if fresh("settings_not_saved", "settings_not_saved") {
+            return Err("it could not save its settings");
+        }
+        // Lists that are only missing are still being downloaded, and that does not count against it.
+        if fresh("lists_unreadable", "lists") {
+            return Err("it cannot read its lists of sites");
         }
         Ok(())
     }
@@ -243,16 +258,17 @@ fn register_resume(folder: &Path) -> Result<(), String> {
         .map_err(|e| format!("Setup could not be copied: {e}"))?;
     let command = format!("{} /finish-update", program.display());
     run_sc(&["create", RESUME_SERVICE, "binPath=", &command, "start=", "auto", "DisplayName=", "ShalomKarr Content Filter Update"])?;
-    // Windows writes new services to the disk seconds later, which may be too late.
+    flush(&format!(r"SYSTEM\CurrentControlSet\Services\{RESUME_SERVICE}")).map_err(|e| format!("The update service could not be saved: {e}"))
+}
+
+/// Windows writes changes of the registry to the disk seconds later, which may be too late.
+pub fn flush(path: &str) -> windows::core::Result<()> {
     unsafe {
         let mut key = HKEY::default();
-        let path = HSTRING::from(format!(r"SYSTEM\CurrentControlSet\Services\{RESUME_SERVICE}"));
-        let flushed = RegOpenKeyExW(HKEY_LOCAL_MACHINE, &path, 0, KEY_READ, &mut key).ok().and_then(|()| {
-            let result = RegFlushKey(key).ok();
-            let _ = RegCloseKey(key);
-            result
-        });
-        flushed.map_err(|e| format!("The update service could not be saved: {e}"))
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, &HSTRING::from(path), 0, KEY_READ, &mut key).ok()?;
+        let result = RegFlushKey(key).ok();
+        let _ = RegCloseKey(key);
+        result
     }
 }
 
@@ -335,7 +351,8 @@ pub fn run(version: &str) {
     let before = health::status().unwrap_or_default();
     let known = |name: &str| before[name].as_str().filter(|text| !text.is_empty()).map(String::from);
     let (old_version, device_id) = (known("version"), known("device_id"));
-    let mut journal = Journal { version: version.to_string(), old_version, device_id, ..Journal::default() };
+    let old_problems = serde_json::from_value(before["problems"].clone()).ok();
+    let mut journal = Journal { version: version.to_string(), old_version, device_id, old_problems, ..Journal::default() };
     if let Ok(outcome) = apply(&folder, &mut journal) {
         finish(&folder, &mut journal, outcome);
     }
@@ -450,6 +467,29 @@ mod tests {
         // The old version did not answer before the update.
         let unknown = journal(Stage::Checking, 0);
         assert!(unknown.expects(&status("1.0.0", "pc"), false).is_ok() && unknown.expects(&status("1.2.3", "pc"), false).is_err());
+    }
+
+    #[test]
+    fn an_update_that_loses_the_lists_or_cannot_save_is_undone_and_one_that_waits_for_a_download_is_not() {
+        let after = |old: Option<&[&str]>, problems: &[&str], new: bool| {
+            let old_problems = old.map(|old| old.iter().map(|p| p.to_string()).collect());
+            let version = if new { "1.2.3" } else { "1.0.0" };
+            let journal = Journal { old_version: Some("1.0.0".into()), old_problems, ..journal(Stage::Checking, 0) };
+            journal.expects(&serde_json::json!({"version": version, "problems": problems}), new)
+        };
+        assert_eq!(after(Some(&[]), &["settings_not_saved"], true), Err("it could not save its settings"));
+        assert_eq!(after(Some(&["pages"]), &["lists", "lists_unreadable"], true), Err("it cannot read its lists of sites"));
+        assert_eq!(after(Some(&[]), &["lists"], true), Ok(()), "a download that failed");
+        assert_eq!(after(Some(&["lists", "settings_not_saved"]), &["lists", "lists_unreadable", "settings_not_saved"], true), Ok(()), "not new");
+        assert_eq!(after(None, &["settings_not_saved"], true), Ok(()), "version 0.4.0 does not say");
+        assert_eq!(after(Some(&[]), &["settings_not_saved"], false), Ok(()), "the old version is back");
+    }
+
+    #[test]
+    fn the_names_of_the_problems_are_those_of_the_agent() {
+        use content_filter_agent::shared_config::Problem;
+        let names = serde_json::json!([Problem::SettingsNotSaved, Problem::Lists, Problem::ListsUnreadable]);
+        assert_eq!(names, serde_json::json!(["settings_not_saved", "lists", "lists_unreadable"]));
     }
 
     #[test]

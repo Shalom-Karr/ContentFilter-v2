@@ -1,3 +1,4 @@
+use std::net::IpAddr;
 use std::time::Duration;
 
 use tracing::{error, info, warn};
@@ -7,6 +8,7 @@ use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 use super::engine::{Filter, WfpEngine};
 use super::rules::{self, WfpAction, WfpRule};
 use crate::config::FilterConfig;
+use crate::dns::netcfg;
 use crate::pause::PauseManager;
 use crate::shared_config::{Problem, SharedConfig};
 
@@ -26,11 +28,12 @@ fn remove_rules() -> Result<bool, Error> {
     Ok(true)
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Debug)]
+#[derive(Default, PartialEq, Debug)]
 struct Options {
     allow_work_tools: bool,
     strict_udp: bool,
     full_block: bool,
+    vpn_dns: Vec<IpAddr>,
 }
 
 impl Options {
@@ -40,16 +43,22 @@ impl Options {
             allow_work_tools: config.allow_work_tools,
             strict_udp: config.strict_udp,
             full_block: config.full_block && !paused,
+            vpn_dns: if config.allow_work_tools { netcfg::policy_servers() } else { Vec::new() },
         }
     }
 
-    fn rules(self) -> Vec<WfpRule> {
-        if self.full_block { rules::full_block_rules() } else { rules::default_rules(self.allow_work_tools, self.strict_udp) }
+    fn rules(&self) -> Vec<WfpRule> {
+        if self.full_block {
+            return rules::full_block_rules();
+        }
+        let mut all = rules::default_rules(self.allow_work_tools, self.strict_udp);
+        all.extend(rules::vpn_dns_rules(&self.vpn_dns));
+        all
     }
 }
 
 /// Installs the rules unless exactly the expected set is already in place. Returns true if it had to.
-fn ensure_rules(expected: &mut usize, options: Options) -> Result<bool, Error> {
+fn ensure_rules(expected: &mut usize, options: &Options) -> Result<bool, Error> {
     let engine = WfpEngine::open()?;
     if *expected > 0 && engine.our_filters(true)?.len() == *expected {
         return Ok(false);
@@ -68,7 +77,7 @@ fn ensure_rules(expected: &mut usize, options: Options) -> Result<bool, Error> {
     }
 }
 
-fn replace_rules(engine: &WfpEngine, options: Options) -> Result<usize, Error> {
+fn replace_rules(engine: &WfpEngine, options: &Options) -> Result<usize, Error> {
     engine.delete_filters(true)?;
     let _ = engine.add_sublayer();
     let mut count = 0;
@@ -152,13 +161,14 @@ pub async fn run(shared: &SharedConfig, pause: &PauseManager, shutdown: &mut tok
                     continue;
                 }
                 let wanted_options = Options::new(&wanted, pause.is_paused().await);
-                if std::mem::replace(&mut options, wanted_options) != wanted_options {
+                if options != wanted_options {
+                    options = wanted_options;
                     expected = 0;
                 }
                 // First, so that open calls survive a restart: the rules below replace the permits that `gate::save` left.
                 let permits_ready = super::gate::ensure(options.full_block);
                 let first = expected == 0;
-                match ensure_rules(&mut expected, options) {
+                match ensure_rules(&mut expected, &options) {
                     Ok(true) if first => info!(count = expected, "Firewall rules installed"),
                     Ok(true) => {
                         warn!("Firewall rules had been changed, reinstalled");
@@ -189,6 +199,16 @@ pub async fn run(shared: &SharedConfig, pause: &PauseManager, shutdown: &mut tok
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dns_server_of_a_vpn_is_open_only_with_work_tools() {
+        let config = |allow_work_tools| FilterConfig { allow_work_tools, ..FilterConfig::safe_defaults() };
+        assert!(Options::new(&config(false), false).vpn_dns.is_empty());
+        assert_eq!(Options::new(&config(true), false).vpn_dns, netcfg::policy_servers());
+        let with = Options { vpn_dns: vec!["10.8.0.53".parse().unwrap()], ..Options::default() };
+        assert_eq!(with.rules().len(), Options::default().rules().len() + 2);
+        assert_eq!(Options { full_block: true, ..with }.rules().len(), rules::full_block_rules().len());
+    }
 
     #[test]
     fn a_pause_lifts_full_block_and_nothing_else() {

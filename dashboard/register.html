@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Register - ShalomKarr Filter</title>
+<title>Sign up - ShalomKarr Filter</title>
 <link rel="stylesheet" href="/admin/style.css">
 </head>
 <body>
@@ -13,10 +13,18 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
       ShalomKarr Filter
     </div>
-    <h1>Register as IT Partner</h1>
-    <p class="subtitle">Apply for an account to manage devices</p>
+    <h1>Create an account</h1>
+    <p class="beta"><strong>Beta testing.</strong> The filter is still being tested. It can miss sites or block wrong ones, and it was tested on Windows 11 only. Do not rely on it alone.</p>
 
     <form data-action="register">
+      <fieldset class="account-types">
+        <legend>What is it for?</legend>
+        <label><input type="radio" autocomplete="off" name="type" value="family" data-action="chooseType" data-arg="family" checked>
+          <span><strong>For my family</strong><small>Up to 10 PCs. You can start as soon as you enter the code from our email.</small></span></label>
+        <label><input type="radio" autocomplete="off" name="type" value="partner" data-action="chooseType" data-arg="partner">
+          <span><strong>I look after PCs for others (IT partner)</strong><small>Addresses at tag.org are approved automatically once the emailed code is confirmed. All others are approved by hand, and get an email with the answer.</small></span></label>
+        <p class="hint">Are you an MSP or an organization? <a href="mailto:support@filter.shalomkarr.com?subject=Automatic%20approval%20for%20our%20domain">Contact us</a> to have your domain approved automatically too.</p>
+      </fieldset>
       <div class="form-group">
         <label for="name">Full Name</label>
         <input type="text" id="name" autocomplete="name" class="form-input" required placeholder="Your name">
@@ -29,21 +37,25 @@
         <label for="password">Password</label>
         <input type="password" id="password" autocomplete="new-password" class="form-input" required minlength="8" placeholder="Minimum 8 characters">
       </div>
-      <div class="form-group">
-        <label for="org">Organization</label>
-        <input type="text" id="org" autocomplete="organization" class="form-input" required placeholder="Company or organization">
-      </div>
-      <div class="form-group">
-        <label for="reason">Reason for becoming IT Partner</label>
-        <textarea id="reason" class="form-input" required placeholder="Describe why you need partner access"></textarea>
-      </div>
+      <fieldset id="partner-fields" hidden disabled>
+        <legend class="sr-only">Your application</legend>
+        <div class="form-group">
+          <label for="org">Organization</label>
+          <input type="text" id="org" autocomplete="organization" class="form-input" required placeholder="Company or organization">
+        </div>
+        <div class="form-group">
+          <label for="reason">Reason for becoming IT Partner</label>
+          <textarea id="reason" class="form-input" required placeholder="Describe why you need partner access"></textarea>
+        </div>
+      </fieldset>
       <p class="auth-message" id="error" role="status"></p>
-      <button type="submit" class="btn btn-primary" id="submit-btn">Submit Application</button>
+      <button type="submit" class="btn btn-primary" id="submit-btn">Create Account</button>
     </form>
 
     <p class="auth-links">
       Already have an account? <a href="/admin/login.html">Sign in</a>
     </p>
+    <p class="auth-links"><a href="/privacy">Privacy</a></p>
   </div>
 </div>
 <script src="/admin/app.js"></script>

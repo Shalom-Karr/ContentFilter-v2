@@ -2,6 +2,7 @@ pub mod server;
 pub mod blocklist;
 pub mod matcher;
 pub mod netcfg;
+mod port;
 pub mod safesearch;
 
 use std::net::SocketAddr;
@@ -38,7 +39,7 @@ fn build_blocklist(shared: &SharedConfig, config: &FilterConfig) -> BlocklistMan
     blocklist.set_watch_only(config.watch_only);
     blocklist.set_closed(config.full_block);
     blocklist.set_safe_search(config.safe_search);
-    blocklist.set_off_hours(config.is_off_hours(chrono::Utc::now()));
+    blocklist.set_hours(config.hours_at(chrono::Utc::now()));
 
     // Always whitelist the API endpoint so config sync works
     if !config.api_endpoint.is_empty() {
@@ -61,6 +62,8 @@ fn build_blocklist(shared: &SharedConfig, config: &FilterConfig) -> BlocklistMan
         complete &= blocklist.allow_kinds(Path::new(LISTS_DIR), &config.allowed_categories);
     }
     shared.set_problem(Problem::Lists, !complete);
+    let unreadable = |category| blocklist::is_unreadable(&Path::new(LISTS_DIR).join(blocklist::category_filename(category)));
+    shared.set_problem(Problem::ListsUnreadable, !complete && config.listed_categories().into_iter().any(unreadable));
     blocklist.block_encrypted_dns();
 
     info!(
@@ -87,22 +90,21 @@ pub async fn run(
     shared.set_lists(blocklist.clone());
     let server = |addr: &str| {
         let addr: SocketAddr = addr.parse().unwrap();
+        let taken_back = |program: &str| {
+            // What the other program answered must not stay.
+            netcfg::flush_cache();
+            if let Some(logger) = crate::logging::logger() {
+                logger.log_bypass_attempt("dns_port_taken", program, true);
+            }
+        };
         let (lists, cache, pause) = (blocklist.clone(), blocked_cache.clone(), pause.clone());
-        DnsServer::with_cache(addr, &config.dns_upstream, lists, cache, pause, shutdown_rx.clone())
+        serve(DnsServer::with_cache(addr, &config.dns_upstream, lists, cache, pause, shutdown_rx.clone()), addr, taken_back)
     };
     let (server, server_v6) = (server("127.0.0.1:53"), server("[::1]:53"));
-    let serve = |server: DnsServer| async move {
-        loop {
-            if let Err(e) = server.run().await {
-                error!(error = %e, "DNS server failed, retrying");
-            }
-            tokio::time::sleep(SERVER_RETRY_DELAY).await;
-        }
-    };
 
     tokio::select! {
-        _ = serve(server) => {}
-        _ = serve(server_v6) => {}
+        _ = server => {}
+        _ = server_v6 => {}
         _ = keep_adapters_redirected() => {}
         _ = follow_pause(&pause, &blocklist) => {}
         _ = keep_policy_current(&shared, &blocklist, &pause) => {}
@@ -113,6 +115,21 @@ pub async fn run(
     // Adapters keep pointing here, so Safe Mode or a stopped service means no internet rather than
     // an unfiltered one. Only uninstall restores them.
     info!("DNS filter stopped");
+}
+
+async fn serve(server: DnsServer, address: SocketAddr, taken_back: impl Fn(&str)) {
+    loop {
+        if let Err(e) = server.run().await {
+            error!(error = %e, "DNS server failed, retrying");
+            let ended = port::take_back(address);
+            ended.iter().for_each(|program| taken_back(program));
+            // At once, before another program takes the port.
+            if !ended.is_empty() {
+                continue;
+            }
+        }
+        tokio::time::sleep(SERVER_RETRY_DELAY).await;
+    }
 }
 
 /// Drops what Windows and the firewall remember from before a policy or pause change.
@@ -134,9 +151,9 @@ async fn follow_pause(pause: &PauseManager, blocklist: &BlocklistManager) {
 async fn follow_schedules(shared: &SharedConfig, blocklist: &BlocklistManager, pause: &PauseManager) {
     loop {
         tokio::time::sleep(SCHEDULE_CHECK_INTERVAL).await;
-        let off = shared.current().is_off_hours(chrono::Utc::now());
-        if blocklist.set_off_hours(off) {
-            info!(off, "No-internet hours changed");
+        let hours = shared.current().hours_at(chrono::Utc::now());
+        if blocklist.set_hours(hours) {
+            info!(?hours, "Set hours changed");
             forget_old_answers(pause, blocklist).await;
         }
     }
@@ -210,6 +227,50 @@ async fn keep_policy_current(shared: &SharedConfig, blocklist: &BlocklistManager
 mod tests {
     use super::*;
     use crate::config::FilterCategory::Proxy;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::sync::Mutex;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_program_that_took_our_port_loses_it() {
+        // Alone on the address, and on every address of this PC in a way that shuts others out.
+        for (ip, exclusive) in [("Loopback", false), ("Any", true)] {
+            let script = format!(
+                "$s=[Net.Sockets.Socket]::new('InterNetwork','Dgram','Udp'); $s.ExclusiveAddressUse=${exclusive}; \
+                 $s.Bind([Net.IPEndPoint]::new([Net.IPAddress]::{ip},0)); $s.LocalEndPoint.Port; Start-Sleep 60"
+            );
+            let mut other = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut port = String::new();
+            BufReader::new(other.stdout.take().unwrap()).read_line(&mut port).unwrap();
+            let address: SocketAddr = format!("127.0.0.1:{}", port.trim()).parse().unwrap();
+
+            let (_stop, stopped) = watch::channel(false);
+            let server = DnsServer::new(address, "127.0.0.1", Arc::new(BlocklistManager::new()), Arc::new(PauseManager::new()), stopped);
+            let ended = Arc::new(Mutex::new(Vec::new()));
+            let names = ended.clone();
+            let serving = tokio::spawn(serve(server, address, move |name| names.lock().unwrap().push(name.to_lowercase())));
+            // The other program has only the UDP port, so an answer over TCP is ours. It comes last.
+            let answers = async {
+                while tokio::net::TcpStream::connect(address).await.is_err() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            // Where tests run as a service, as on a build server, no program counts as opened by a person.
+            let by_a_person = crate::process::identity::is_opened_by_a_person(other.id());
+            let wait = Duration::from_secs(if by_a_person { 15 } else { 1 });
+            let answered = tokio::time::timeout(wait, answers).await.is_ok();
+            serving.abort();
+            let _ = other.kill();
+            let _ = other.wait();
+            assert_eq!(answered, by_a_person, "{ip}");
+            assert_eq!(ended.lock().unwrap().len(), usize::from(by_a_person), "{ip}");
+        }
+    }
 
     #[test]
     fn page_mirrors_are_on_our_own_proxy_list() {
