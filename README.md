@@ -136,6 +136,7 @@ Not tried on a PC yet: names that only an office or home network knows, "Work to
 ContentFilter-v2/
 ├── Cargo.toml                          # Workspace root
 ├── README.md
+├── RELEASE.md                          # How to release a new version
 ├── blocklists/
 │   ├── adult.txt                       # Our own additions to the published adult list
 │   └── gambling.txt                    # Same for gambling; setup also installs it until the full list arrives

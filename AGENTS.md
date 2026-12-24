@@ -56,6 +56,7 @@ npx --prefix workers wrangler dev
 - **Names inside programs:** release builds contain source paths. Build with `CARGO_HOME` and the target folder in a neutral place, then search the programs for your user name before publishing.
 - **Test builds** set `FILTER_SERVER`, `FILTER_DOWNLOADS`, `FILTER_PAGE` and `FILTER_UPDATE_KEY` at compile time. A release build must have none of them set.
 - **The agent's own downloads** must not go through the filter's rules, or "Allowed sites only" stops updates for good.
+- **Releasing:** follow `RELEASE.md`.
 - **Every GitHub release** needs the four programs, `update.json`, `lists.json`, both `.sig` files and all list `.txt` files. PCs read from the latest release.
 - **Pushing does not deploy.** Back up the live database, apply migrations, then run `npx --prefix workers wrangler deploy` from the repo root.
 - **Older PCs stay in use.** The server must keep working with the last released agent.
