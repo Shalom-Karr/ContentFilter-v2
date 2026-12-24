@@ -151,53 +151,56 @@ h1 { font-size: 2rem; font-weight: 800; line-height: 1.2; margin-bottom: .5rem; 
 
   <div class="download-card">
     <h2>ShalomKarr Filter for Windows</h2>
-    <p class="version">v0.2.0</p>
+    <p class="version" id="version">Newest version</p>
     <a href="https://github.com/Shalom-Karr/ContentFilter-v2/releases/latest/download/ShalomKarrFilterSetup.exe" class="btn-download">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
       Download Installer
     </a>
-    <p class="requirements">Windows 10 or later &middot; 4 MB</p>
+    <p class="requirements">Tested on Windows 11. Not tested on Windows 10 yet.</p>
   </div>
 
   <div class="steps">
     <h2>Setup in 3 steps</h2>
     <div class="step">
       <div class="step-num">1</div>
-      <div class="step-text"><strong>Create an account</strong> at <a href="/account" style="color:var(--accent)">filter.shalomkarr.com/account</a> and add a device to get your activation key.</div>
+      <div class="step-text"><strong>Ask for an account</strong> at <a href="/account" style="color:var(--accent)">filter.shalomkarr.com/account</a>. When it is approved, add your PC in the <a href="/admin/setup.html" style="color:var(--accent)">dashboard</a> and copy its activation key.</div>
     </div>
     <div class="step">
       <div class="step-num">2</div>
-      <div class="step-text"><strong>Download and run</strong> the installer on the Windows PC you want to protect.</div>
+      <div class="step-text"><strong>Download and open</strong> the setup program on the PC you want to protect, and choose <strong>Yes</strong> when Windows asks to allow changes. Windows may say the publisher is unknown, because the program has no Windows certificate yet.</div>
     </div>
     <div class="step">
       <div class="step-num">3</div>
-      <div class="step-text"><strong>Paste your activation key</strong> into the installer. It connects the device to your account and starts filtering immediately.</div>
+      <div class="step-text"><strong>Paste your activation key</strong> into the setup window. About half a minute later the PC is protected.</div>
     </div>
   </div>
 
   <div class="features">
     <div class="feature">
       <h3>DNS Filtering</h3>
-      <p>Blocks adult, gambling, malware, and social media sites at the network level.</p>
+      <p>Blocks the kinds of sites you choose, such as adult, gambling, games or social media, in every browser and program.</p>
     </div>
     <div class="feature">
       <h3>Bypass Prevention</h3>
-      <p>Blocks VPNs, proxies, DoH/DoT, and Tor to prevent filter circumvention.</p>
+      <p>Blocks VPNs, proxies, Tor and other ways around the filter.</p>
     </div>
     <div class="feature">
       <h3>Tamper Protection</h3>
-      <p>Watchdog service restarts the filter if stopped and guards proxy settings.</p>
+      <p>The filter starts again when it is stopped, and removing it needs a code from the dashboard.</p>
     </div>
     <div class="feature">
       <h3>Web Dashboard</h3>
-      <p>Manage devices, view logs, and handle unblock requests from anywhere.</p>
+      <p>Change settings, see what was blocked and answer requests from anywhere. PCs update themselves.</p>
     </div>
   </div>
 
   <div class="links">
     <a href="/account">My Account</a>
-    <a href="https://github.com/Shalom-Karr/ContentFilter-v2" target="_blank">Source Code</a>
+    <a href="/admin/">Dashboard</a>
+    <a href="https://github.com/Shalom-Karr/ContentFilter-v2/blob/main/CHANGELOG.md" target="_blank" rel="noopener">What is new</a>
+    <a href="https://github.com/Shalom-Karr/ContentFilter-v2" target="_blank" rel="noopener">Source Code</a>
   </div>
 </div>
+<script src="/admin/download.js"></script>
 </body>
 </html>
