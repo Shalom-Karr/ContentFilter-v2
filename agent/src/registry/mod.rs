@@ -1,3 +1,4 @@
+pub mod changes;
 pub mod guard;
 
 pub use guard::RegistryGuard;

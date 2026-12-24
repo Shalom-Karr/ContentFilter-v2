@@ -3,16 +3,18 @@ use std::fs;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 use tracing::{error, info, warn};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Registry::*;
 
+use super::changes::{self, LOOK_ANYWAY, SETTLE};
 use super::{CHROMIUM, FIREFOX};
 
 const HOSTS_PATH: &str = r"C:\Windows\System32\drivers\etc\hosts";
-const POLL_INTERVAL: Duration = Duration::from_secs(3);
+const HOSTS_INTERVAL: Duration = Duration::from_secs(3);
+static POLICIES_CHANGED: Notify = Notify::const_new();
 
 #[derive(Debug)]
 pub(crate) struct RegError(WIN32_ERROR);
@@ -57,12 +59,16 @@ impl RegistryGuard {
     }
 
     pub async fn run(&self, shutdown_rx: &mut watch::Receiver<bool>) {
-        let mut interval = tokio::time::interval(POLL_INTERVAL);
+        let mut hosts = tokio::time::interval(HOSTS_INTERVAL);
+        let mut policies = tokio::time::interval(LOOK_ANYWAY);
+        changes::follow(r"SOFTWARE\Policies", &POLICIES_CHANGED);
 
         loop {
             tokio::select! {
-                _ = interval.tick() => {
-                    self.check_hosts();
+                _ = hosts.tick() => self.check_hosts(),
+                _ = policies.tick() => enforce_browser_policies(),
+                _ = POLICIES_CHANGED.notified() => {
+                    tokio::time::sleep(SETTLE).await;
                     enforce_browser_policies();
                 }
                 _ = shutdown_rx.changed() => {
@@ -173,29 +179,43 @@ fn log_bypass(attempt_type: &str, details: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// A registry file that only this process sees, not the PC's registry.
+    pub struct PrivateHive {
+        pub key: HKEY,
+        file: std::path::PathBuf,
+    }
+
+    impl PrivateHive {
+        pub fn new(name: &str) -> Self {
+            let file = std::env::temp_dir().join(format!("{name}-test-{}.hiv", std::process::id()));
+            let mut key = HKEY::default();
+            let path = windows::core::HSTRING::from(file.as_path());
+            unsafe { RegLoadAppKeyW(&path, &mut key, KEY_ALL_ACCESS.0, REG_PROCESS_APPKEY, 0).ok().unwrap() };
+            Self { key, file }
+        }
+    }
+
+    impl Drop for PrivateHive {
+        fn drop(&mut self) {
+            let _ = unsafe { RegCloseKey(self.key) };
+            for end in ["", ".LOG1", ".LOG2"] {
+                let _ = fs::remove_file(format!("{}{end}", self.file.display()));
+            }
+        }
+    }
 
     #[test]
     fn writes_only_what_differs_and_creates_missing_keys() {
-        // A private registry file that only this process sees, not the PC's registry.
-        let file = std::env::temp_dir().join(format!("guard-test-{}.hiv", std::process::id()));
-        let mut hive = HKEY::default();
-        unsafe {
-            RegLoadAppKeyW(&windows::core::HSTRING::from(file.as_path()), &mut hive, KEY_ALL_ACCESS.0, REG_PROCESS_APPKEY, 0).ok().unwrap();
-        }
-        let text = |data| create_and_write_string(hive, r"Policies\Maker\Browser", "Mode", data).unwrap();
+        let hive = PrivateHive::new("guard");
+        let text = |data| create_and_write_string(hive.key, r"Policies\Maker\Browser", "Mode", data).unwrap();
         assert!(text("off"));
         assert!(!text("off"), "the same text again is not a change");
         assert!(text("on") && text("automatic") && text("off") && !text("off"));
-        let number = |data| create_and_write_dword(hive, r"Policies\Maker\Browser", "Mode", data).unwrap();
+        let number = |data| create_and_write_dword(hive.key, r"Policies\Maker\Browser", "Mode", data).unwrap();
         assert!(number(1), "another type is a change");
         assert!(!number(1) && number(0));
-        unsafe {
-            let _ = RegCloseKey(hive);
-        }
-        for end in ["", ".LOG1", ".LOG2"] {
-            let _ = fs::remove_file(format!("{}{end}", file.display()));
-        }
     }
 }

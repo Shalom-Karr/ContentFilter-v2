@@ -82,7 +82,7 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
  | - SOCKS / Tor     |  | - proxifier.exe   |  | Reverts changes   |
  | - Proxy ports     |  | - cloudflared.exe |  | within 3 seconds  |
  | Auto-repairs      |  | - ... 12+ apps    |  |                   |
- | every 5 minutes   |  | Checks every 2s   |  |                   |
+ | every 15 seconds  |  | Checks every 2s   |  |                   |
  +-------------------+  +-------------------+  +-------------------+
 
  +-------------------+          +-------------------+
@@ -288,6 +288,15 @@ Limits:
 
 All WFP API calls (`FwpmEngineOpen0`, `FwpmFilterAdd0`, etc.) are wrapped in safe Rust abstractions using the `windows` crate. Error codes are converted to `Result<_, windows::core::Error>`. The engine handle is closed on `Drop`.
 
+### What still looks at fixed times, and why
+
+| What | How often | Why not a message from Windows |
+|---|---|---|
+| Firewall rules | 15 seconds | `FwpmFilterSubscribeChanges0` exists, but it would also report every address the agent itself permits, many a minute. Only an administrator can change the rules, and it can only be tested by changing a PC's firewall |
+| Running programs | 2 seconds | Without polling this needs either a signed kernel driver or event tracing, which an administrator can stop without a trace. Reading the list of programs is quick, and each program is examined only once |
+| Hosts file | 3 seconds | One small file. Reading it costs less than watching the folder |
+| Browser proxy policies | 10 seconds | Part of the loop that also follows pauses and the list of banks |
+
 ---
 
 ## Windows commands that are still used
@@ -360,7 +369,7 @@ Prevents bypassing the filter by changing system network settings.
 ### How it works
 
 1. **On startup**, capture known-good values for all monitored settings
-2. **Every 3 seconds**, poll and compare current values against baseline
+2. **When something under `HKLM\SOFTWARE\Policies` changes**, Windows tells the agent, which compares the browser policies a second later. It also looks every 15 seconds by itself. The hosts file is read every 3 seconds
 3. **If changed:** revert immediately by writing the known-good values back. Values that are already right are not written or logged
 4. **Hosts file:** stored as a SHA-256 hash + content backup in memory; if the hash changes, the file is overwritten with the backup
 5. **Proxy settings** are policies written every 10 seconds, so there is nothing per user to watch. A PC that needs a proxy to reach the internet must have it set for the whole PC by an administrator. Uninstalling removes the policies
@@ -371,7 +380,7 @@ Both the agent and watchdog run independent registry guards — even if one is k
 
 The agent's `dns::netcfg` module handles Windows adapter DNS:
 
-1. **Every 3 seconds** it checks that every connected adapter uses the filter for IPv4 and IPv6, and corrects any that does not. This covers networks joined later and settings changed by hand. No other component sets DNS.
+1. **When an adapter or a DNS setting changes**, Windows tells the agent (`NotifyIpInterfaceChange` and `RegNotifyChangeKeyValue`), and a second later, or every 15 seconds in any case, it checks that every connected adapter uses the filter for IPv4 and IPv6, and corrects any that does not. This covers networks joined later and settings changed by hand. No other component sets DNS.
 2. **Before the first change** to an adapter, its original setting is saved to `C:\ProgramData\ContentFilter\dns_backup.json`
 3. **When the service stops**, adapters keep pointing at the filter. Without it running there is no DNS, so the PC has no internet rather than an unfiltered one
 4. **On uninstall:** every adapter that points at the filter gets its original setting back, or automatic DNS if none was saved. Adapters that are unplugged are restored too.
@@ -916,7 +925,7 @@ Two extension packages are built — CRX2 for Chromium browsers, XPI for Firefox
 4. **Firefox/Zen policy:** Installer adds our entry to the `ExtensionSettings` JSON policy and keeps what is already there:
    - `HKLM\SOFTWARE\Policies\Mozilla\Firefox` → `ExtensionSettings` = `{"shalomkarr-filter@shalomkarr.com": {"installation_mode": "force_installed", "install_url": "https://filter.shalomkarr.com/shalomkarr-filter.xpi"}}`
    - Same for `Policies\Zen\Zen`
-5. **DoH policies:** Installer disables DNS-over-HTTPS for all browsers at install time (agent re-enforces every 3 seconds)
+5. **DoH policies:** Installer disables DNS-over-HTTPS for all browsers at install time (the agent puts them back when they change)
 6. **Result:** All browsers auto-install the extension on next launch; user cannot uninstall it (managed by policy)
 7. **Uninstall:** The uninstaller removes only our own extension entries and DoH policies
 
