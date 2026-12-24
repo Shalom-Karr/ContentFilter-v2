@@ -6,7 +6,7 @@ use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 
 use super::engine::{Outbound, Remote, WfpEngine};
 use super::rules::{self, WfpAction, WfpRule};
-use crate::shared_config::SharedConfig;
+use crate::shared_config::{Problem, SharedConfig};
 
 /// Also the retry delay when Windows' firewall service is not up yet at boot.
 const VERIFY_INTERVAL: Duration = Duration::from_secs(15);
@@ -103,7 +103,9 @@ pub async fn run(shared: &SharedConfig, shutdown: &mut tokio::sync::watch::Recei
                     super::set_unprotected(true);
                     super::gate::open_wide();
                     expected = 0;
-                    match remove_rules() {
+                    let removed = remove_rules();
+                    shared.set_problem(Problem::Firewall, removed.is_err());
+                    match removed {
                         Ok(true) => info!("Watch-only mode: firewall rules removed"),
                         Ok(false) => {}
                         Err(e) => error!(%e, "Firewall rules could not be removed, will retry"),
@@ -131,6 +133,7 @@ pub async fn run(shared: &SharedConfig, shutdown: &mut tokio::sync::watch::Recei
                         expected = 0;
                     }
                 }
+                shared.set_problem(Problem::Firewall, !permits_ready || expected == 0);
                 if permits_ready && expected > 0 {
                     super::set_unprotected(false);
                 }

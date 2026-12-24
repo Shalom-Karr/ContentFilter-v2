@@ -20,14 +20,13 @@ impl PauseManager {
     }
 
     pub async fn is_paused(&self) -> bool {
+        self.paused_until().await.is_some()
+    }
+
+    /// When the pause that is on now ends, whoever started it.
+    pub async fn paused_until(&self) -> Option<DateTime<Utc>> {
         let state = self.state.read().await;
-        if !state.active {
-            return false;
-        }
-        match state.expires_at {
-            Some(exp) => Utc::now() < exp,
-            None => false,
-        }
+        state.expires_at.filter(|&expires| state.active && Utc::now() < expires)
     }
 
     pub async fn activate_pause(&self, duration_minutes: u32) -> Result<(), String> {

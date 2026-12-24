@@ -25,7 +25,9 @@ pub struct PendingLog {
     #[serde(skip)]
     table: &'static str,
     #[serde(skip)]
-    id: i64,
+    row: i64,
+    /// Stays the same when it is sent again, so the server can count it once.
+    id: String,
     event_type: String,
     details: String,
     timestamp: String,
@@ -33,11 +35,35 @@ pub struct PendingLog {
 
 // Allowed DNS lookups stay on the PC; only blocks, bypass attempts and service events are uploaded.
 const UPLOAD_QUERIES: [(&str, &str); 4] = [
-    ("dns_queries", "SELECT id, timestamp, 'blocked', json_object('domain', domain, 'category', result) FROM dns_queries WHERE uploaded = 0 AND blocked = 1 ORDER BY id LIMIT ?1"),
-    ("blocked_apps", "SELECT id, timestamp, 'app_blocked', json_object('app', exe_name, 'reason', reason) FROM blocked_apps WHERE uploaded = 0 ORDER BY id LIMIT ?1"),
-    ("bypass_attempts", "SELECT id, timestamp, 'bypass_attempt', json_object('type', attempt_type, 'details', details) FROM bypass_attempts WHERE uploaded = 0 ORDER BY id LIMIT ?1"),
-    ("service_events", "SELECT id, timestamp, event_type, message FROM service_events WHERE uploaded = 0 ORDER BY id LIMIT ?1"),
+    ("dns_queries", "SELECT id, event_id, timestamp, 'blocked', json_object('domain', domain, 'category', result) FROM dns_queries WHERE uploaded = 0 AND blocked = 1 ORDER BY id LIMIT ?1"),
+    ("blocked_apps", "SELECT id, event_id, timestamp, 'app_blocked', json_object('app', exe_name, 'reason', reason) FROM blocked_apps WHERE uploaded = 0 ORDER BY id LIMIT ?1"),
+    ("bypass_attempts", "SELECT id, event_id, timestamp, 'bypass_attempt', json_object('type', attempt_type, 'details', details) FROM bypass_attempts WHERE uploaded = 0 ORDER BY id LIMIT ?1"),
+    ("service_events", "SELECT id, event_id, timestamp, event_type, message FROM service_events WHERE uploaded = 0 ORDER BY id LIMIT ?1"),
 ];
+
+/// The tables above, and how many never sent events a deleted row stands for. An old count of deleted
+/// events is added to the new one.
+const NEVER_SENT: [(&str, &str); 4] = [
+    ("dns_queries", "uploaded = 0 AND blocked = 1"),
+    ("blocked_apps", "uploaded = 0"),
+    ("bypass_attempts", "uploaded = 0"),
+    ("service_events", "(uploaded = 0) * CASE event_type WHEN 'events_dropped' THEN CAST(message AS INTEGER) ELSE 1 END"),
+];
+
+/// A problem report the server will never accept.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct RefusedReport {
+    pub created_at: String,
+    pub reason: String,
+}
+
+fn add_column(conn: &Connection, table: &str, column: &str) -> Result<(), rusqlite::Error> {
+    let found = "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2";
+    if conn.query_row(found, [table, column], |row| row.get::<_, i64>(0))? == 0 {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
+    }
+    Ok(())
+}
 
 impl ActivityLogger {
     pub fn open() -> Result<Self, rusqlite::Error> {
@@ -99,7 +125,26 @@ impl ActivityLogger {
                 version TEXT NOT NULL
             );",
         )?;
+        // The server's reason. Reports that are still waiting have none.
+        add_column(conn, "reports", "refused")?;
+        for (table, _) in NEVER_SENT {
+            add_column(conn, table, "event_id")?;
+            // A trigger, because an update that is undone lets an older version write here again.
+            conn.execute_batch(&format!(
+                "CREATE TRIGGER IF NOT EXISTS {table}_event_id AFTER INSERT ON {table} WHEN NEW.event_id IS NULL BEGIN
+                    UPDATE {table} SET event_id = lower(hex(randomblob(16))) WHERE id = NEW.id;
+                END;
+                UPDATE {table} SET event_id = lower(hex(randomblob(16))) WHERE event_id IS NULL;"
+            ))?;
+        }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn in_memory() -> Self {
+        let conn = Connection::open_in_memory().unwrap();
+        Self::create_tables(&conn).unwrap();
+        Self { conn: Mutex::new(conn) }
     }
 
     pub fn log_dns_query(&self, domain: &str, query_type: &str, result: &str, blocked: bool) {
@@ -173,7 +218,7 @@ impl ActivityLogger {
     pub fn save_report(&self, report: &Report) -> bool {
         let Ok(conn) = self.conn.lock() else { return false };
         let sql = "INSERT INTO reports (id, created_at, kind, domain, message, version)
-            SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE (SELECT COUNT(*) FROM reports) < ?7";
+            SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE (SELECT COUNT(*) FROM reports WHERE refused IS NULL) < ?7";
         conn.execute(sql, params![report.id, report.created_at, report.kind, report.domain, report.message, report.version, MAX_UNSENT_REPORTS])
             .inspect_err(|e| warn!("Could not save a problem report: {e}"))
             .is_ok_and(|saved| saved == 1)
@@ -181,7 +226,7 @@ impl ActivityLogger {
 
     pub fn unsent_reports(&self) -> Vec<Report> {
         let Ok(conn) = self.conn.lock() else { return Vec::new() };
-        conn.prepare("SELECT id, created_at, kind, domain, message, version FROM reports ORDER BY rowid")
+        conn.prepare("SELECT id, created_at, kind, domain, message, version FROM reports WHERE refused IS NULL ORDER BY rowid")
             .and_then(|mut stmt| {
                 stmt.query_map([], |row| {
                     Ok(Report {
@@ -209,6 +254,26 @@ impl ActivityLogger {
         }
     }
 
+    /// Kept until the cleanup, so the person who wrote it can see that it did not arrive.
+    pub fn mark_report_refused(&self, id: &str, reason: &str) {
+        let Ok(conn) = self.conn.lock() else { return };
+        if let Err(e) = conn.execute("UPDATE reports SET refused = ?2 WHERE id = ?1", params![id, reason]) {
+            warn!("Could not mark a refused problem report: {e}");
+        }
+    }
+
+    pub fn refused_reports(&self) -> Vec<RefusedReport> {
+        let Ok(conn) = self.conn.lock() else { return Vec::new() };
+        conn.prepare("SELECT created_at, refused FROM reports WHERE refused IS NOT NULL ORDER BY rowid DESC")
+            .and_then(|mut stmt| {
+                stmt.query_map([], |row| Ok(RefusedReport { created_at: row.get(0)?, reason: row.get(1)? }))?.collect()
+            })
+            .unwrap_or_else(|e| {
+                warn!("Could not read the refused problem reports: {e}");
+                Vec::new()
+            })
+    }
+
     /// Newest first: service events, bypass attempts and closed programs, but no websites.
     pub fn recent_events(&self, limit: usize) -> Vec<String> {
         let Ok(conn) = self.conn.lock() else { return Vec::new() };
@@ -231,10 +296,11 @@ impl ActivityLogger {
                 stmt.query_map(params![limit as i64], |row| {
                     Ok(PendingLog {
                         table,
-                        id: row.get(0)?,
-                        timestamp: row.get(1)?,
-                        event_type: row.get(2)?,
-                        details: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                        row: row.get(0)?,
+                        id: row.get(1)?,
+                        timestamp: row.get(2)?,
+                        event_type: row.get(3)?,
+                        details: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()
@@ -251,32 +317,43 @@ impl ActivityLogger {
         let Ok(conn) = self.conn.lock() else { return };
         for log in sent {
             let sql = format!("UPDATE {} SET uploaded = 1 WHERE id = ?1", log.table);
-            if let Err(e) = conn.execute(&sql, params![log.id]) {
-                warn!("Could not mark {} {} uploaded: {e}", log.table, log.id);
+            if let Err(e) = conn.execute(&sql, params![log.row]) {
+                warn!("Could not mark {} {} uploaded: {e}", log.table, log.row);
             }
         }
     }
 
     pub fn cleanup_old_records(&self) {
-        let Ok(conn) = self.conn.lock() else {
+        let Ok(mut conn) = self.conn.lock() else {
             error!("Logger lock poisoned");
             return;
         };
-        let cutoff = format!("-{RETENTION_DAYS} days");
-        for table in &[
-            "dns_queries",
-            "blocked_apps",
-            "bypass_attempts",
-            "service_events",
-        ] {
-            let sql = format!("DELETE FROM {table} WHERE timestamp < datetime('now', ?1)");
-            match conn.execute(&sql, params![cutoff]) {
-                Ok(n) if n > 0 => info!("Cleaned {n} old records from {table}"),
-                Err(e) => warn!("Cleanup failed for {table}: {e}"),
-                _ => {}
-            }
+        if let Err(e) = delete_old(&mut conn) {
+            warn!("Cleanup of old records failed: {e}");
         }
     }
+}
+
+/// All or nothing, so no event is deleted without being counted.
+fn delete_old(conn: &mut Connection) -> Result<(), rusqlite::Error> {
+    let changes = conn.transaction()?;
+    let cutoff = format!("-{RETENTION_DAYS} days");
+    let mut dropped = 0;
+    for (table, never_sent) in NEVER_SENT {
+        let sql = format!("DELETE FROM {table} WHERE timestamp < datetime('now', ?1) RETURNING {never_sent}");
+        let deleted: Vec<i64> = changes.prepare(&sql)?.query_map([&cutoff], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        if !deleted.is_empty() {
+            info!("Cleaned {} old records from {table}", deleted.len());
+        }
+        dropped += deleted.iter().sum::<i64>();
+    }
+    changes.execute("DELETE FROM reports WHERE refused IS NOT NULL AND datetime(created_at) < datetime('now', ?1)", [&cutoff])?;
+    if dropped > 0 {
+        // The number must come first: NEVER_SENT reads it back.
+        let message = format!("{dropped} events were deleted before they could be sent, because they were older than {RETENTION_DAYS} days");
+        changes.execute("INSERT INTO service_events (event_type, message) VALUES ('events_dropped', ?1)", [message])?;
+    }
+    changes.commit()
 }
 
 static LOGGER: OnceLock<ActivityLogger> = OnceLock::new();
@@ -364,7 +441,70 @@ mod tests {
         let logger = ActivityLogger { conn: Mutex::new(conn) };
         logger.log_blocked_app("new.exe", "blocked exe name");
         logger.cleanup_old_records();
-        assert_eq!(logger.pending_uploads(10).len(), 2);
+        let pending = logger.pending_uploads(10);
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().all(|log| log.id.len() == 32) && pending[0].id != pending[1].id);
+    }
+
+    #[test]
+    fn an_event_keeps_its_id_when_it_is_sent_again() {
+        let logger = ActivityLogger::in_memory();
+        logger.log_dns_query("bad.example", "1", "Adult", true);
+        logger.log_blocked_app("game.exe", "blocked exe name");
+        logger.log_noted_attempt(1_800_000_000, "filter_ended", "ended");
+        logger.log_service_event("pause", "Paused");
+        let ids = || logger.pending_uploads(10).iter().map(|log| serde_json::to_value(log).unwrap()["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let first = ids();
+        assert!(first.iter().all(|id| id.len() == 32 && id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))), "{first:?}");
+        assert_eq!(first.iter().collect::<std::collections::HashSet<_>>().len(), 4);
+        // What every start does.
+        ActivityLogger::create_tables(&logger.conn.lock().unwrap()).unwrap();
+        assert_eq!(ids(), first);
+    }
+
+    #[test]
+    fn events_that_were_never_sent_are_counted_when_they_are_deleted() {
+        let logger = ActivityLogger::in_memory();
+        let age = |sql: &str| logger.conn.lock().unwrap().execute_batch(sql).unwrap();
+        let events = || logger.pending_uploads(10).into_iter().map(|log| (log.event_type, log.details)).collect::<Vec<_>>();
+        logger.log_service_event("resume", "sent long ago");
+        logger.mark_uploaded(&logger.pending_uploads(10));
+        logger.log_dns_query("bad.example", "1", "Adult", true);
+        logger.log_dns_query("allowed.example", "1", "", false);
+        logger.log_blocked_app("game.exe", "blocked exe name");
+        age("UPDATE service_events SET timestamp = datetime('now', '-31 days');
+            UPDATE dns_queries SET timestamp = datetime('now', '-31 days');
+            UPDATE blocked_apps SET timestamp = datetime('now', '-31 days');");
+        logger.log_service_event("pause", "new");
+        logger.cleanup_old_records();
+        let kept = events();
+        assert_eq!(kept[0], ("pause".into(), "new".into()));
+        assert_eq!(kept[1].0, "events_dropped");
+        assert!(kept[1].1.starts_with("2 events "), "{}", kept[1].1);
+        logger.cleanup_old_records();
+        assert_eq!(events(), kept, "nothing more was deleted");
+
+        // Offline for another month: the first count is not lost with its event.
+        age("UPDATE service_events SET timestamp = datetime('now', '-31 days');");
+        logger.cleanup_old_records();
+        let kept = events();
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].1.starts_with("3 events "), "{}", kept[0].1);
+    }
+
+    #[test]
+    fn a_refused_report_is_kept_for_30_days_but_not_sent_again() {
+        let logger = ActivityLogger::in_memory();
+        let report = |id: &str, created_at: String| Report { id: id.into(), created_at, kind: "other".into(), ..Default::default() };
+        let now = chrono::Utc::now();
+        logger.save_report(&report("new", now.to_rfc3339()));
+        logger.save_report(&report("old", (now - chrono::Duration::days(31)).to_rfc3339()));
+        logger.save_report(&report("waiting", (now - chrono::Duration::days(31)).to_rfc3339()));
+        logger.mark_report_refused("new", "Not a valid report");
+        logger.mark_report_refused("old", "Not a valid report");
+        logger.cleanup_old_records();
+        assert_eq!(logger.refused_reports(), [RefusedReport { created_at: now.to_rfc3339(), reason: "Not a valid report".into() }]);
+        assert_eq!(logger.unsent_reports().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["waiting"]);
     }
 
     #[test]

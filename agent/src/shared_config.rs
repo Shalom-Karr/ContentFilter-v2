@@ -1,14 +1,31 @@
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use serde::Serialize;
 use tokio::sync::watch;
 use tracing::info;
 
 use crate::config::FilterConfig;
+use crate::dns::Manager;
+use crate::inspect;
+
+/// What keeps the current settings from working in full. The names must match workers/src/devices.ts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Problem {
+    /// In use, but not on disk, so a restart would bring the older settings back.
+    SettingsNotSaved,
+    Lists,
+    Pages,
+    Firewall,
+}
 
 pub struct SharedConfig {
     tx: watch::Sender<Arc<FilterConfig>>,
     applied: watch::Sender<String>,
+    problems: Mutex<BTreeSet<Problem>>,
+    lists: OnceLock<Arc<Manager>>,
 }
 
 impl SharedConfig {
@@ -16,6 +33,8 @@ impl SharedConfig {
         Self {
             tx: watch::Sender::new(Arc::new(initial)),
             applied: watch::Sender::new(String::new()),
+            problems: Mutex::default(),
+            lists: OnceLock::new(),
         }
     }
 
@@ -30,6 +49,33 @@ impl SharedConfig {
     pub fn update(&self, new_config: FilterConfig) {
         info!("Config updated, broadcasting to subsystems");
         self.tx.send_replace(Arc::new(new_config));
+    }
+
+    pub fn set_problem(&self, problem: Problem, there: bool) {
+        let mut problems = self.problems.lock().unwrap();
+        if there {
+            problems.insert(problem);
+        } else {
+            problems.remove(&problem);
+        }
+    }
+
+    pub fn problems(&self) -> BTreeSet<Problem> {
+        let mut problems = self.problems.lock().unwrap().clone();
+        if self.current().inspect_https && !inspect::is_active() {
+            problems.insert(Problem::Pages);
+        }
+        problems
+    }
+
+    /// Called once by the DNS filter, with the rules it answers from and keeps up to date.
+    pub fn set_lists(&self, lists: Arc<Manager>) {
+        let _ = self.lists.set(lists);
+    }
+
+    /// Whether the DNS filter blocks this site when it is not paused. None before it has its rules.
+    pub fn is_blocked(&self, site: &str) -> Option<bool> {
+        self.lists.get().map(|lists| !lists.is_watching() && lists.is_blocked(site).is_some())
     }
 
     /// Called by the DNS filter once it is answering with this revision.

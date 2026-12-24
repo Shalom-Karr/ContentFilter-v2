@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::watch;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 use windows_service::define_windows_service;
 use windows_service::service::{
     ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
@@ -52,21 +52,8 @@ fn run_service(_args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     // Before anything that could hang, so the watchdog knows to expect signs of life.
     let beat = Beat::create(AGENT_BEAT).inspect_err(|e| error!("No heartbeat: {e}")).ok();
 
-    let mut config = match FilterConfig::load_or_create() {
-        Ok(c) => {
-            info!("Config loaded (device_id: {})", c.device_id);
-            c
-        }
-        Err(e) => {
-            warn!("Config load/create failed ({e}), using safe defaults");
-            let mut c = FilterConfig::safe_defaults();
-            let _ = c.ensure_device_id();
-            c
-        }
-    };
-    if config.device_id.is_empty() {
-        let _ = config.ensure_device_id();
-    }
+    let config = FilterConfig::load_or_create();
+    info!("Config loaded (device_id: {})", config.device_id);
 
     lockdown::run_in_safe_mode();
     let shared = Arc::new(SharedConfig::new(config));

@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tracing::{debug, error, info};
 
@@ -27,15 +26,9 @@ pub async fn run(
     blocked_cache: Arc<BlockedDomainCache>,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    let listener = match TcpListener::bind("127.0.0.1:80").await {
-        Ok(l) => {
-            info!("Block page server listening on 127.0.0.1:80");
-            l
-        }
-        Err(e) => {
-            error!("Failed to bind block page server on :80: {e}");
-            return;
-        }
+    let listener = tokio::select! {
+        listener = super::listen("127.0.0.1:80", super::BIND_RETRY) => listener,
+        _ = shutdown.changed() => return,
     };
 
     loop {
@@ -44,10 +37,10 @@ pub async fn run(
                 match result {
                     Ok((stream, addr)) => {
                         debug!("Block page request from {addr}");
-                        let cfg = shared.current();
+                        let shared = shared.clone();
                         let p = pause.clone();
                         let bc = blocked_cache.clone();
-                        tokio::spawn(async move { serve(stream, &cfg, &p, &bc).await });
+                        tokio::spawn(async move { serve(stream, &shared, &p, &bc).await });
                     }
                     Err(e) => error!("Block page accept error: {e}"),
                 }
@@ -63,19 +56,19 @@ pub async fn run(
 /// Answers one request. Used for both plain HTTP and TLS connections.
 pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     mut stream: S,
-    config: &FilterConfig,
+    shared: &SharedConfig,
     pause: &PauseManager,
     blocked_cache: &BlockedDomainCache,
 ) {
     let Ok(Some(request)) = tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream)).await else {
         return;
     };
-    let response = respond(&request, config, pause, blocked_cache).await;
+    let response = respond(&request, shared, pause, blocked_cache).await;
     let _ = stream.write_all(response.as_bytes()).await;
     let _ = stream.shutdown().await;
 }
 
-async fn read_request<S: AsyncRead + Unpin>(stream: &mut S) -> Option<String> {
+pub(crate) async fn read_request<S: AsyncRead + Unpin>(stream: &mut S) -> Option<String> {
     let mut data = Vec::new();
     let mut chunk = [0u8; 4096];
     loop {
@@ -100,10 +93,11 @@ async fn read_request<S: AsyncRead + Unpin>(stream: &mut S) -> Option<String> {
 
 async fn respond(
     request: &str,
-    config: &FilterConfig,
+    shared: &SharedConfig,
     pause: &PauseManager,
     blocked_cache: &BlockedDomainCache,
 ) -> String {
+    let config = &*shared.current();
     let first_line = request.lines().next().unwrap_or("");
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("");
@@ -117,7 +111,7 @@ async fn respond(
     match (method, path) {
         ("POST", "/api/verify-pin") => handle_verify_pin(request, config),
         ("POST", "/api/pause") => handle_pause(request, config, pause).await,
-        ("GET", "/api/pause-status") => handle_pause_status(config, pause).await,
+        ("GET", "/api/pause-status") => handle_pause_status(raw_path, shared, pause).await,
         // Turning the filter back on needs no PIN.
         ("POST", "/api/resume") => {
             pause.cancel_pause().await;
@@ -252,8 +246,12 @@ async fn handle_pause(request: &str, config: &FilterConfig, pause: &PauseManager
     }
 }
 
-async fn handle_pause_status(config: &FilterConfig, pause: &PauseManager) -> String {
+async fn handle_pause_status(path: &str, shared: &SharedConfig, pause: &PauseManager) -> String {
+    let config = &*shared.current();
     let active = pause.is_paused().await;
+    // Any program can look a site up, so the answer tells nothing new. Null when it is not known.
+    let site = path.split_once("?site=").map(|(_, site)| report::site_name(site)).filter(|site| !site.is_empty());
+    let blocked = site.and_then(|site| shared.is_blocked(&site)).map(|blocked| blocked && !active);
     let remaining = pause.remaining_seconds().await;
     let resp = serde_json::json!({
         "paused": active,
@@ -262,6 +260,10 @@ async fn handle_pause_status(config: &FilterConfig, pause: &PauseManager) -> Str
         "inspecting": crate::inspect::is_active(),
         "device_id": config.device_id,
         "version": filter_release::VERSION,
+        "settings_received": !config.revision.is_empty(),
+        "problems": shared.problems(),
+        "blocked": blocked,
+        "refused_reports": crate::logging::logger().map(|logger| logger.refused_reports()).unwrap_or_default(),
         "max_pause_minutes": if config.pin_hash.is_some() && pin::check_permission(config, "pause") {
             config.max_pause_minutes
         } else {
@@ -459,8 +461,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_site_is_only_called_blocked_or_open_when_that_is_known() {
+        let (shared, pause) = (SharedConfig::new(FilterConfig::safe_defaults()), PauseManager::new());
+        let (shared, pause) = (&shared, &pause);
+        let ask = |query: &'static str| async move {
+            let request = format!("GET /api/pause-status{query} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+            let reply = respond(&request, shared, pause, &BlockedDomainCache::new()).await;
+            serde_json::from_str::<serde_json::Value>(extract_body(&reply)).unwrap()["blocked"].as_bool()
+        };
+        assert_eq!(ask("?site=bet.example").await, None, "the DNS filter has no rules yet");
+        let lists = Arc::new(crate::dns::Manager::new());
+        lists.add_blacklist("bet.example");
+        lists.add_whitelist("school.example");
+        shared.set_lists(lists.clone());
+        for query in ["", "?site=", "?site=localhost", "?site=10.0.0.5"] {
+            assert_eq!(ask(query).await, None, "{query}");
+        }
+        assert_eq!(ask("?site=www.bet.example").await, Some(true));
+        assert_eq!(ask("?site=news.example").await, Some(false));
+        lists.set_off_hours(true);
+        assert_eq!(ask("?site=news.example").await, Some(true));
+        lists.set_off_hours(false);
+        lists.set_whitelist_only(true);
+        assert_eq!((ask("?site=news.example").await, ask("?site=school.example").await), (Some(true), Some(false)));
+        lists.set_watch_only(true);
+        assert_eq!(ask("?site=bet.example").await, Some(false));
+        lists.set_watch_only(false);
+        pause.activate_pause(5).await.unwrap();
+        assert_eq!(ask("?site=bet.example").await, Some(false));
+    }
+
+    #[tokio::test]
+    async fn setup_can_see_what_does_not_work() {
+        let shared = SharedConfig::new(FilterConfig { inspect_https: true, ..FilterConfig::safe_defaults() });
+        shared.set_problem(crate::shared_config::Problem::Firewall, true);
+        let reply = handle_pause_status("/api/pause-status", &shared, &PauseManager::new()).await;
+        assert!(reply.contains(r#""problems":["pages","firewall"]"#), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn setup_can_see_whether_settings_arrived_from_the_server() {
+        for (revision, answer) in [("", r#""settings_received":false"#), ("r1", r#""settings_received":true"#)] {
+            let config = SharedConfig::new(FilterConfig { revision: revision.into(), ..FilterConfig::safe_defaults() });
+            assert!(handle_pause_status("/api/pause-status", &config, &PauseManager::new()).await.contains(answer));
+        }
+    }
+
+    #[tokio::test]
     async fn the_status_page_is_only_for_this_pc_and_resuming_needs_no_pin() {
-        let (config, pause, cache) = (FilterConfig::safe_defaults(), PauseManager::new(), BlockedDomainCache::new());
+        let (config, pause, cache) = (SharedConfig::new(FilterConfig::safe_defaults()), PauseManager::new(), BlockedDomainCache::new());
         let get = |host: &str| format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n");
         assert!(respond(&get("127.0.0.1"), &config, &pause, &cache).await.contains("Pause the filter"));
         assert!(respond(&get("bet.example"), &config, &pause, &cache).await.contains("Access Blocked"));
@@ -478,7 +527,7 @@ mod tests {
         let (mut client, server) = tokio::io::duplex(1024);
         let request = format!("GET / HTTP/1.1\r\nCookie: {}\r\nHost: bet.example\r\n\r\n", "x".repeat(9000));
 
-        let config = FilterConfig::safe_defaults();
+        let config = SharedConfig::new(FilterConfig::safe_defaults());
         let pause = PauseManager::new();
         let talk = async {
             client.write_all(request.as_bytes()).await.unwrap();

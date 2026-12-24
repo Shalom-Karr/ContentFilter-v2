@@ -119,7 +119,9 @@ Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and
 | V13 | 8: a broken update stopped new lookups for about three minutes, and no output shows the old version coming back | TODO. Limit for the next run: lookups work again within 2 minutes, and the dashboard names the version that came back. VM |
 | V14 | Owners could be denied, suspended or activated through the partner routes; suspend and activate left no audit entry | DONE, 1 test that fails before |
 | V15 | No limit on site requests and event uploads of one PC | DONE, 1 test that fails before. There is no limit on uploads per hour |
-| V16 | Wrong PIN tries are forgotten when the PC restarts | DOING |
-| V17 | The saved DNS servers are deleted even when putting them back failed | DOING |
-| V18 | Checked and not a fault: the list of banks loads (it is in the signed release, and without it no page is read); a page can only reach the block page's addresses under its own name; a new key for each block page certificate costs little and nothing is kept | WON'T |
+| V16 | Wrong PIN tries were forgotten when the PC restarted | DOING. 1 test that fails before. VM: a real restart |
+| V17 | The saved DNS servers were deleted even when putting them back failed | DONE, 1 test that fails before |
+| V19 | Second look at the fixes: planted files, old settings before a new activation, a faked status, other products' proxy policies, setup run twice, ports taken at the start | DOING. A unit test for each that fails before. VM |
+| V20 | Not checked who owns DNS port 53 during an update; setup closed in its very last step can leave the tray entry or extension missing | TODO |
+| V18 | Checked and not a fault: the list of banks loads (it is in the signed release, and without it no page is read); a website cannot point its own name at this PC, because such answers are refused and tested; a new key for each block page certificate costs little and nothing is kept | WON'T |
 | V12 | 60: one record per release | TODO with the 0.5.0 release |

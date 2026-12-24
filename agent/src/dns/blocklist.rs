@@ -100,18 +100,26 @@ impl BlocklistManager {
 
     /// Load all blocklist files from a directory.
     /// Files are matched to categories by filename (e.g. "adult.txt" -> Adult).
-    pub fn load_directory(&self, dir: &Path, enabled: &[FilterCategory]) {
+    /// Returns whether every category has a list with something in it.
+    pub fn load_directory(&self, dir: &Path, enabled: &[FilterCategory]) -> bool {
+        let mut complete = true;
         *self.adult.write().unwrap() = enabled.contains(&FilterCategory::Adult);
         for category in enabled {
             let filename = category_filename(*category);
             let path = dir.join(filename);
+            let mut count = 0;
             if path.exists() {
                 match self.load_file(*category, &path) {
-                    Ok(n) => info!(category = ?category, count = n, "Loaded blocklist"),
+                    Ok(n) => {
+                        info!(category = ?category, count = n, "Loaded blocklist");
+                        count = n;
+                    }
                     Err(e) => warn!(category = ?category, error = %e, "Failed to load blocklist"),
                 }
             }
+            complete &= count > 0;
         }
+        complete
     }
 
     /// Load a blocklist file for a category. One domain per line.
@@ -450,6 +458,20 @@ mod tests {
         for site in ["urlhaus.abuse.ch", "bazaar.abuse.ch", "any.run", "virusshare.com", "hybrid-analysis.com"] {
             assert!(manager.is_blocked(site).is_none(), "{site}");
         }
+    }
+
+    #[test]
+    fn a_category_without_a_usable_list_is_noticed() {
+        let dir = std::env::temp_dir().join(format!("lists-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let complete = || BlocklistManager::new().load_directory(&dir, &[FilterCategory::Chat, FilterCategory::Proxy]);
+        std::fs::write(dir.join("proxy.txt"), "vpn.example").unwrap();
+        assert!(!complete(), "chat.txt is missing");
+        std::fs::write(dir.join("chat.txt"), "# nothing\n").unwrap();
+        assert!(!complete(), "chat.txt is empty");
+        std::fs::write(dir.join("chat.txt"), "chat.example").unwrap();
+        assert!(complete());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

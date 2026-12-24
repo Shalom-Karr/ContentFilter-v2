@@ -16,7 +16,7 @@ use crate::config::FilterConfig;
 use crate::lists;
 use crate::pause::PauseManager;
 use crate::registry::changes::{LOOK_ANYWAY, SETTLE};
-use crate::shared_config::SharedConfig;
+use crate::shared_config::{Problem, SharedConfig};
 use crate::wfp::gate;
 use blocklist::BlocklistManager;
 use server::DnsServer;
@@ -32,7 +32,7 @@ const SCHEDULE_CHECK_INTERVAL: Duration = Duration::from_secs(10);
 const SERVER_RETRY_DELAY: Duration = Duration::from_secs(5);
 const LIST_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
-fn build_blocklist(config: &FilterConfig) -> BlocklistManager {
+fn build_blocklist(shared: &SharedConfig, config: &FilterConfig) -> BlocklistManager {
     let blocklist = BlocklistManager::new();
     blocklist.set_whitelist_only(config.whitelist_only);
     blocklist.set_watch_only(config.watch_only);
@@ -55,7 +55,8 @@ fn build_blocklist(config: &FilterConfig) -> BlocklistManager {
         blocklist.add_blacklist(domain);
     }
 
-    blocklist.load_directory(Path::new(LISTS_DIR), &config.categories);
+    let complete = blocklist.load_directory(Path::new(LISTS_DIR), &config.categories);
+    shared.set_problem(Problem::Lists, !complete);
     blocklist.block_encrypted_dns();
 
     info!(
@@ -78,7 +79,8 @@ pub async fn run(
     info!("DNS filter starting (upstream: {})", config.dns_upstream);
 
     // Lists cached on disk are enough to start; waiting for downloads would leave the PC without DNS.
-    let blocklist = Arc::new(build_blocklist(&config));
+    let blocklist = Arc::new(build_blocklist(&shared, &config));
+    shared.set_lists(blocklist.clone());
     let server = |addr: &str| {
         let addr: SocketAddr = addr.parse().unwrap();
         let (lists, cache, pause) = (blocklist.clone(), blocked_cache.clone(), pause.clone());
@@ -174,7 +176,7 @@ async fn keep_policy_current(shared: &SharedConfig, blocklist: &BlocklistManager
         let config = config_rx.borrow_and_update().clone();
         let asked = config.update_requested != last_request;
         let watched = blocklist.is_watching();
-        blocklist.replace_with(build_blocklist(&config));
+        blocklist.replace_with(build_blocklist(shared, &config));
         if watched && !config.watch_only {
             gate::forget_all();
         }
@@ -185,7 +187,7 @@ async fn keep_policy_current(shared: &SharedConfig, blocklist: &BlocklistManager
             changed = refresh_lists(&config, asked) => {
                 last_request = config.update_requested.clone();
                 if changed {
-                    blocklist.replace_with(build_blocklist(&config));
+                    blocklist.replace_with(build_blocklist(shared, &config));
                     forget_old_answers(pause, blocklist).await;
                 }
             }

@@ -8,13 +8,11 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::ServerConfig;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio_rustls::LazyConfigAcceptor;
 use tracing::{debug, error, info, warn};
 
 use super::ca_store::{validity, CaStore};
-use crate::config::FilterConfig;
 use crate::dns::BlockedDomainCache;
 use crate::pause::PauseManager;
 use crate::shared_config::SharedConfig;
@@ -214,15 +212,10 @@ pub async fn run_tls_block_page(
 ) {
     let Some(ca) = authority() else { return };
 
-    let listener = match TcpListener::bind("127.0.0.1:443").await {
-        Ok(l) => l,
-        Err(e) => {
-            warn!("Cannot bind TLS block page on :443: {e}");
-            return;
-        }
+    let listener = tokio::select! {
+        listener = super::listen("127.0.0.1:443", super::BIND_RETRY) => listener,
+        _ = shutdown_rx.changed() => return,
     };
-
-    info!("TLS block page listening on 127.0.0.1:443");
 
     loop {
         tokio::select! {
@@ -233,9 +226,9 @@ pub async fn run_tls_block_page(
                         let ca = ca.clone();
                         let bc = blocked_cache.clone();
                         let pm = pause.clone();
-                        let cfg = shared.current();
+                        let shared = shared.clone();
                         tokio::spawn(async move {
-                            if let Err(e) = handle_tls_connection(stream, &ca, &cfg, &pm, &bc).await {
+                            if let Err(e) = handle_tls_connection(stream, &ca, &shared, &pm, &bc).await {
                                 debug!("TLS connection error: {e}");
                             }
                         });
@@ -254,7 +247,7 @@ pub async fn run_tls_block_page(
 async fn handle_tls_connection<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     ca: &CaAuthority,
-    config: &FilterConfig,
+    shared: &SharedConfig,
     pause: &PauseManager,
     blocked_cache: &BlockedDomainCache,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -268,14 +261,14 @@ async fn handle_tls_connection<S: AsyncRead + AsyncWrite + Unpin>(
     let tls_config = ca.server_config(&domain)?;
 
     let tls_stream = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake.into_stream(tls_config)).await??;
-    super::server::serve(tls_stream, config, pause, blocked_cache).await;
+    super::server::serve(tls_stream, shared, pause, blocked_cache).await;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::FilterCategory;
+    use crate::config::{FilterCategory, FilterConfig};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// Opens a blocked site in a client that trusts only this certificate.
@@ -292,7 +285,7 @@ mod tests {
 
         let cache = BlockedDomainCache::new();
         cache.record("bet.example", FilterCategory::Gambling);
-        let config = FilterConfig::safe_defaults();
+        let config = SharedConfig::new(FilterConfig::safe_defaults());
         let pause = PauseManager::new();
         let (client, server) = tokio::io::duplex(64 * 1024);
 

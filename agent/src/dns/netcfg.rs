@@ -1,6 +1,7 @@
 use std::collections::btree_map::{BTreeMap, Entry};
 use std::ffi::c_void;
 use std::net::Ipv4Addr;
+use std::path::Path;
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -68,7 +69,7 @@ pub fn redirect_all_adapters() -> Vec<String> {
                 continue;
             }
             // The saved file must hold the original before it is overwritten, in case we crash.
-            let mut backup = saved_backup();
+            let mut backup = saved_backup(Path::new(BACKUP_PATH));
             let key = format!("{}/{}", family.name, adapter.id);
             if let Entry::Vacant(original) = backup.entry(key) {
                 original.insert(current.clone());
@@ -88,27 +89,24 @@ pub fn redirect_all_adapters() -> Vec<String> {
     changes
 }
 
-fn restore_all_adapters() {
-    let backup = saved_backup();
-    let adapters = connected_adapters();
-    for (n, family) in FAMILIES.iter().enumerate() {
-        for id in adapter_ids(family) {
-            if name_server(family, &id).as_deref() != Some(family.local) {
-                continue;
-            }
-            let original = backup.get(&format!("{}/{id}", family.name)).map(String::as_str).unwrap_or("");
-            // Covers adapters that are unplugged right now, which netsh cannot change.
-            write_name_server(family, &id, original);
-            let index = adapters.iter().find(|a| a.id.eq_ignore_ascii_case(&id)).map_or(0, |a| a.index[n]);
-            if index != 0 {
-                if let Err(e) = set_dns(family, index, &split_servers(original)) {
-                    error!(adapter = %id, family = family.name, error = %e, "Failed to restore DNS");
-                }
-            }
-        }
+/// Adapters that point at the filter, as an index into FAMILIES and an id.
+fn redirected_adapters() -> Vec<(usize, String)> {
+    let ids = FAMILIES.iter().enumerate().flat_map(|(n, family)| adapter_ids(family).into_iter().map(move |id| (n, id)));
+    ids.filter(|(n, id)| name_server(&FAMILIES[*n], id).as_deref() == Some(FAMILIES[*n].local)).collect()
+}
+
+/// Returns true if every adapter was restored. Until then the saved servers stay, for another try.
+fn restore_adapters(saved: &Path, redirected: &[(usize, String)], restore: impl Fn(usize, &str, &str) -> bool) -> bool {
+    let backup = saved_backup(saved);
+    let mut ok = true;
+    for (n, id) in redirected {
+        let original = backup.get(&format!("{}/{id}", FAMILIES[*n].name)).map(String::as_str).unwrap_or("");
+        ok &= restore(*n, id, original);
     }
-    let _ = std::fs::remove_file(BACKUP_PATH);
-    flush_cache();
+    if ok {
+        let _ = std::fs::remove_file(saved);
+    }
+    ok
 }
 
 /// Windows remembers answers for minutes, so it must forget them when the rules change.
@@ -118,14 +116,25 @@ pub fn flush_cache() {
 
 /// Used by uninstall, after the service has stopped. Returns true if no adapter still points at us.
 pub fn cleanup() -> bool {
-    restore_all_adapters();
-    !FAMILIES
-        .iter()
-        .any(|f| adapter_ids(f).iter().any(|id| name_server(f, id).as_deref() == Some(f.local)))
+    let adapters = connected_adapters();
+    let restored = restore_adapters(Path::new(BACKUP_PATH), &redirected_adapters(), |n, id, original| {
+        let family = &FAMILIES[n];
+        let index = adapters.iter().find(|a| a.id.eq_ignore_ascii_case(id)).map_or(0, |a| a.index[n]);
+        if index != 0 {
+            if let Err(e) = set_dns(family, index, &split_servers(original)) {
+                error!(adapter = %id, family = family.name, error = %e, "Failed to restore DNS");
+            }
+        }
+        // Last, so every server is there even if netsh failed halfway. Also covers adapters that are
+        // unplugged right now, which netsh cannot change.
+        write_name_server(family, id, original)
+    });
+    flush_cache();
+    restored && redirected_adapters().is_empty()
 }
 
-fn saved_backup() -> Backup {
-    std::fs::read_to_string(BACKUP_PATH).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+fn saved_backup(path: &Path) -> Backup {
+    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
 fn save_backup(backup: &Backup) -> std::io::Result<()> {
@@ -261,7 +270,7 @@ fn adapter_value(family: &Family, id: &str, value: &str) -> Option<String> {
     result.is_ok().then(|| String::from_utf16_lossy(&data[..end]))
 }
 
-fn write_name_server(family: &Family, id: &str, value: &str) {
+fn write_name_server(family: &Family, id: &str, value: &str) -> bool {
     let key = wide(&format!(r"{}\{id}", family.key));
     let data = wide(value);
     let result = unsafe {
@@ -277,6 +286,7 @@ fn write_name_server(family: &Family, id: &str, value: &str) {
     if result.is_err() {
         error!(adapter = %id, family = family.name, code = result.0, "Failed to write DNS setting");
     }
+    result.is_ok()
 }
 
 #[cfg(test)]
@@ -295,6 +305,27 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), CHANGED.notified()).await.unwrap();
             assert!(CancelMibChangeNotify2(handle).is_ok());
         }
+    }
+
+    #[test]
+    fn the_saved_servers_stay_until_every_adapter_is_restored() {
+        let saved = std::env::temp_dir().join(format!("dns-backup-test-{}.json", std::process::id()));
+        std::fs::write(&saved, r#"{ "ipv4/{A}": "9.9.9.9,8.8.8.8", "ipv4/{B}": "192.0.2.53" }"#).unwrap();
+        let redirected = [(0, "{A}".to_string()), (0, "{B}".to_string()), (1, "{A}".to_string())];
+        let tried = std::cell::RefCell::new(Vec::new());
+        let restore = |works: bool| {
+            let tried = &tried;
+            move |n: usize, id: &str, original: &str| {
+                tried.borrow_mut().push(format!("{n} {id} {original}"));
+                works || id != "{A}"
+            }
+        };
+        assert!(!restore_adapters(&saved, &redirected, restore(false)));
+        assert_eq!(tried.take(), ["0 {A} 9.9.9.9,8.8.8.8", "0 {B} 192.0.2.53", "1 {A} "], "one failure does not stop the others");
+        assert!(saved.exists(), "the PC's own servers are lost");
+        assert!(restore_adapters(&saved, &redirected[..1], restore(true)));
+        assert_eq!(tried.take(), ["0 {A} 9.9.9.9,8.8.8.8"]);
+        assert!(!saved.exists());
     }
 
     #[test]

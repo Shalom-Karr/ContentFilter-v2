@@ -31,6 +31,24 @@ const RETRY_FAILED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 struct Outcome {
     version: String,
     error: Option<String>,
+    /// Missing from older setup programs.
+    #[serde(default)]
+    event: Option<String>,
+}
+
+impl Outcome {
+    /// What the dashboard is told: the kind of event and its text.
+    fn describe(&self) -> (&'static str, String) {
+        let version = &self.version;
+        match (&self.error, self.event.as_deref()) {
+            (error, Some("update_unconfirmed")) => {
+                let why = error.as_ref().map(|e| format!(": {e}")).unwrap_or_default();
+                ("update_unconfirmed", format!("Version {version} did not work, and it is not confirmed that this PC is filtered{why}"))
+            }
+            (None, _) => ("updated", format!("Now on version {version}")),
+            (Some(e), _) => ("update_failed", format!("Version {version} did not work, version {VERSION} is back: {e}")),
+        }
+    }
 }
 
 enum Problem {
@@ -70,9 +88,9 @@ fn report_last_outcome() {
         return report("update_failed", "The update is not finished. It goes on when the PC starts again");
     }
     match last_outcome() {
-        Some(Outcome { version, error: None }) => report("updated", &format!("Now on version {version}")),
-        Some(Outcome { version, error: Some(e) }) => {
-            report("update_failed", &format!("Version {version} did not work, version {VERSION} is back: {e}"))
+        Some(outcome) => {
+            let (kind, text) = outcome.describe();
+            report(kind, &text);
         }
         None => report("update_failed", "The update stopped before it finished"),
     }
@@ -182,5 +200,24 @@ async fn follow(shared: &SharedConfig) {
             Err(Problem::Failed(e)) => warn!("Update check failed: {e}"),
         }
         next = tokio::time::Instant::now() + CHECK_INTERVAL;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_update_that_could_not_be_checked_is_not_called_undone() {
+        let told = |json: &str| serde_json::from_str::<Outcome>(json).unwrap().describe();
+        let (kind, text) = told(r#"{ "version": "9.0.0", "error": "no internet", "event": "update_unconfirmed" }"#);
+        assert_eq!(kind, "update_unconfirmed");
+        assert!(text.contains("no internet") && !text.contains("is back"), "{text}");
+        assert_eq!(told(r#"{ "version": "9.0.0", "error": null, "event": "update_unconfirmed" }"#).0, "update_unconfirmed");
+
+        assert_eq!(told(r#"{ "version": "9.0.0", "error": null }"#), ("updated", "Now on version 9.0.0".into()));
+        let (kind, text) = told(r#"{ "version": "9.0.0", "error": "crashed" }"#);
+        assert!(kind == "update_failed" && text.contains("is back"), "{text}");
+        assert_eq!(told(r#"{ "version": "9.0.0", "error": "crashed", "event": "update_failed" }"#).0, "update_failed");
     }
 }

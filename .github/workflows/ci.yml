@@ -20,13 +20,15 @@ jobs:
             target
           key: windows-cargo-${{ hashFiles('**/Cargo.toml', 'Cargo.lock') }}
           restore-keys: windows-cargo-
+      - name: Lints
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Unit tests
         run: cargo test --locked --workspace
       - name: Build agent, watchdog, tray and installer
         run: cargo build --locked --release --workspace
       - uses: actions/upload-artifact@v4
         with:
-          name: unsigned-binaries
+          name: test-binaries
           path: target/release/*.exe
           if-no-files-found: error
 

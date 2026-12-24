@@ -204,7 +204,7 @@ Page content is neither stored nor logged. The certificates of the 1000 sites us
 
 ### Category lists
 
-The agent takes the lists from our signed channel: `lists.json` (version, and SHA-384 of each file) and `lists.json.sig`, next to the program updates and signed with the same key (`agent/src/lists.rs`). It checks every 6 hours and when "Check for updates" is pressed, and downloads only lists that changed and are in use. A bad signature, a changed file or an older version is refused and the current lists stay. Until a first signed set is published, the agent collects the lists from the public sources itself.
+The agent takes the lists from our signed channel: `lists.json` (version, and SHA-384 of each file) and `lists.json.sig`, next to the program updates and signed with the same key (`agent/src/lists.rs`). It checks every 6 hours and when "Check for updates" is pressed, and downloads only lists that changed and are in use. A bad signature, a changed file or an older version is refused and the current lists stay. The signature is kept next to the list and checked every time it is read, so a planted `lists.json` counts as none. Until a first signed set is published, the agent collects the lists from the public sources itself.
 
 To publish new lists:
 
@@ -383,7 +383,7 @@ Prevents bypassing the filter by changing system network settings.
 2. **When something under `HKLM\SOFTWARE\Policies` changes**, Windows tells the agent, which compares the browser policies a second later. It also looks every 15 seconds by itself. The hosts file is read every 3 seconds
 3. **If changed:** revert immediately by writing the known-good values back. Values that are already right are not written or logged
 4. **Hosts file:** stored as a SHA-256 hash + content backup in memory; if the hash changes, the file is overwritten with the backup
-5. **Proxy settings** are policies written every 10 seconds, so there is nothing per user to watch. A PC that needs a proxy to reach the internet must have it set for the whole PC by an administrator. Uninstalling removes the policies
+5. **Proxy settings** are policies written every 10 seconds, so there is nothing per user to watch. A PC that needs a proxy to reach the internet must have it set for the whole PC by an administrator. Uninstalling removes the policies. While page checking is off, a complete proxy policy of another product stays as it is. Turning page checking on replaces it, and turning it off does not bring it back
 
 The watchdog also puts back the hosts file, on its own. It does not watch the registry.
 
@@ -394,7 +394,7 @@ The agent's `dns::netcfg` module handles Windows adapter DNS:
 1. **When an adapter or a DNS setting changes**, Windows tells the agent (`NotifyIpInterfaceChange` and `RegNotifyChangeKeyValue`), and a second later, or every 15 seconds in any case, it checks that every connected adapter uses the filter for IPv4 and IPv6, and corrects any that does not. This covers networks joined later and settings changed by hand. No other component sets DNS.
 2. **Before the first change** to an adapter, its original setting is saved to `C:\ProgramData\ContentFilter\dns_backup.json`
 3. **When the service stops**, adapters keep pointing at the filter. Without it running there is no DNS, so the PC has no internet rather than an unfiltered one
-4. **On uninstall:** every adapter that points at the filter gets its original setting back, or automatic DNS if none was saved. Adapters that are unplugged are restored too.
+4. **On uninstall:** every adapter that points at the filter gets its original setting back, or automatic DNS if none was saved. Adapters that are unplugged are restored too. The saved settings are deleted only when every one was put back, so uninstalling can be tried again.
 
 ---
 
@@ -560,9 +560,9 @@ Versions before 0.5.0 wrote `config.enc`, encrypted with a key made from the ser
 ### Plaintext fallback
 
 The installer writes `config.json` (plaintext) to the install directory. On first boot, the agent:
-1. Tries to load `config.enc`, then `config.dat` (encrypted config)
-2. If both are missing or cannot be read, tries `config.json` (plaintext from installer), encrypts it and deletes the plaintext file
-3. If that is missing too, reads `config-copy.dat`, the last settings that could be read, encrypted the same way
+1. Reads `config.json` if there is one, because it is the newest activation. It is deleted only after the encrypted file was saved
+2. Otherwise reads `config.enc`, then `config.dat` (encrypted config)
+3. If none of these can be read, reads `config-copy.dat`, the last settings that could be read, encrypted the same way
 
 This bridges the gap between installer (writes plaintext) and agent (reads encrypted).
 
@@ -655,16 +655,17 @@ The activation key works for one PC. Setup makes the device token itself and sav
 
 ### What the installer does
 
-0. **Activate device** — POST to `/api/devices/activate`, get device_id, account_id and device_token
-1. **Create install directory** — `C:\Program Files\ShalomKarr Filter\`
-2. **Write config** — `config.json` with device_id, account_id, device_token, api_endpoint
-3. **Download programs** — agent, watchdog and tray from the latest GitHub release, checked against the signed `update.json`, into the install directory
-4. **First gambling list** — Writes the 10 sites of `blocklists/gambling.txt` to `C:\ProgramData\ContentFilter\blocklists\`. It matters only until the agent has downloaded the full lists, or while it cannot. The DNS server the agent asks (1.1.1.3) already blocks adult and malware sites, but not gambling
-5. **Install services** — `sc.exe create` for both services as LocalSystem, auto-start
-6. **Start services** — `sc.exe start` for both
-7. **Register uninstaller** — Writes to `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter` for Add/Remove Programs
-8. **Create Start Menu shortcut** — Dashboard `.url` shortcut in Start Menu
-9. **Register tray app** — Adds `ShalomKarrFilterTray.exe` to `HKLM\...\Run` for auto-start at login
+0. **Check the PC** — setup stops if the filter is already installed. On a new PC it locks `C:\ProgramData\ContentFilter` and deletes what was there before, without following links, except its own saved token
+1. **Activate device** — POST to `/api/devices/activate`, get device_id, account_id and device_token
+2. **Create install directory** — `C:\Program Files\ShalomKarr Filter\`
+3. **Write config** — `config.json` with device_id, account_id, device_token, api_endpoint
+4. **Download programs** — agent, watchdog and tray from the latest GitHub release, checked against the signed `update.json`, into the install directory
+5. **First gambling list** — Writes the 10 sites of `blocklists/gambling.txt` to `C:\ProgramData\ContentFilter\blocklists\`. It matters only until the agent has downloaded the full lists, or while it cannot. The DNS server the agent asks (1.1.1.3) already blocks adult and malware sites, but not gambling
+6. **Install services** — `sc.exe create` for both services as LocalSystem, auto-start
+7. **Start services** — `sc.exe start` for both
+8. **Register uninstaller** — Writes to `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter` for Add/Remove Programs
+9. **Create Start Menu shortcut** — Dashboard `.url` shortcut in Start Menu
+10. **Register tray app** — Adds `ShalomKarrFilterTray.exe` to `HKLM\...\Run` for auto-start at login
 
 ### Uninstaller
 
@@ -701,7 +702,7 @@ The admin sets a PIN of 4 to 8 digits for each device via the dashboard. The PIN
 
 ### Temporary pause
 
-1. User opens the status page (`http://127.0.0.1/`, Start Menu or tray) and enters the PIN. Five wrong tries refuse all PINs for 1 minute, doubling each time up to 64
+1. User opens the status page (`http://127.0.0.1/`, Start Menu or tray) and enters the PIN. Five wrong tries refuse all PINs for 1 minute, doubling each time up to 64. The count is kept over a restart, in `pin-tries.dat`
 2. Selects pause duration (up to `max_pause_minutes` set by admin)
 3. Agent pauses DNS blocking for that duration (WFP rules stay active)
 4. Timer counts down; filtering resumes automatically, or at once with "Turn filter back on", which needs no PIN
@@ -925,8 +926,8 @@ A release is the four programs plus `update.json` (version and SHA-384 of each f
 2. It ignores versions that are not higher than its own, and refuses a list with a bad signature or a file that does not match. Refusals appear in the device activity as `update_rejected`.
 3. It downloads into the locked data folder and starts the new setup program with `/apply-update`.
 4. Setup keeps the old programs and puts the new files in place while the filter still runs. Only then does it restart the service. The agent hands its list of allowed addresses to the new version, so open calls and downloads are not cut.
-5. The new version has to show that it filters (`installer/src/health.rs`): it answers with its version and the same device ID, its DNS server blocks a name that is always blocked, and it reaches our server, twice, 15 seconds apart. In watch-only mode and during a pause the blocked name is not asked.
-6. It gets 90 seconds, and 5 minutes when it filters but nothing on the internet answers. On a PC without any network, a version that filters stays. Otherwise the old programs come back.
+5. The new version has to show that it filters (`installer/src/health.rs`): it answers with its version and the same device ID, its DNS server blocks a name that is always blocked, its firewall rules are in place, the second service runs, and it reaches our server, twice, 15 seconds apart. The answer must come from the agent service itself, not from another program on the same port. In watch-only mode and during a pause the blocked name is not asked.
+6. It gets 60 seconds when it does not answer at all, 90 seconds for any other fault, and 5 minutes when it filters but nothing on the internet answers. On a PC without any network, a version that filters stays. Otherwise the old programs come back.
 7. The old version has to pass the same check. If it does, the dashboard shows `update_failed`. If not, it shows `update_unconfirmed`: go and look at that PC. The version is not tried again for a day.
 
 New site names cannot be looked up while the service restarts.

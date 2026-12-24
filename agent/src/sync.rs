@@ -5,12 +5,12 @@ use serde::Deserialize;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 
-use crate::config::{FilterCategory, FilterConfig, Schedule};
+use crate::config::{ConfigError, FilterCategory, FilterConfig, Schedule};
 use crate::console::{self, RemoteCommand};
 use crate::dns::BlockedDomainCache;
-use crate::logging;
+use crate::logging::{self, ActivityLogger};
 use crate::pause::PauseManager;
-use crate::shared_config::SharedConfig;
+use crate::shared_config::{Problem, SharedConfig};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
 /// Someone is using the console, so do not make them wait half a minute for each answer.
@@ -19,6 +19,7 @@ const CONSOLE_OPEN: Duration = Duration::from_secs(3 * 60);
 const APPLY_TIMEOUT: Duration = Duration::from_secs(20);
 const LOG_INTERVAL: Duration = Duration::from_secs(60);
 const LOG_BATCH: usize = 100;
+const MAX_REASON: usize = 200;
 /// Without this, keeping the PC away from our server would keep watch-only mode on for good.
 const WATCH_WITHOUT_SERVER: Duration = Duration::from_secs(10 * 60);
 
@@ -103,11 +104,36 @@ pub fn http_client() -> reqwest::Client {
         .unwrap_or_default()
 }
 
-async fn fetch(client: &reqwest::Client, config: &FilterConfig, applied: &str, take_commands: bool) -> Result<SyncResponse, String> {
+/// What this PC says about itself. Older servers ignore the parts they do not know.
+async fn state(shared: &SharedConfig, pause: &PauseManager) -> serde_json::Value {
+    serde_json::json!({
+        "applied_revision": shared.applied_revision(),
+        "version": filter_release::VERSION,
+        "unprotected": crate::wfp::unprotected(),
+        "paused_until": pause.paused_until().await.map(|until| until.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+        "problems": shared.problems(),
+    })
+}
+
+/// Saves the policy in use when it is new, and after a failure again at every poll until it works.
+fn save_policy(shared: &SharedConfig, is_new: bool, save: impl Fn(&FilterConfig) -> Result<(), ConfigError>) {
+    if !is_new && !shared.problems().contains(&Problem::SettingsNotSaved) {
+        return;
+    }
+    let saved = save(&shared.current());
+    if let Err(e) = &saved {
+        error!("The policy is active but could not be saved, will retry: {e}");
+    }
+    shared.set_problem(Problem::SettingsNotSaved, saved.is_err());
+}
+
+async fn fetch(client: &reqwest::Client, config: &FilterConfig, state: &serde_json::Value, take_commands: bool) -> Result<SyncResponse, String> {
+    let mut body = state.clone();
+    body["take_commands"] = take_commands.into();
     let resp = client
         .post(format!("{}/api/devices/sync", config.api_endpoint))
         .bearer_auth(&config.device_token)
-        .json(&serde_json::json!({ "applied_revision": applied, "version": filter_release::VERSION, "take_commands": take_commands, "unprotected": crate::wfp::unprotected() }))
+        .json(&body)
         .send()
         .await
         .and_then(|r| r.error_for_status())
@@ -123,8 +149,10 @@ async fn sync_once(
     last_pause: &mut Option<String>,
     console_until: &mut Instant,
 ) -> Result<(), String> {
+    // Before asking the server, so that it also happens without internet.
+    save_policy(shared, false, FilterConfig::save);
     let config = shared.current();
-    let reported = shared.applied_revision();
+    let reported = state(shared, pause).await;
     let resp = fetch(client, &config, &reported, true).await?;
 
     if !resp.commands.is_empty() {
@@ -156,16 +184,18 @@ async fn sync_once(
                 logger.log_service_event(event, text);
             }
         }
-        if let Err(e) = updated.save() {
-            error!("Synced policy is active but could not be saved: {e}");
-        }
         shared.update(updated);
+        save_policy(shared, true, FilterConfig::save);
     }
 
     // Report success only once the DNS filter is really using the new policy.
     let wanted = shared.current().revision.clone();
-    if wanted != reported && shared.wait_applied(&wanted, APPLY_TIMEOUT).await {
-        fetch(client, &shared.current(), &wanted, false).await?;
+    let applied = reported["applied_revision"] != wanted && shared.wait_applied(&wanted, APPLY_TIMEOUT).await;
+    let now = state(shared, pause).await;
+    if now != reported {
+        fetch(client, &shared.current(), &now, false).await?;
+    }
+    if applied {
         info!(revision = %wanted, "Policy applied and confirmed");
     }
     Ok(())
@@ -218,8 +248,7 @@ fn without_server(config: &FilterConfig, unreachable: Duration) -> Option<Filter
     (config.watch_only && unreachable >= WATCH_WITHOUT_SERVER).then(|| FilterConfig { watch_only: false, ..config.clone() })
 }
 
-async fn upload_reports(client: &reqwest::Client, config: &FilterConfig) -> Result<(), String> {
-    let Some(logger) = logging::logger() else { return Ok(()) };
+async fn upload_reports(logger: &ActivityLogger, client: &reqwest::Client, config: &FilterConfig) -> Result<(), String> {
     for report in logger.unsent_reports() {
         let resp = client
             .post(format!("{}/api/devices/reports", config.api_endpoint))
@@ -229,9 +258,14 @@ async fn upload_reports(client: &reqwest::Client, config: &FilterConfig) -> Resu
             .await
             .map_err(|e| e.to_string())?;
         // Sending a report again cannot make the server accept one it called wrong.
-        if resp.status() != reqwest::StatusCode::BAD_REQUEST {
-            resp.error_for_status().map_err(|e| e.to_string())?;
+        if resp.status() == reqwest::StatusCode::BAD_REQUEST {
+            let answer: serde_json::Value = resp.json().await.unwrap_or_default();
+            let reason: String = answer["error"].as_str().unwrap_or("No reason given").chars().take(MAX_REASON).collect();
+            warn!("The server refused a problem report: {reason}");
+            logger.mark_report_refused(&report.id, &reason);
+            continue;
         }
+        resp.error_for_status().map_err(|e| e.to_string())?;
         logger.mark_report_sent(&report.id);
     }
     Ok(())
@@ -273,8 +307,10 @@ pub async fn run_log_upload(shared: Arc<SharedConfig>, shutdown_rx: &mut watch::
                 if let Err(e) = upload_logs(&client, &shared.current()).await {
                     warn!("Log upload failed, will retry: {e}");
                 }
-                if let Err(e) = upload_reports(&client, &shared.current()).await {
-                    warn!("A problem report could not be sent, will retry: {e}");
+                if let Some(logger) = logging::logger() {
+                    if let Err(e) = upload_reports(logger, &client, &shared.current()).await {
+                        warn!("A problem report could not be sent, will retry: {e}");
+                    }
                 }
             }
             _ = shutdown_rx.changed() => return,
@@ -282,9 +318,100 @@ pub async fn run_log_upload(shared: Arc<SharedConfig>, shutdown_rx: &mut watch::
     }
 }
 
+/// Gives every request this answer, and passes on what was asked.
+#[cfg(test)]
+pub(crate) async fn fake_server(status: &'static str, body: &'static str) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let (asked, requests) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            if let Some(request) = crate::blockpage::server::read_request(&mut stream).await {
+                let _ = asked.send(request);
+            }
+            let reply = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = stream.write_all(reply.as_bytes()).await;
+        }
+    });
+    (address, requests)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn client() -> reqwest::Client {
+        reqwest::Client::builder().no_proxy().build().unwrap()
+    }
+
+    #[test]
+    fn a_policy_that_could_not_be_saved_is_saved_later() {
+        let shared = SharedConfig::new(FilterConfig { revision: "r2".into(), ..FilterConfig::safe_defaults() });
+        let tries = std::cell::RefCell::new(Vec::new());
+        let save = |works: bool| {
+            let tries = &tries;
+            move |config: &FilterConfig| {
+                tries.borrow_mut().push(config.revision.clone());
+                if works { Ok(()) } else { Err(ConfigError::Io("disk full".into())) }
+            }
+        };
+        save_policy(&shared, true, save(false));
+        save_policy(&shared, false, save(false));
+        assert!(shared.problems().contains(&Problem::SettingsNotSaved));
+        save_policy(&shared, false, save(true));
+        assert!(shared.problems().is_empty());
+        save_policy(&shared, false, save(true));
+        assert_eq!(*tries.borrow(), ["r2"; 3], "retried with the same revision, and only until it worked");
+    }
+
+    #[tokio::test]
+    async fn the_server_hears_about_a_pause_and_every_problem() {
+        let shared = SharedConfig::new(FilterConfig::safe_defaults());
+        let pause = PauseManager::new();
+        let said = state(&shared, &pause).await;
+        assert!(said["paused_until"].is_null());
+        assert_eq!(said["problems"], serde_json::json!([]));
+
+        pause.activate_pause(5).await.unwrap();
+        shared.update(FilterConfig { inspect_https: true, ..FilterConfig::safe_defaults() });
+        for problem in [Problem::Firewall, Problem::Lists, Problem::SettingsNotSaved] {
+            shared.set_problem(problem, true);
+        }
+        let said = state(&shared, &pause).await;
+        assert_eq!(said["problems"], serde_json::json!(["settings_not_saved", "lists", "pages", "firewall"]));
+        let until: chrono::DateTime<chrono::Utc> = said["paused_until"].as_str().unwrap().parse().unwrap();
+        assert!((290..=300).contains(&(until - chrono::Utc::now()).num_seconds()));
+
+        pause.pause_until(chrono::Utc::now() - chrono::Duration::seconds(1)).await;
+        assert!(state(&shared, &pause).await["paused_until"].is_null(), "a pause that ran out is over");
+    }
+
+    #[tokio::test]
+    async fn a_pause_from_the_dashboard_is_confirmed_at_once() {
+        let answer = RESPONSE.replace("2026-01-01", "2999-01-01");
+        let (api_endpoint, mut asked) = fake_server("200 OK", answer.leak()).await;
+        // The revision the server answers with, so nothing is saved.
+        let shared = SharedConfig::new(FilterConfig { api_endpoint, revision: "r2".into(), ..FilterConfig::safe_defaults() });
+        shared.mark_applied("r2");
+        let (pause, blocked) = (Arc::default(), Arc::default());
+        sync_once(&client(), &shared, &pause, &blocked, &mut None, &mut Instant::now()).await.unwrap();
+        assert!(asked.try_recv().unwrap().contains(r#""paused_until":null"#));
+        let second = asked.try_recv().expect("the pause was not confirmed");
+        assert!(second.contains(r#""paused_until":"2999-01-01T00:00:00.000Z""#) && second.contains(r#""take_commands":false"#), "{second}");
+    }
+
+    #[tokio::test]
+    async fn a_report_the_server_refuses_is_kept_with_its_reason() {
+        let (api_endpoint, mut asked) = fake_server("400 Bad Request", r#"{"error":"Not a valid report"}"#).await;
+        let config = FilterConfig { api_endpoint, ..FilterConfig::safe_defaults() };
+        let logger = ActivityLogger::in_memory();
+        logger.save_report(&crate::report::Report { id: "r1".into(), created_at: "2026-12-23T10:00:00Z".into(), ..Default::default() });
+        upload_reports(&logger, &client(), &config).await.unwrap();
+        assert_eq!(logger.refused_reports().first().map(|r| r.reason.as_str()), Some("Not a valid report"));
+        upload_reports(&logger, &client(), &config).await.unwrap();
+        assert!(asked.try_recv().is_ok() && asked.try_recv().is_err(), "sent once and never again");
+    }
 
     #[test]
     fn watch_only_mode_ends_without_the_server_and_is_never_saved() {

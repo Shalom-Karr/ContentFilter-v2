@@ -69,6 +69,7 @@
       <button>Send report</button>
     </form>
     <p id="report-done" role="status"></p>
+    <div id="refused" role="status"></div>
   </section>
 </main>
 <script>
@@ -93,6 +94,17 @@
     show('pause', canPause && !s.paused && !watching);
     show('no-pause', !canPause && !s.paused && !watching);
     show('resume', s.paused);
+    var refused = (s.refused_reports || []).map(function(r) {
+      return 'Your report from ' + new Date(r.created_at).toLocaleString() + ' did not arrive. The server refused it: ' + r.reason + '. Write it again.';
+    });
+    if (get('refused').textContent !== refused.join('')) {
+      get('refused').replaceChildren.apply(get('refused'), refused.map(function(text) {
+        var line = document.createElement('p');
+        line.className = 'hint';
+        line.textContent = text;
+        return line;
+      }));
+    }
     if (get('minutes').dataset.max !== String(s.max_pause_minutes)) {
       var choices = [5, 15, 30, 60, 120].filter(function(m) { return m < s.max_pause_minutes; }).concat(s.max_pause_minutes);
       get('minutes').replaceChildren.apply(get('minutes'), choices.map(function(m) { return new Option(m + ' min', m); }));

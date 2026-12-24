@@ -124,6 +124,30 @@ pub(crate) fn create_and_write_dword(hive: HKEY, subkey: &str, value_name: &str,
     write_if_different(hive, subkey, value_name, REG_DWORD, &data.to_le_bytes())
 }
 
+/// The text or number of a value. None if there is none, or it is of another type.
+pub(crate) fn read_string(hive: HKEY, subkey: &str, value_name: &str) -> Option<String> {
+    let bytes = read(hive, subkey, value_name, RRF_RT_REG_SZ)?;
+    let text: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    Some(String::from_utf16_lossy(&text).trim_end_matches('\0').to_string())
+}
+
+pub(crate) fn read_dword(hive: HKEY, subkey: &str, value_name: &str) -> Option<u32> {
+    read(hive, subkey, value_name, RRF_RT_REG_DWORD)?.try_into().ok().map(u32::from_le_bytes)
+}
+
+fn read(hive: HKEY, subkey: &str, value_name: &str, kind: REG_ROUTINE_FLAGS) -> Option<Vec<u8>> {
+    let (subkey, value_name) = (to_wide(subkey), to_wide(value_name));
+    let get = |data: Option<*mut std::ffi::c_void>, size: &mut u32| unsafe {
+        RegGetValueW(hive, PCWSTR(subkey.as_ptr()), PCWSTR(value_name.as_ptr()), kind, None, data, Some(size)).ok().ok()
+    };
+    let mut size = 0;
+    get(None, &mut size)?;
+    let mut data = vec![0u8; size as usize];
+    get(Some(data.as_mut_ptr().cast()), &mut size)?;
+    data.truncate(size as usize);
+    Some(data)
+}
+
 fn write_if_different(hive: HKEY, subkey: &str, value_name: &str, kind: REG_VALUE_TYPE, data: &[u8]) -> Result<bool, RegError> {
     let (subkey, value_name) = (to_wide(subkey), to_wide(value_name));
     let (subkey, value_name) = (PCWSTR(subkey.as_ptr()), PCWSTR(value_name.as_ptr()));
@@ -179,7 +203,7 @@ fn log_bypass(attempt_type: &str, details: &str) {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A registry file that only this process sees, not the PC's registry.

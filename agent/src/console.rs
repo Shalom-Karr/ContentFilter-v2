@@ -33,32 +33,44 @@ pub fn start(
     blocked: Arc<BlockedDomainCache>,
 ) {
     tokio::spawn(async move {
-        for command in commands {
-            info!(command = %command.command, "Remote command");
-            if let Some(logger) = logging::logger() {
-                logger.log_service_event("remote_command", format!("{} {}", command.command, command.argument).trim());
-            }
-            let output = run(&command, &config, &pause, &blocked).await;
-            if let Err(e) = reply(&client, &config, &command.id, &output).await {
-                warn!("Could not send the result of a remote command: {e}");
-            }
-            if command.command == "restart-filter" {
-                // Windows starts the service again after a failure, not after a clean stop.
-                std::process::exit(content_filter_watchdog::ended::RESTART_EXIT);
-            }
+        if run_all(commands, &client, &config, &pause, &blocked).await {
+            // Windows starts the service again after a failure, not after a clean stop.
+            std::process::exit(content_filter_watchdog::ended::RESTART_EXIT);
         }
     });
 }
 
-async fn reply(client: &reqwest::Client, config: &FilterConfig, id: &str, output: &str) -> Result<(), reqwest::Error> {
-    client
+/// Returns true if the filter must restart. Commands after that one are answered but not run: the server
+/// hands each out once, so without an answer nobody would know.
+async fn run_all(commands: Vec<RemoteCommand>, client: &reqwest::Client, config: &FilterConfig, pause: &PauseManager, blocked: &BlockedDomainCache) -> bool {
+    let mut restarting = false;
+    for command in commands {
+        if restarting {
+            reply(client, config, &command.id, "Not run, because the filter restarted first. Send it again.").await;
+            continue;
+        }
+        info!(command = %command.command, "Remote command");
+        if let Some(logger) = logging::logger() {
+            logger.log_service_event("remote_command", format!("{} {}", command.command, command.argument).trim());
+        }
+        let output = run(&command, config, pause, blocked).await;
+        reply(client, config, &command.id, &output).await;
+        restarting = command.command == "restart-filter";
+    }
+    restarting
+}
+
+async fn reply(client: &reqwest::Client, config: &FilterConfig, id: &str, output: &str) {
+    let sent = client
         .post(format!("{}/api/devices/commands/{id}", config.api_endpoint))
         .bearer_auth(&config.device_token)
         .json(&serde_json::json!({ "output": output }))
         .send()
-        .await?
-        .error_for_status()
-        .map(drop)
+        .await
+        .and_then(|r| r.error_for_status());
+    if let Err(e) = sent {
+        warn!("Could not send the result of a remote command: {e}");
+    }
 }
 
 /// Must match COMMANDS in workers/src/commands.ts.
@@ -158,6 +170,18 @@ mod tests {
         let command: RemoteCommand = serde_json::from_str(r#"{ "id": "1", "command": "cmd /c calc" }"#).unwrap();
         let output = run(&command, &FilterConfig::safe_defaults(), &PauseManager::new(), &BlockedDomainCache::new()).await;
         assert!(output.contains("does not know"));
+    }
+
+    #[tokio::test]
+    async fn commands_after_a_restart_are_answered() {
+        let (api_endpoint, mut asked) = crate::sync::fake_server("200 OK", "{}").await;
+        let config = FilterConfig { api_endpoint, ..FilterConfig::safe_defaults() };
+        let commands = serde_json::from_str(r#"[{ "id": "1", "command": "restart-filter" }, { "id": "2", "command": "programs" }]"#).unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert!(run_all(commands, &client, &config, &PauseManager::new(), &BlockedDomainCache::new()).await);
+        assert!(asked.try_recv().unwrap().starts_with("POST /api/devices/commands/1 "));
+        let second = asked.try_recv().expect("the second command was lost");
+        assert!(second.starts_with("POST /api/devices/commands/2 ") && second.contains("Not run"), "{second}");
     }
 
     #[test]

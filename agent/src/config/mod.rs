@@ -7,7 +7,7 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use pbkdf2::pbkdf2_hmac;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 use windows::core::{BSTR, VARIANT};
 use windows::Win32::Foundation::RPC_E_TOO_LATE;
 use windows::Win32::System::Com::{
@@ -22,6 +22,9 @@ use windows::Win32::System::Wmi::{
 
 const CONFIG_DIR: &str = r"C:\ProgramData\ContentFilter";
 const CONFIG_FILE: &str = "config.dat";
+/// The last settings that could be read, for when the file above cannot.
+const COPY_FILE: &str = "config-copy.dat";
+const DAMAGED_FILE: &str = "config-damaged.dat";
 /// From versions before 0.5.0, encrypted with a key made from this PC's serial numbers.
 const OLD_CONFIG_FILE: &str = "config.enc";
 const PLAINTEXT_FILE: &str = "config.json";
@@ -183,12 +186,21 @@ impl FilterConfig {
         self.schedules.iter().any(|s| s.covers(day, minute))
     }
 
-    pub fn load() -> Result<Self, ConfigError> {
-        Self::load_from(Path::new(CONFIG_DIR))
-    }
-
     fn load_from(dir: &Path) -> Result<Self, ConfigError> {
-        // First, because it is only there while an update can still be undone, or after it was. The version
+        let mut problem = ConfigError::Missing;
+        // Written by setup for a new activation, so it is newer than anything left by an earlier install.
+        match Self::read_file(dir, PLAINTEXT_FILE) {
+            Ok(config) => {
+                config.keep_from(dir, PLAINTEXT_FILE);
+                return Ok(config);
+            }
+            Err(ConfigError::Missing) => {}
+            Err(e) => {
+                error!("{PLAINTEXT_FILE} cannot be read: {e}");
+                problem = e;
+            }
+        }
+        // Before the new file, because it is only there while an update can still be undone, or after it was. The version
         // that was put back may then have changed it.
         if dir.join(OLD_CONFIG_FILE).exists() {
             match Self::load_old(dir) {
@@ -198,32 +210,56 @@ impl FilterConfig {
                     }
                     return Ok(config);
                 }
-                Err(e) => warn!("The old config file cannot be read: {e}"),
-            }
-        }
-
-        let path = dir.join(CONFIG_FILE);
-        if path.exists() {
-            let json = crate::secret::read(&path).map_err(|e| ConfigError::Io(e.to_string()))?;
-            return serde_json::from_slice(&json).map_err(|e| ConfigError::Parse(e.to_string()));
-        }
-
-        let plain_path = dir.join(PLAINTEXT_FILE);
-        if plain_path.exists() {
-            let data = fs::read(&plain_path).map_err(|e| ConfigError::Io(e.to_string()))?;
-            let config: Self = serde_json::from_slice(&data).map_err(|e| ConfigError::Parse(e.to_string()))?;
-            // Losing encryption is recoverable; dropping the policy would silently unfilter the PC.
-            match config.save_to(dir) {
-                Ok(()) => {
-                    info!("Encrypted plaintext config from installer");
-                    let _ = fs::remove_file(&plain_path);
+                Err(e) => {
+                    warn!("The old config file cannot be read: {e}");
+                    problem = e;
                 }
-                Err(e) => warn!("Using plaintext config, encryption failed: {e}"),
             }
-            return Ok(config);
         }
 
-        Err(ConfigError::Io("No config file found".into()))
+        for name in [CONFIG_FILE, COPY_FILE] {
+            match Self::read_file(dir, name) {
+                Ok(config) => {
+                    config.keep_from(dir, name);
+                    return Ok(config);
+                }
+                Err(ConfigError::Missing) => {}
+                Err(e) => {
+                    error!("{name} cannot be read: {e}");
+                    problem = e;
+                }
+            }
+        }
+        Err(problem)
+    }
+
+    fn read_file(dir: &Path, name: &str) -> Result<Self, ConfigError> {
+        let path = dir.join(name);
+        let data = if name == PLAINTEXT_FILE { fs::read(path) } else { crate::secret::read(&path) };
+        let json = data.map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => ConfigError::Missing,
+            _ => ConfigError::Io(e.to_string()),
+        })?;
+        serde_json::from_slice(&json).map_err(|e| ConfigError::Parse(e.to_string()))
+    }
+
+    /// Brings the settings file and its copy in line with what was read from `name`.
+    fn keep_from(&self, dir: &Path, name: &str) {
+        if name == CONFIG_FILE {
+            return self.write_copy(dir);
+        }
+        if Self::read_file(dir, CONFIG_FILE).is_err() {
+            let _ = fs::rename(dir.join(CONFIG_FILE), dir.join(DAMAGED_FILE));
+        }
+        // Losing encryption is recoverable; dropping the policy would silently unfilter the PC.
+        if let Err(e) = self.save_to(dir) {
+            warn!("Using {name}, the settings file could not be written: {e}");
+        } else if name == PLAINTEXT_FILE {
+            info!("Encrypted plaintext config from installer");
+        }
+        if name == COPY_FILE {
+            crate::update::report("settings_restored", "The settings file was missing or damaged. The last good copy is in use");
+        }
     }
 
     fn load_old(dir: &Path) -> Result<Self, ConfigError> {
@@ -238,8 +274,33 @@ impl FilterConfig {
 
     fn save_to(&self, dir: &Path) -> Result<(), ConfigError> {
         fs::create_dir_all(dir).map_err(|e| ConfigError::Io(e.to_string()))?;
+        self.write_file(&dir.join(CONFIG_FILE))?;
+        self.write_copy(dir);
+        // Saved now, maybe with newer settings. A plain file of another activation is not ours to remove.
+        if Self::read_file(dir, PLAINTEXT_FILE).is_ok_and(|plain| plain.device_token == self.device_token) {
+            // The plain file goes last: until then it wins again at the next start.
+            for old in [OLD_CONFIG_FILE, PLAINTEXT_FILE] {
+                match fs::remove_file(dir.join(old)) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        warn!("Could not remove {old}: {e}");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn write_file(&self, path: &Path) -> Result<(), ConfigError> {
         let json = serde_json::to_vec(self).map_err(|e| ConfigError::Parse(e.to_string()))?;
-        crate::secret::write(&dir.join(CONFIG_FILE), &json).map_err(|e| ConfigError::Io(e.to_string()))
+        crate::secret::write(path, &json).map_err(|e| ConfigError::Io(e.to_string()))
+    }
+
+    fn write_copy(&self, dir: &Path) {
+        if let Err(e) = self.write_file(&dir.join(COPY_FILE)) {
+            warn!("Could not write the copy of the settings: {e}");
+        }
     }
 
     /// Call once this version will not be replaced by the previous one, which can only read the old file.
@@ -256,29 +317,36 @@ impl FilterConfig {
         }
     }
 
-    pub fn ensure_device_id(&mut self) -> Result<bool, ConfigError> {
-        if !self.device_id.is_empty() {
-            return Ok(false);
-        }
-        let fp = hardware_fingerprint()?;
-        self.device_id = fingerprint_to_device_id(&fp);
-        info!("Generated device_id from hardware fingerprint: {}", self.device_id);
-        self.save()?;
-        Ok(true)
+    pub fn load_or_create() -> Self {
+        Self::load_or_create_in(Path::new(CONFIG_DIR))
     }
 
-    pub fn load_or_create() -> Result<Self, ConfigError> {
-        match Self::load() {
-            Ok(c) => Ok(c),
-            Err(_) => {
-                let mut config = Self::safe_defaults();
-                let fp = hardware_fingerprint()?;
-                config.device_id = fingerprint_to_device_id(&fp);
-                config.save()?;
-                info!("Created new config with device_id: {}", config.device_id);
-                Ok(config)
+    fn load_or_create_in(dir: &Path) -> Self {
+        let (mut config, may_save) = match Self::load_from(dir) {
+            Ok(config) => (config, true),
+            Err(ConfigError::Missing) => (Self::safe_defaults(), true),
+            // Saving would put defaults over the only record of whose PC this is.
+            Err(e) => {
+                error!("No settings file can be read: {e}");
+                crate::update::report("settings_unreadable", "The settings and their copy cannot be read. Basic blocking is on, and the files were left as they are");
+                (Self::safe_defaults(), false)
+            }
+        };
+        if config.device_id.is_empty() {
+            match hardware_fingerprint() {
+                Ok(fingerprint) => {
+                    config.device_id = fingerprint_to_device_id(&fingerprint);
+                    info!("Generated device_id from hardware fingerprint: {}", config.device_id);
+                    if may_save {
+                        if let Err(e) = config.save_to(dir) {
+                            warn!("Could not save the new settings: {e}");
+                        }
+                    }
+                }
+                Err(e) => warn!("No device_id: {e}"),
             }
         }
+        config
     }
 }
 
@@ -304,6 +372,8 @@ fn fingerprint_to_device_id(fingerprint: &str) -> String {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
+    #[error("No config file found")]
+    Missing,
     #[error("IO: {0}")]
     Io(String),
     #[error("Parse: {0}")]
@@ -517,6 +587,86 @@ mod tests {
         fs::write(dir.join(CONFIG_FILE), "damaged").unwrap();
         FilterConfig::remove_old_file_in(&dir);
         assert_eq!(token(), "newer");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_activation_wins_over_what_an_earlier_install_left() {
+        let dir = std::env::temp_dir().join(format!("config-new-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let with_token = |token: &str| FilterConfig { device_token: token.into(), ..FilterConfig::safe_defaults() };
+        let json = |token: &str| serde_json::to_vec(&with_token(token)).unwrap();
+        let load = || FilterConfig::load_from(&dir).unwrap().device_token;
+        with_token("old").save_to(&dir).unwrap();
+        fs::write(dir.join(OLD_CONFIG_FILE), encrypt(&json("older"), &derive_key().unwrap())).unwrap();
+        fs::write(dir.join(PLAINTEXT_FILE), json("new")).unwrap();
+
+        // Saving fails while a folder is in the way. Nothing is lost, and the next start tries again.
+        let blocker = dir.join("config.new");
+        fs::create_dir(&blocker).unwrap();
+        assert_eq!(load(), "new");
+        assert!(dir.join(PLAINTEXT_FILE).exists() && dir.join(OLD_CONFIG_FILE).exists());
+        assert_eq!(FilterConfig::read_file(&dir, CONFIG_FILE).unwrap().device_token, "old");
+        fs::remove_dir(&blocker).unwrap();
+
+        assert_eq!(load(), "new");
+        assert!(!dir.join(PLAINTEXT_FILE).exists() && !dir.join(DAMAGED_FILE).exists());
+        assert_eq!(load(), "new", "nothing older comes back at the next start");
+        for name in [CONFIG_FILE, COPY_FILE] {
+            assert_eq!(FilterConfig::read_file(&dir, name).unwrap().device_token, "new");
+        }
+
+        // The first save failed, and a later one of newer settings worked.
+        fs::write(dir.join(PLAINTEXT_FILE), json("new")).unwrap();
+        FilterConfig { revision: "2".into(), ..with_token("new") }.save_to(&dir).unwrap();
+        assert_eq!(FilterConfig::load_from(&dir).unwrap().revision, "2");
+
+        fs::write(dir.join(PLAINTEXT_FILE), "cut sho").unwrap();
+        assert_eq!(load(), "new", "an unreadable plain file changes nothing");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn damaged_settings_come_back_from_the_copy_and_are_never_replaced_by_defaults() {
+        let dir = std::env::temp_dir().join(format!("config-copy-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let start = || FilterConfig::load_or_create_in(&dir);
+        let first = start();
+        assert!(!first.device_id.is_empty() && dir.join(CONFIG_FILE).exists(), "a first install saves its defaults");
+
+        let enrolled = FilterConfig { device_token: "token-of-this-pc".into(), ..first };
+        enrolled.save_to(&dir).unwrap();
+        fs::write(dir.join(CONFIG_FILE), "damaged").unwrap();
+        assert_eq!(start().device_token, "token-of-this-pc");
+        assert_eq!(fs::read(dir.join(DAMAGED_FILE)).unwrap(), b"damaged");
+        assert_eq!(FilterConfig::read_file(&dir, CONFIG_FILE).unwrap().device_token, "token-of-this-pc");
+
+        // Encrypted correctly, but not settings.
+        crate::secret::write(&dir.join(CONFIG_FILE), b"{}").unwrap();
+        assert_eq!(start().device_token, "token-of-this-pc");
+        fs::remove_file(dir.join(CONFIG_FILE)).unwrap();
+        assert_eq!(start().device_token, "token-of-this-pc");
+
+        // A PC from before there was a copy gets one at its first start.
+        fs::remove_file(dir.join(COPY_FILE)).unwrap();
+        start();
+        assert_eq!(FilterConfig::read_file(&dir, COPY_FILE).unwrap().device_token, "token-of-this-pc");
+
+        for name in [CONFIG_FILE, COPY_FILE] {
+            fs::write(dir.join(name), "damaged").unwrap();
+        }
+        let blocking = start();
+        assert_eq!((blocking.categories, blocking.device_token.as_str()), (FilterConfig::safe_defaults().categories, ""));
+        for name in [CONFIG_FILE, COPY_FILE] {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), b"damaged");
+        }
+
+        // Setup was run again: its file is newer than everything else.
+        enrolled.write_copy(&dir);
+        let again = FilterConfig { device_token: "new-token".into(), ..enrolled.clone() };
+        fs::write(dir.join(PLAINTEXT_FILE), serde_json::to_vec(&again).unwrap()).unwrap();
+        assert_eq!((start().device_token.as_str(), start().device_token.as_str()), ("new-token", "new-token"));
+        assert!(!dir.join(PLAINTEXT_FILE).exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 

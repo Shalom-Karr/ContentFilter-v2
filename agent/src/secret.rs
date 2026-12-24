@@ -2,7 +2,7 @@
 //! What keeps people out is the folder, which only SYSTEM may open. This helps when a file leaves it,
 //! for example in a backup or on a disk that is read in another PC.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 
 use windows::core::PCWSTR;
@@ -37,7 +37,10 @@ pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     };
     // A file cut short by a power loss could never be read again.
     let new = path.with_extension("new");
-    std::fs::write(&new, data)?;
+    let mut file = std::fs::File::create(&new)?;
+    file.write_all(&data)?;
+    file.sync_all()?;
+    drop(file);
     std::fs::rename(&new, path)
 }
 

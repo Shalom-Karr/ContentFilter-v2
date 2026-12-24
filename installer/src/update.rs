@@ -1,5 +1,5 @@
 //! Replaces the installed programs with the ones next to this file, started by the agent as SYSTEM.
-//! The old programs come back if the new ones cannot filter and reach the internet. A journal and a
+//! The old programs come back if the new ones do not filter or cannot reach the internet. A journal and a
 //! service that exists only during an update finish the work after a power loss.
 
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use content_filter_watchdog::files;
-use filter_release::{FILES, MANIFEST};
+use filter_release::FILES;
 use serde::{Deserialize, Serialize};
 use windows::core::HSTRING;
 use windows::Win32::System::Registry::{RegCloseKey, RegFlushKey, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ};
@@ -17,18 +17,24 @@ use windows_service::service::{
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 use windows_service::{define_windows_service, service_dispatcher};
 
-use crate::{reg_add, run_sc, set_recovery, stop_service, DATA_DIR, DOWNLOAD_BASE, INSTALL_DIR, UNINSTALL_KEY};
+use crate::health::{self, Limits, Verdict};
+use crate::{reg_add, run_sc, set_recovery, stop_service, DATA_DIR, INSTALL_DIR, UNINSTALL_KEY};
 
 /// Exists only while an update is not finished.
 pub const RESUME_SERVICE: &str = "ContentFilterUpdate";
 const HEALTHY_WITHIN: Duration = Duration::from_secs(90);
+/// Shorter when nothing answers, because no new site opens until the old version is back.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
 /// The network can be slow to come up when the PC starts.
 const HEALTHY_WITHIN_AFTER_BOOT: Duration = Duration::from_secs(5 * 60);
+/// Going back does not help when the connection is down, so it gets time to return.
+const ONLINE_WITHIN: Duration = Duration::from_secs(5 * 60);
 const MAX_RESUMES: u32 = 5;
 const JOURNAL: &str = "journal.json";
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
 enum Stage {
+    #[default]
     /// Some of the installed programs may be new and others old.
     Replacing,
     /// All are new, and not yet known to work.
@@ -37,12 +43,57 @@ enum Stage {
     GoingBack,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+struct Outcome {
+    /// What the agent tells the dashboard.
+    event: String,
+    /// None if the new version works.
+    error: Option<String>,
+}
+
+impl Outcome {
+    fn updated() -> Self {
+        Self { event: "updated".into(), error: None }
+    }
+
+    /// The old version works.
+    fn failed(reason: String) -> Self {
+        Self { event: "update_failed".into(), error: Some(reason) }
+    }
+
+    /// Nobody knows whether this PC is filtered.
+    fn unconfirmed(reason: String) -> Self {
+        Self { event: "update_unconfirmed".into(), error: Some(reason) }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
 struct Journal {
     version: String,
     stage: Stage,
     /// How often the PC started with this journal.
     resumes: u32,
+    /// Of the old version, if it answered before the update.
+    #[serde(default)]
+    old_version: Option<String>,
+    #[serde(default)]
+    device_id: Option<String>,
+    /// Only here when the result file could not be written.
+    #[serde(default)]
+    outcome: Option<Outcome>,
+}
+
+/// Tries for two seconds, because a virus scanner may have the file open for a moment.
+fn patiently(write: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut result = write();
+    for _ in 0..10 {
+        if result.is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(200));
+        result = write();
+    }
+    result
 }
 
 impl Journal {
@@ -53,26 +104,34 @@ impl Journal {
     /// The file is complete at all times, also when the power fails here.
     fn save(&self, folder: &Path) -> Result<(), String> {
         let new = folder.join("journal.new");
-        let write = || {
+        patiently(|| {
             files::save(&new, serde_json::json!(self).to_string().as_bytes())
                 .and_then(|()| std::fs::rename(&new, folder.join(JOURNAL)))
+        })
+        .map_err(|e| format!("The update journal could not be written: {e}"))
+    }
+
+    /// The right version answers, and it still has the settings of this PC.
+    fn expects(&self, status: &serde_json::Value, new: bool) -> Result<(), &'static str> {
+        let right = match (&self.old_version, new) {
+            (_, true) => status["version"] == self.version,
+            (Some(old), false) => status["version"] == *old,
+            (None, false) => status["version"] != self.version,
         };
-        // A virus scanner may have the file open for a moment.
-        let mut result = write();
-        for _ in 0..10 {
-            if result.is_ok() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(200));
-            result = write();
+        if !right {
+            return Err("another version is running");
         }
-        result.map_err(|e| format!("The update journal could not be written: {e}"))
+        if self.device_id.as_ref().is_some_and(|id| status["device_id"] != *id) {
+            return Err("it lost the settings of this PC");
+        }
+        Ok(())
     }
 }
 
 #[derive(PartialEq, Debug)]
 enum Next {
     CleanUp,
+    Report(Outcome),
     Check,
     GoBack,
     GiveUp,
@@ -81,6 +140,7 @@ enum Next {
 /// What to do about a journal found when the PC starts. `finished` means the result is already known.
 fn next(journal: Option<&Journal>, finished: bool) -> Next {
     match journal {
+        Some(Journal { outcome: Some(outcome), .. }) => Next::Report(outcome.clone()),
         Some(j) if !finished => match j.stage {
             _ if j.resumes >= MAX_RESUMES => Next::GiveUp,
             // Only once: the new version may be what keeps bringing the PC down.
@@ -120,17 +180,6 @@ fn replace_all(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The new version answers, and a download works through its DNS and firewall.
-fn is_healthy(version: &str) -> bool {
-    let client = reqwest::blocking::Client::builder().timeout(Duration::from_secs(10)).no_proxy().build();
-    let Ok(client) = client else { return false };
-    let get = |url: &str| client.get(url).send().and_then(|r| r.error_for_status()).and_then(|r| r.text()).ok();
-    let answers = get("http://127.0.0.1/api/pause-status")
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .is_some_and(|status| status["version"] == version);
-    answers && get(&format!("{DOWNLOAD_BASE}/{MANIFEST}")).is_some()
-}
-
 /// Names cannot be looked up while the agent is stopped, so everything slow happens before that.
 fn swap(folder: &Path) -> Result<(), String> {
     copy_all(folder, Path::new(INSTALL_DIR), ".new")?;
@@ -149,21 +198,39 @@ fn start() {
     set_recovery();
 }
 
-fn start_and_check(version: &str, within: Duration) -> Result<(), String> {
+fn start_and_check(journal: &Journal, silent: Duration, bad: Duration) -> Result<(), String> {
     // Before the start, because Windows can take a minute to give up on a program that hangs.
     let begun = Instant::now();
     start();
-    while begun.elapsed() < within {
-        thread::sleep(Duration::from_secs(3));
-        if is_healthy(version) {
-            // Twice, so a version that starts and then stops does not count.
-            thread::sleep(Duration::from_secs(15));
-            if is_healthy(version) {
-                return Ok(());
-            }
+    match health::wait(begun, &Limits { silent, bad, offline: ONLINE_WITHIN }, || {
+        health::check(|status| journal.expects(status, true))
+    }) {
+        Verdict::Working(_) => Ok(()),
+        // It filters, and the missing internet is not its fault.
+        Verdict::NoInternet(_) if health::no_network() => Ok(()),
+        Verdict::NoInternet(_) => Err("The new version could not reach the internet".to_string()),
+        Verdict::Silent(why) | Verdict::Bad(why) => Err(format!("The new version did not work: {why}")),
+    }
+}
+
+fn start_and_check_old(journal: &Journal) -> Verdict {
+    let begun = Instant::now();
+    start();
+    // Not longer: version 0.4.0 reads the result 150 seconds after it starts.
+    let limits = Limits { silent: ANSWERS_WITHIN, bad: HEALTHY_WITHIN, offline: Duration::ZERO };
+    health::wait(begun, &limits, || health::check(|status| journal.expects(status, false)))
+}
+
+fn after_going_back(reason: String, old: Verdict) -> Outcome {
+    match old {
+        Verdict::Working(_) => Outcome::failed(reason),
+        Verdict::NoInternet(_) => {
+            Outcome::failed(format!("{reason}. The old version has no internet either, so the connection may be down"))
+        }
+        Verdict::Silent(why) | Verdict::Bad(why) => {
+            Outcome::unconfirmed(format!("{reason}. The old files are back, but it is not confirmed that they work: {why}"))
         }
     }
-    Err("The new version did not start or could not reach the internet".to_string())
 }
 
 /// Makes Windows start this program again after a power loss. It is the one new program that has
@@ -189,10 +256,8 @@ fn register_resume(folder: &Path) -> Result<(), String> {
     }
 }
 
-/// Ok(None) if the new version works, Ok(reason) if the old one is back. After an Err the programs may
-/// be mixed, and the journal stays for the next start of the PC.
-fn apply(folder: &Path, version: &str) -> Result<Option<String>, String> {
-    let mut journal = Journal { version: version.to_string(), stage: Stage::Replacing, resumes: 0 };
+/// After an Err the programs may be mixed, and the journal stays for the next start of the PC.
+fn apply(folder: &Path, journal: &mut Journal) -> Result<Outcome, String> {
     let backup = folder.join("previous");
     let prepared = std::fs::create_dir_all(&backup)
         .map_err(|e| e.to_string())
@@ -200,7 +265,7 @@ fn apply(folder: &Path, version: &str) -> Result<Option<String>, String> {
         .and_then(|()| register_resume(folder))
         .and_then(|()| journal.save(folder));
     if let Err(e) = prepared {
-        return Ok(Some(e));
+        return Ok(Outcome::failed(e));
     }
 
     let result = swap(folder)
@@ -208,35 +273,46 @@ fn apply(folder: &Path, version: &str) -> Result<Option<String>, String> {
             journal.stage = Stage::Checking;
             journal.save(folder)
         })
-        .and_then(|()| start_and_check(version, HEALTHY_WITHIN));
+        .and_then(|()| start_and_check(journal, ANSWERS_WITHIN, HEALTHY_WITHIN));
     match result {
-        Ok(()) => Ok(None),
-        Err(e) => go_back(folder, &mut journal, e),
+        Ok(()) => Ok(Outcome::updated()),
+        Err(e) => go_back(folder, journal, e),
     }
 }
 
-fn go_back(folder: &Path, journal: &mut Journal, reason: String) -> Result<Option<String>, String> {
+fn go_back(folder: &Path, journal: &mut Journal, reason: String) -> Result<Outcome, String> {
     journal.stage = Stage::GoingBack;
     // Going back matters more than the note about it. An older note also leads back here.
     let _ = journal.save(folder);
-    let restored = swap(&folder.join("previous"));
-    start();
-    match restored {
-        Ok(()) => Ok(Some(reason)),
-        Err(e) => Err(format!("{reason}. Going back also failed: {e}")),
+    if let Err(e) = swap(&folder.join("previous")) {
+        start();
+        return Err(format!("{reason}. Going back also failed: {e}"));
     }
+    Ok(after_going_back(reason, start_and_check_old(journal)))
+}
+
+/// Returns false if the result could not be written. The journal then keeps it for the next start of the
+/// PC, or if that fails too, the stage, from which the outcome is worked out again.
+fn record(folder: &Path, journal: &mut Journal, result: &Path, outcome: Outcome) -> bool {
+    let text = serde_json::json!({ "version": journal.version, "error": outcome.error, "event": outcome.event }).to_string();
+    if patiently(|| files::save(result, text.as_bytes())).is_ok() {
+        return true;
+    }
+    journal.outcome = Some(outcome);
+    let _ = journal.save(folder);
+    false
 }
 
 /// The result comes first: a journal that is still there after it is known to be finished.
-fn finish(folder: &Path, version: &str, error: Option<String>) {
-    if error.is_none() {
-        reg_add(UNINSTALL_KEY, "DisplayVersion", "REG_SZ", version);
+fn finish(folder: &Path, journal: &mut Journal, outcome: Outcome) {
+    if outcome.error.is_none() {
+        reg_add(UNINSTALL_KEY, "DisplayVersion", "REG_SZ", &journal.version);
         // The extension ID can change between versions.
-        let _ = crate::install_extension_policy();
+        crate::install_extension_policy();
     }
-    let result = serde_json::json!({ "version": version, "error": error });
-    let _ = files::save(&result_file(), result.to_string().as_bytes());
-    clean_up(folder);
+    if record(folder, journal, &result_file(), outcome) {
+        clean_up(folder);
+    }
 }
 
 fn clean_up(folder: &Path) {
@@ -256,8 +332,12 @@ fn own_folder() -> Option<PathBuf> {
 pub fn run(version: &str) {
     let (Some(folder), Some(_lock)) = (own_folder(), files::hold_setup_lock()) else { return };
     let _ = std::fs::remove_file(result_file());
-    if let Ok(error) = apply(&folder, version) {
-        finish(&folder, version, error);
+    let before = health::status().unwrap_or_default();
+    let known = |name: &str| before[name].as_str().filter(|text| !text.is_empty()).map(String::from);
+    let (old_version, device_id) = (known("version"), known("device_id"));
+    let mut journal = Journal { version: version.to_string(), old_version, device_id, ..Journal::default() };
+    if let Ok(outcome) = apply(&folder, &mut journal) {
+        finish(&folder, &mut journal, outcome);
     }
 }
 
@@ -272,18 +352,19 @@ fn resume() {
     let interrupted = || "The PC was switched off during the update".to_string();
     let outcome = match next {
         Next::CleanUp => return clean_up(&folder),
+        Next::Report(outcome) => Ok(outcome),
         Next::GiveUp => {
             start();
-            Ok(Some(format!("The update could not be finished or undone in {MAX_RESUMES} starts of the PC")))
+            Ok(Outcome::unconfirmed(format!("The update could not be finished or undone in {MAX_RESUMES} starts of the PC")))
         }
         Next::GoBack => go_back(&folder, &mut journal, interrupted()),
-        Next::Check => match start_and_check(&journal.version, HEALTHY_WITHIN_AFTER_BOOT) {
-            Ok(()) => Ok(None),
+        Next::Check => match start_and_check(&journal, HEALTHY_WITHIN_AFTER_BOOT, HEALTHY_WITHIN_AFTER_BOOT) {
+            Ok(()) => Ok(Outcome::updated()),
             Err(e) => go_back(&folder, &mut journal, format!("{}. {e}", interrupted())),
         },
     };
-    if let Ok(error) = outcome {
-        finish(&folder, &journal.version, error);
+    if let Ok(outcome) = outcome {
+        finish(&folder, &mut journal, outcome);
     }
 }
 
@@ -321,7 +402,54 @@ mod tests {
     use super::*;
 
     fn journal(stage: Stage, resumes: u32) -> Journal {
-        Journal { version: "1.2.3".into(), stage, resumes }
+        Journal { version: "1.2.3".into(), stage, resumes, ..Journal::default() }
+    }
+
+    #[test]
+    fn a_result_that_cannot_be_written_is_kept_for_the_next_start() {
+        let dir = std::env::temp_dir().join(format!("filter-result-{}", std::process::id()));
+        let result = dir.join("result.json");
+        // A folder with that name cannot be written as a file.
+        std::fs::create_dir_all(&result).unwrap();
+        let outcome = Outcome::unconfirmed("why".into());
+        journal(Stage::GoingBack, 0).save(&dir).unwrap();
+        assert!(!record(&dir, &mut journal(Stage::GoingBack, 0), &result, outcome.clone()));
+
+        let mut kept = Journal::load(&dir).unwrap();
+        // Also after many starts, and when an older result for the same version is there.
+        kept.resumes = MAX_RESUMES;
+        assert_eq!(next(Some(&kept), true), Next::Report(outcome.clone()));
+
+        std::fs::remove_dir(&result).unwrap();
+        assert!(record(&dir, &mut kept, &result, outcome));
+        assert!(is_finished(&result, "1.2.3"));
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&result).unwrap()).unwrap();
+        assert_eq!(written, serde_json::json!({"version": "1.2.3", "error": "why", "event": "update_unconfirmed"}));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn going_back_counts_only_when_the_old_version_is_seen_to_filter() {
+        use crate::health::Mode;
+        let after = |old| after_going_back("why".into(), old);
+        assert_eq!(after(Verdict::Working(Mode::Blocking)), Outcome::failed("why".into()));
+        assert_eq!(after(Verdict::NoInternet(Mode::Blocking)).event, "update_failed");
+        let unconfirmed = after(Verdict::Bad("it does not block"));
+        assert_eq!(unconfirmed.event, "update_unconfirmed");
+        assert_eq!(after(Verdict::Silent("x")).event, "update_unconfirmed");
+        assert!(unconfirmed.error.unwrap().ends_with("it does not block"));
+    }
+
+    #[test]
+    fn the_right_version_must_answer_with_the_settings_of_this_pc() {
+        let status = |version: &str, id: &str| serde_json::json!({"version": version, "device_id": id});
+        let known = Journal { old_version: Some("1.0.0".into()), device_id: Some("pc".into()), ..journal(Stage::Checking, 0) };
+        assert!(known.expects(&status("1.2.3", "pc"), true).is_ok() && known.expects(&status("1.0.0", "pc"), false).is_ok());
+        assert!(known.expects(&status("1.0.0", "pc"), true).is_err() && known.expects(&status("1.2.3", "pc"), false).is_err());
+        assert!(known.expects(&status("1.2.3", "other"), true).is_err());
+        // The old version did not answer before the update.
+        let unknown = journal(Stage::Checking, 0);
+        assert!(unknown.expects(&status("1.0.0", "pc"), false).is_ok() && unknown.expects(&status("1.2.3", "pc"), false).is_err());
     }
 
     #[test]

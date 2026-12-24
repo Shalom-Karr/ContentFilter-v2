@@ -57,6 +57,14 @@
 - An event that was sent twice was stored twice. Events deleted before they could be sent are counted.
 - A report that the server refused was sent again forever. It is kept, with the reason, on the status page.
 - Commands behind a restart in the remote console were lost.
+- A file planted before the install, such as a category list with a high version, could keep the real one out. Setup now empties the data folder first, and the agent checks the signature of its lists every time it reads them.
+- Settings left by an earlier install won over a new activation.
+- Another program on port 80 could answer for the filter during an update. Setup now checks that the answer is the filter's.
+- Setup can no longer be run over an installed filter, which used up a key.
+- A proxy or certificate that another product had set in the browser policies was replaced or deleted. It now stays while page checking is off, and uninstall puts it back.
+- Restarting the PC gave five new PIN tries. The count is now kept.
+- When putting back the DNS servers failed during uninstall, the saved ones were deleted, and trying again could not find them.
+- When another program held port 80 or 443 at the start, the block page never appeared. The filter now keeps trying.
 - The browser extension said "This site is not blocked" for any page that was not the block page. It now asks the filter, and says when it does not know.
 
 ### Changed

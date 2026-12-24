@@ -26,9 +26,8 @@ fn refuse(problem: String) {
 /// The newest signed list of files, kept on disk. None if this PC has never seen one.
 async fn manifest(client: &reqwest::Client, dir: &Path, now: bool) -> Option<Manifest> {
     let _one_at_a_time = MANIFEST.lock().await;
-    let path = dir.join(LISTS);
-    let stored: Option<Manifest> = std::fs::read(&path).ok().and_then(|data| serde_json::from_slice(&data).ok());
-    let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|m| SystemTime::now().duration_since(m).ok());
+    let stored = stored(dir, verify_lists);
+    let age = std::fs::metadata(dir.join(LISTS)).and_then(|m| m.modified()).ok().and_then(|m| SystemTime::now().duration_since(m).ok());
     if !now && stored.is_some() && age.is_some_and(|age| age < CHECK_INTERVAL) {
         return stored;
     }
@@ -39,11 +38,29 @@ async fn manifest(client: &reqwest::Client, dir: &Path, now: bool) -> Option<Man
             return stored;
         }
     };
-    match verify_lists(&data, &signature) {
+    accept(dir, stored, &data, &signature, verify_lists)
+}
+
+type Verify = fn(&[u8], &[u8]) -> Result<Manifest, String>;
+
+/// Checked again each time: anyone could have put a file here before the filter was installed. Versions up
+/// to 0.5.0 kept no signature, so after an update the lists stay in use and the manifest is downloaded again.
+fn stored(dir: &Path, verify: Verify) -> Option<Manifest> {
+    let read = |name: &str| std::fs::read(dir.join(name)).ok();
+    verify(&read(LISTS)?, &read(LISTS_SIGNATURE)?).ok()
+}
+
+/// Checks a downloaded manifest and keeps it with its signature. Returns the one to use.
+fn accept(dir: &Path, stored: Option<Manifest>, data: &[u8], signature: &[u8], verify: Verify) -> Option<Manifest> {
+    match verify(data, signature) {
         // An old signed copy must not bring back lists we have since corrected.
         Ok(found) if stored.as_ref().is_some_and(|s| is_newer(&s.version, &found.version)) => stored,
         Ok(found) => {
-            let _ = std::fs::write(&path, &data);
+            for (name, content) in [(LISTS, data), (LISTS_SIGNATURE, signature)] {
+                if let Err(e) = std::fs::write(dir.join(name), content) {
+                    warn!("Could not save {name}: {e}");
+                }
+            }
             Some(found)
         }
         Err(e) => {
@@ -87,4 +104,40 @@ pub async fn refresh(dir: &Path, names: &[&str], now: bool) -> Option<bool> {
         }
     }
     Some(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn verify(data: &[u8], signature: &[u8]) -> Result<Manifest, String> {
+        if signature != b"ours" {
+            return Err("not signed".into());
+        }
+        serde_json::from_slice(data).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_planted_manifest_cannot_keep_the_real_lists_out() {
+        let dir = std::env::temp_dir().join(format!("manifest-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = |version: &str| format!(r#"{{ "version": "{version}", "files": {{ "adult.txt": "00" }} }}"#).into_bytes();
+        let version = |found: Option<Manifest>| found.map(|m| m.version);
+        let take = |new: &str, signature: &[u8]| version(accept(&dir, stored(&dir, verify), &manifest(new), signature, verify));
+        // Planted, or left by a version that kept no signature.
+        std::fs::write(dir.join(LISTS), manifest("999.0.0")).unwrap();
+        std::fs::write(dir.join("adult.txt"), "bet.example").unwrap();
+        assert_eq!(take("2026.12.23", b"theirs"), None);
+        assert_eq!(std::fs::read(dir.join("adult.txt")).unwrap(), b"bet.example", "the lists stay in use until then");
+        assert_eq!(take("2026.12.23", b"ours").as_deref(), Some("2026.12.23"));
+
+        assert_eq!(version(stored(&dir, verify)).as_deref(), Some("2026.12.23"));
+        assert_eq!(take("2026.12.22", b"ours").as_deref(), Some("2026.12.23"), "an old signed copy does not win");
+        assert_eq!(take("2026.12.24", b"theirs").as_deref(), Some("2026.12.23"));
+        assert!(stored(&dir, verify_lists).is_none(), "the real check refuses a made-up signature");
+        std::fs::write(dir.join(LISTS), manifest("999.0.0")).unwrap();
+        std::fs::write(dir.join(LISTS_SIGNATURE), "theirs").unwrap();
+        assert_eq!(take("2026.12.23", b"ours").as_deref(), Some("2026.12.23"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

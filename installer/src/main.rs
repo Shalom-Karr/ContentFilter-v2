@@ -1,19 +1,22 @@
 #![windows_subsystem = "windows"]
 
+mod activation;
 mod browser_policy;
+mod data_folder;
+mod features;
+mod health;
 mod update;
 
 use std::ffi::OsStr;
 use std::mem;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -26,6 +29,9 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+use browser_policy::SOFTWARE;
+use health::{Limits, Mode, Verdict};
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -55,6 +61,7 @@ const WM_STEP_BEGIN: u32 = 0x8000;
 const WM_STEP_DONE: u32 = 0x8001;
 const WM_ALL_DONE: u32 = 0x8002;
 const WM_INSTALL_ERR: u32 = 0x8003;
+const WM_CANCELLED: u32 = 0x8004;
 
 // Progress bar control messages
 const PBM_SETRANGE32: u32 = 0x0406;
@@ -70,17 +77,20 @@ const CLR_TEXT_DARK: u32 = 0x00333333;
 const WIN_W: i32 = 500;
 const WIN_H: i32 = 450;
 const HEADER_H: i32 = 80;
+// The text on the last screen
+const DONE_X: i32 = 20;
+const DONE_H: i32 = 230;
 
 // Install steps
 const TOTAL_STEPS: usize = 7;
 const INSTALL_STEPS: [&str; TOTAL_STEPS] = [
-    "Activating device",
+    "Checking this PC and activating it",
     "Creating directories",
     "Downloading content-filter-agent.exe",
     "Downloading content-filter-watchdog.exe",
     "Writing configuration",
     "Installing services",
-    "Starting services",
+    "Starting and checking the filter",
 ];
 const UNINSTALL_STEPS: [&str; TOTAL_STEPS] = [
     "Checking the uninstall code",
@@ -93,7 +103,10 @@ const UNINSTALL_STEPS: [&str; TOTAL_STEPS] = [
 ];
 
 const UNINSTALL_KEY: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter";
-const FEATURES_VALUE: &str = "DisabledFeatures";
+/// The agent and its lists need some seconds to start, and it then asks our server for its settings.
+const FILTERS_WITHIN: Duration = Duration::from_secs(90);
+/// The error of an install that the person stopped before anything was changed.
+const CANCELLED: &str = "cancelled";
 const EXTENSION_ID: &str = "bjebekkjnajleikflkhffnbfkpmmmjek";
 /// Ours first, then the one that versions before 0.5.0 put in the browser policies.
 const EXTENSION_IDS: [&str; 2] = [EXTENSION_ID, "oeimefkgdpkbmfmfdemdcdlbmhmlbjob"];
@@ -193,6 +206,7 @@ struct ActivateResponse {
 }
 
 fn activate_key(key: &str) -> Result<ActivateResponse, String> {
+    let token = activation::token(Path::new(DATA_DIR), key, data_folder::give_to_administrators)?;
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
@@ -204,7 +218,9 @@ fn activate_key(key: &str) -> Result<ActivateResponse, String> {
 
     let body = serde_json::json!({
         "activation_key": key.trim(),
-        "hostname": hostname
+        "hostname": hostname,
+        // An older server ignores this and answers with a token of its own.
+        "device_token": token
     });
 
     let resp = client
@@ -480,11 +496,11 @@ unsafe fn create_controls(hwnd: HWND, state: &mut AppState) {
         create_static(
             hwnd, inst,
             if should_uninstall() { "Filter removed" } else { "Installation Complete!" },
-            0, 140, WIN_W, 32, 0x0001,
+            0, 95, WIN_W, 32, 0x0001,
         );
     set_ctrl_font(state.lbl_complete, state.font_heading);
 
-    state.lbl_device = create_static(hwnd, inst, "", 30, 200, WIN_W - 60, 100, 0x0001);
+    state.lbl_device = create_static(hwnd, inst, "", DONE_X, 135, WIN_W - 2 * DONE_X, DONE_H, 0x0001);
     set_ctrl_font(state.lbl_device, state.font_normal);
 
     state.btn_finish =
@@ -550,8 +566,12 @@ unsafe fn draw_owner_button(lparam: LPARAM, state: &AppState) {
 fn install_thread(hwnd_raw: isize, key: String) {
     let result = if should_uninstall() { run_uninstall(hwnd_raw, &key) } else { run_install(hwnd_raw, &key) };
     match result {
-        Ok(()) => unsafe {
-            let _ = PostMessageW(HWND(hwnd_raw as _), WM_ALL_DONE, WPARAM(0), LPARAM(0));
+        Ok(text) => unsafe {
+            let text = Box::into_raw(Box::new(text));
+            let _ = PostMessageW(HWND(hwnd_raw as _), WM_ALL_DONE, WPARAM(0), LPARAM(text as isize));
+        },
+        Err(e) if e == CANCELLED => unsafe {
+            let _ = PostMessageW(HWND(hwnd_raw as _), WM_CANCELLED, WPARAM(0), LPARAM(0));
         },
         Err(e) => {
             let ptr = Box::into_raw(Box::new(e));
@@ -575,7 +595,102 @@ fn post_step(hwnd_raw: isize, msg: u32, step: usize) {
     thread::sleep(Duration::from_millis(80));
 }
 
-fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
+/// The Windows features to turn off, and those Windows gave no answer about.
+type FeaturesFound = (Vec<&'static str>, Vec<&'static str>);
+
+/// Asks once; a retry after a later step failed does not ask again.
+fn agree_on_features(hwnd_raw: isize) -> Result<FeaturesFound, String> {
+    static AGREED: Mutex<Option<FeaturesFound>> = Mutex::new(None);
+    let mut agreed = AGREED.lock().unwrap();
+    if let Some(found) = agreed.as_ref() {
+        return Ok(found.clone());
+    }
+    let found = features::find(features::dism);
+    if !found.0.is_empty() {
+        let (text, title) = (wide(&features::warning(&found.0)), wide("ShalomKarr Filter Setup"));
+        let buttons = MB_OKCANCEL | MB_ICONWARNING;
+        let answer = unsafe { MessageBoxW(HWND(hwnd_raw as _), PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), buttons) };
+        if answer != IDOK {
+            return Err(CANCELLED.into());
+        }
+    }
+    *agreed = Some(found.clone());
+    Ok(found)
+}
+
+/// This version answers, for this PC, and it has its settings from our server.
+fn is_this_pc(status: &serde_json::Value, version: &str, device_id: &str) -> Result<(), &'static str> {
+    if status["version"] != version {
+        return Err("another version is running");
+    }
+    if status["device_id"] != device_id {
+        return Err("it does not use the settings of this PC");
+    }
+    // Version 0.4.0 does not say.
+    if status["settings_received"] == false {
+        return Err("it has not received its settings yet");
+    }
+    if health::has_problem(status, "settings_not_saved") {
+        return Err("it could not save its settings");
+    }
+    if health::has_problem(status, "lists") {
+        return Err("it does not have all its lists of sites yet");
+    }
+    Ok(())
+}
+
+fn installed_text(verdict: Verdict, turned_off: &[&str], not_off: &[&str]) -> String {
+    let mut text = match verdict {
+        Verdict::Working(Mode::Blocking) => {
+            "This device is now protected.\nSetup checked that the filter blocks a test site and that the internet works.".to_string()
+        }
+        Verdict::Working(Mode::WatchOnly) => {
+            "The filter works, but this PC is set to watch only: nothing is blocked.".to_string()
+        }
+        Verdict::Working(Mode::Paused) => "The filter works, but it is paused right now: nothing is blocked.".to_string(),
+        Verdict::NoInternet(_) | Verdict::Silent(_) | Verdict::Bad(_) => {
+            let why = if let Verdict::Silent(why) | Verdict::Bad(why) = verdict { why } else { "nothing on the internet answered" };
+            format!(
+                "The filter is installed, but not confirmed yet:\n{why}.\n\
+                 Open http://127.0.0.1 on this PC in a few minutes, or look at this PC in your dashboard."
+            )
+        }
+    };
+    if !not_off.is_empty() {
+        text += &format!("\n\nCould not be turned off: {}. Turn it off in \"Windows Features\".", features::names(not_off));
+    }
+    if !turned_off.is_empty() {
+        text += "\n\nRestart the PC to finish turning off the Windows features.";
+    }
+    text + "\n\nManage at: filter.shalomkarr.com/account"
+}
+
+fn removed_text(browsers_ok: bool, still_off: &[String]) -> String {
+    let mut text = "ShalomKarr Filter has been removed. The network connections of this PC no longer use it.\n\n".to_string();
+    text += if browsers_ok {
+        "The browser settings it changed are undone, except where someone else changed them since."
+    } else {
+        "Some browser settings could not be put back. Look under \"policies\" in your browser."
+    };
+    if !still_off.is_empty() {
+        text += &format!("\n\nCould not be turned back on: {}. Turn it on in \"Windows Features\".", features::names(still_off));
+    }
+    text + "\n\nRestart the PC to finish."
+}
+
+/// Whether this PC had no filter before. An unfinished activation means that setup was closed before the
+/// services were complete, and `own` that this setup made them itself.
+fn is_new(service_exists: bool, own: bool, unfinished: bool) -> Result<bool, String> {
+    if service_exists && !own && !unfinished {
+        return Err("The filter is already installed on this PC. To install it again, uninstall it first. \
+                    If you have just uninstalled it, restart the PC.\n\nYour activation key was not used."
+            .into());
+    }
+    Ok(!service_exists)
+}
+
+/// Returns the text for the last screen.
+fn run_install(hwnd_raw: isize, key: &str) -> Result<String, String> {
     // Step 0 -- Validate and activate key with server
     post_step(hwnd_raw, WM_STEP_BEGIN, 0);
     if !is_valid_hex_key(key) {
@@ -586,9 +701,16 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
                 .into(),
         );
     }
-    // Keys work once, so a retry after a later step failed must reuse the first answer.
+    // With an older server keys work once, so a retry after a later step failed must reuse the first answer.
     static ACTIVATION: Mutex<Option<(String, ActivateResponse)>> = Mutex::new(None);
     let mut saved = ACTIVATION.lock().unwrap();
+    let service = health::service("ContentFilterAgent").map_err(|e| format!("Windows does not list its services: {e}"))?;
+    let unfinished = data_folder::is_trusted(&Path::new(DATA_DIR).join(activation::FILE));
+    let new = is_new(service.is_some(), saved.is_some(), unfinished)?;
+
+    let (on, unknown) = agree_on_features(hwnd_raw)?;
+    // Closed to others before the token is saved in it.
+    data_folder::protect(new)?;
     if !saved.as_ref().is_some_and(|(used, _)| used == key) {
         *saved = Some((key.to_string(), activate_key(key)?));
     }
@@ -599,11 +721,8 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
     post_step(hwnd_raw, WM_STEP_BEGIN, 1);
     std::fs::create_dir_all(INSTALL_DIR)
         .map_err(|e| format!("Failed to create {}:\n{}", INSTALL_DIR, e))?;
-    std::fs::create_dir_all(DATA_DIR)
-        .map_err(|e| format!("Failed to create {}:\n{}", DATA_DIR, e))?;
     std::fs::create_dir_all(BLOCKLISTS_DIR)
         .map_err(|e| format!("Failed to create {}:\n{}", BLOCKLISTS_DIR, e))?;
-    protect_data_dir()?;
     post_step(hwnd_raw, WM_STEP_DONE, 1);
 
     // Step 2 -- Download agent
@@ -626,11 +745,15 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
 
     // Step 5 -- Install Windows services
     post_step(hwnd_raw, WM_STEP_BEGIN, 5);
+    browser_policy::save_previous()?;
     // First, so the filter can be removed even if a later step fails.
     register_uninstaller()?;
     // The filter works without it.
     let _ = create_start_menu_shortcut();
     install_services()?;
+    // From here Windows starts the filter by itself, also if setup is closed. Once the filter runs, setup
+    // has no access to this folder any more.
+    activation::forget(Path::new(DATA_DIR));
     post_step(hwnd_raw, WM_STEP_DONE, 5);
 
     // Step 6 -- Start services
@@ -641,46 +764,15 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
     if Path::new(&tray_path).exists() {
         reg_add(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "ShalomKarrFilter", "REG_SZ", &format!("\"{tray_path}\""));
     }
-    let _ = install_extension_policy();
-    disable_bypass_features();
+    install_extension_policy();
+    let mut not_off = features::turn_off(&on, features::recorded(), features::dism, features::record);
+    let turned_off: Vec<&str> = on.iter().filter(|id| !not_off.contains(id)).copied().collect();
+    not_off.extend(unknown);
+    let look = || health::check(|status| is_this_pc(status, &release.version, &activation.device_id));
+    let verdict = health::wait(Instant::now(), &Limits { silent: FILTERS_WITHIN, bad: FILTERS_WITHIN, offline: FILTERS_WITHIN }, look);
     post_step(hwnd_raw, WM_STEP_DONE, 6);
 
-    Ok(())
-}
-
-/// Only SYSTEM and administrators may open the folder: it holds the device token and the certificate key.
-fn protect_data_dir() -> Result<(), String> {
-    let failed = || format!("Failed to protect {DATA_DIR}");
-    let icacls = |args: &[&str]| {
-        let out = hidden_command("icacls").args(args).output();
-        if out.is_ok_and(|o| o.status.success()) { Ok(()) } else { Err(failed()) }
-    };
-    let is_link = |path: &Path| std::fs::symlink_metadata(path).map_or(true, |m| m.file_attributes() & 0x400 != 0);
-
-    // Any user can create this folder before we do, with their own permissions or links inside it.
-    // Lock the folder first, so nothing can change while its contents are checked and reset.
-    if is_link(Path::new(DATA_DIR)) {
-        return Err(failed());
-    }
-    icacls(&[DATA_DIR, "/setowner", "*S-1-5-32-544"])?;
-    icacls(&[DATA_DIR, "/reset"])?;
-    icacls(&[DATA_DIR, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"])?;
-
-    let mut folders = vec![PathBuf::from(DATA_DIR)];
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(&folder).map_err(|_| failed())? {
-            let path = entry.map_err(|_| failed())?.path();
-            if is_link(&path) {
-                return Err(format!("{} is a link. Remove it and try again.", path.display()));
-            }
-            if path.is_dir() {
-                folders.push(path);
-            }
-        }
-    }
-    let contents = format!(r"{DATA_DIR}\*");
-    icacls(&[&contents, "/setowner", "*S-1-5-32-544", "/T"])?;
-    icacls(&[&contents, "/reset", "/T"])
+    Ok(installed_text(verdict, &turned_off, &not_off))
 }
 
 fn download(name: &str) -> Result<Vec<u8>, String> {
@@ -826,7 +918,8 @@ fn reg_read(key: &str, value: &str) -> Option<String> {
     Some(text.split_once("REG_SZ")?.1.lines().next()?.trim().to_string())
 }
 
-fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<(), String> {
+/// Returns the text for the last screen.
+fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<String, String> {
     let mut step = 0;
     let mut next = |hwnd: isize| {
         post_step(hwnd, WM_STEP_DONE, step);
@@ -850,6 +943,15 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<(), String> {
     let _ = hidden_command("taskkill").args(["/F", "/IM", "ShalomKarrFilterTray.exe"]).output();
     next(hwnd_raw);
 
+    // The agent's clean-up deletes whole policy keys, also with values of others in them.
+    static POLICIES: OnceLock<browser_policy::Saved> = OnceLock::new();
+    let policies = match POLICIES.get() {
+        Some(policies) => policies,
+        None => {
+            let now = browser_policy::collect(SOFTWARE)?;
+            POLICIES.get_or_init(|| now)
+        }
+    };
     let cleaned = hidden_command(format!(r"{INSTALL_DIR}\content-filter-agent.exe"))
         .arg("--cleanup")
         .status();
@@ -863,10 +965,10 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<(), String> {
     }
     next(hwnd_raw);
 
-    remove_extension_policy();
+    let browsers_ok = remove_extension_policy(policies);
     next(hwnd_raw);
 
-    enable_bypass_features();
+    let still_off = features::turn_on(features::recorded(), features::dism);
     next(hwnd_raw);
 
     reg_delete(&[r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "/v", "ShalomKarrFilter"]);
@@ -879,7 +981,7 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<(), String> {
     reg_delete(&[UNINSTALL_KEY]);
     UNINSTALLED.store(true, Ordering::SeqCst);
     post_step(hwnd_raw, WM_STEP_DONE, TOTAL_STEPS - 1);
-    Ok(())
+    Ok(removed_text(browsers_ok, &still_off))
 }
 
 /// This program runs from the install folder, so the folder can only go after it exits.
@@ -905,132 +1007,34 @@ fn remove_empty_keys(key: &str) {
     }
 }
 
-fn remove_extension_policy() {
-    let chromium = [
-        r"HKLM\SOFTWARE\Policies\Google\Chrome",
-        r"HKLM\SOFTWARE\Policies\Microsoft\Edge",
-        r"HKLM\SOFTWARE\Policies\BraveSoftware\Brave",
-        r"HKLM\SOFTWARE\Policies\Vivaldi",
-        r"HKLM\SOFTWARE\Policies\Opera Software\Opera",
-    ];
-    for key in chromium {
-        let list = format!(r"{key}\ExtensionInstallForcelist");
-        browser_policy::remove_forced_extension(&list, &EXTENSION_IDS);
-        reg_delete(&[key, "/v", "DnsOverHttpsMode"]);
-        remove_empty_keys(&list);
-    }
-    for key in [r"HKLM\SOFTWARE\Policies\Mozilla\Firefox", r"HKLM\SOFTWARE\Policies\Zen\Zen"] {
-        browser_policy::remove_extension_setting(key, GECKO_ID);
-        reg_delete(&[&format!(r"{key}\DNSOverHTTPS")]);
-        remove_empty_keys(key);
-    }
-}
-
-fn install_extension_policy() -> Result<(), String> {
-    let force_install_value = format!("{EXTENSION_ID};https://filter.shalomkarr.com/updates.xml");
-
-    // Chromium browsers: CRX via ExtensionInstallForcelist
-    let chromium_policies = [
-        r"HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist",
-        r"HKLM\SOFTWARE\Policies\Microsoft\Edge\ExtensionInstallForcelist",
-        r"HKLM\SOFTWARE\Policies\BraveSoftware\Brave\ExtensionInstallForcelist",
-        r"HKLM\SOFTWARE\Policies\Vivaldi\ExtensionInstallForcelist",
-        r"HKLM\SOFTWARE\Policies\Opera Software\Opera\ExtensionInstallForcelist",
-    ];
-    for policy_path in &chromium_policies {
-        browser_policy::add_forced_extension(policy_path, &EXTENSION_IDS, &force_install_value);
-    }
-
-    let ours = serde_json::json!({
+fn gecko_extension() -> serde_json::Value {
+    serde_json::json!({
         "installation_mode": "force_installed",
         "install_url": "https://filter.shalomkarr.com/shalomkarr-filter.xpi",
-    });
-    for key in [r"HKLM\SOFTWARE\Policies\Mozilla\Firefox", r"HKLM\SOFTWARE\Policies\Zen\Zen"] {
-        browser_policy::add_extension_setting(key, GECKO_ID, &ours);
-    }
-
-    // DoH disable policies for all browsers
-    let chromium_doh_policies = [
-        r"HKLM\SOFTWARE\Policies\Google\Chrome",
-        r"HKLM\SOFTWARE\Policies\Microsoft\Edge",
-        r"HKLM\SOFTWARE\Policies\BraveSoftware\Brave",
-        r"HKLM\SOFTWARE\Policies\Vivaldi",
-        r"HKLM\SOFTWARE\Policies\Opera Software\Opera",
-    ];
-    for policy_path in &chromium_doh_policies {
-        let _ = hidden_command("reg").args([
-            "add", policy_path,
-            "/v", "DnsOverHttpsMode",
-            "/t", "REG_SZ", "/d", "off", "/f",
-        ]).output();
-    }
-
-    // Firefox DoH disable
-    let _ = hidden_command("reg").args([
-        "add", r"HKLM\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS",
-        "/v", "Enabled", "/t", "REG_DWORD", "/d", "0", "/f",
-    ]).output();
-    let _ = hidden_command("reg").args([
-        "add", r"HKLM\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS",
-        "/v", "Locked", "/t", "REG_DWORD", "/d", "1", "/f",
-    ]).output();
-
-    // Zen DoH disable
-    let _ = hidden_command("reg").args([
-        "add", r"HKLM\SOFTWARE\Policies\Zen\Zen\DNSOverHTTPS",
-        "/v", "Enabled", "/t", "REG_DWORD", "/d", "0", "/f",
-    ]).output();
-    let _ = hidden_command("reg").args([
-        "add", r"HKLM\SOFTWARE\Policies\Zen\Zen\DNSOverHTTPS",
-        "/v", "Locked", "/t", "REG_DWORD", "/d", "1", "/f",
-    ]).output();
-
-    Ok(())
+    })
 }
 
-fn dism(args: &[&str]) -> String {
-    hidden_command("dism")
-        .args(["/online", "/english"])
-        .args(args)
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
-}
-
-fn disable_bypass_features() {
-    let features = [
-        "Microsoft-Windows-Subsystem-Linux",
-        "VirtualMachinePlatform",
-        "Containers-DisposableClientVM",
-        "Microsoft-Hyper-V-All",
-    ];
-    // Remember what was on, so uninstall does not enable features this PC never had.
-    let mut disabled: Vec<String> = disabled_features();
-    for feature in features {
-        let name = format!("/featurename:{feature}");
-        if !dism(&["/get-featureinfo", &name]).contains("State : Enabled") {
-            continue;
-        }
-        if !disabled.iter().any(|f| f == feature) {
-            disabled.push(feature.to_string());
-            let _ = hidden_command("reg")
-                .args(["add", UNINSTALL_KEY, "/v", FEATURES_VALUE, "/t", "REG_SZ", "/d", &disabled.join(","), "/f"])
-                .output();
-        }
-        dism(&["/disable-feature", &name, "/norestart"]);
+/// Returns whether all browser settings that were still ours are undone.
+fn remove_extension_policy(now: &browser_policy::Saved) -> bool {
+    for key in browser_policy::CHROMIUM {
+        let list = format!(r"{SOFTWARE}\{key}\ExtensionInstallForcelist");
+        browser_policy::remove_forced_extension(&list, &EXTENSION_IDS);
+        remove_empty_keys(&list);
     }
+    browser_policy::put_back(now, GECKO_ID, &gecko_extension())
 }
 
-fn disabled_features() -> Vec<String> {
-    reg_read(UNINSTALL_KEY, FEATURES_VALUE)
-        .map(|v| v.split(',').filter(|f| !f.is_empty()).map(String::from).collect())
-        .unwrap_or_default()
-}
-
-fn enable_bypass_features() {
-    for feature in disabled_features() {
-        dism(&["/enable-feature", &format!("/featurename:{feature}"), "/norestart"]);
+fn install_extension_policy() {
+    // Chromium browsers: CRX via ExtensionInstallForcelist
+    let force_install_value = format!("{EXTENSION_ID};https://filter.shalomkarr.com/updates.xml");
+    for key in browser_policy::CHROMIUM {
+        let list = format!(r"{SOFTWARE}\{key}\ExtensionInstallForcelist");
+        browser_policy::add_forced_extension(&list, &EXTENSION_IDS, &force_install_value);
     }
+    for key in browser_policy::GECKO {
+        browser_policy::add_extension_setting(&format!(r"{SOFTWARE}\{key}"), GECKO_ID, &gecko_extension());
+    }
+    browser_policy::turn_off_encrypted_dns(SOFTWARE);
 }
 
 fn create_start_menu_shortcut() -> Result<(), String> {
@@ -1343,19 +1347,17 @@ unsafe extern "system" fn wnd_proc(
         // ---- Install thread: all done ----
         WM_ALL_DONE => {
             state.screen = 3;
-            let info = if should_uninstall() {
-                "ShalomKarr Filter has been removed and your\n\
-                 internet settings are back to how they were.\n\n\
-                 Restart the PC to finish."
-            } else {
-                "The content filter agent and watchdog\n\
-                 services have been installed and started.\n\n\
-                 This device is now protected.\n\n\
-                 Manage at: filter.shalomkarr.com/account"
-            };
-            let t = wide(info);
+            let t = wide(&Box::from_raw(lparam.0 as *mut String));
             let _ = SetWindowTextW(state.lbl_device, PCWSTR(t.as_ptr()));
             show_screen(state, 3);
+            let _ = InvalidateRect(hwnd, None, true);
+            LRESULT(0)
+        }
+
+        // ---- Install thread: stopped by the person before anything was changed ----
+        WM_CANCELLED => {
+            state.screen = 1;
+            show_screen(state, 1);
             let _ = InvalidateRect(hwnd, None, true);
             LRESULT(0)
         }
@@ -1518,5 +1520,74 @@ unsafe fn run_gui() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_protected_only_when_blocking_was_seen() {
+        let text = |verdict| installed_text(verdict, &[], &[]);
+        assert!(text(Verdict::Working(Mode::Blocking)).contains("now protected"));
+        for verdict in [
+            Verdict::Working(Mode::WatchOnly),
+            Verdict::Working(Mode::Paused),
+            Verdict::NoInternet(Mode::Blocking),
+            Verdict::Bad("it does not block"),
+            Verdict::Silent("the filter does not answer"),
+        ] {
+            assert!(!text(verdict).contains("protected"), "{verdict:?}");
+        }
+        assert!(text(Verdict::Bad("it does not block")).contains("not confirmed yet:\nit does not block."));
+        let hyper_v = ["Microsoft-Hyper-V-All"];
+        assert!(installed_text(Verdict::Working(Mode::Blocking), &[], &hyper_v).contains("Could not be turned off: Hyper-V."));
+        assert!(removed_text(false, &["VirtualMachinePlatform".into()]).contains("turned back on: Virtual Machine Platform."));
+    }
+
+    #[test]
+    fn the_longest_last_screen_fits() {
+        let all = ["Microsoft-Windows-Subsystem-Linux", "VirtualMachinePlatform", "Containers-DisposableClientVM", "Microsoft-Hyper-V-All"];
+        let not_working = Verdict::Bad("it does not block a site that it must block");
+        for text in [
+            installed_text(not_working, &all[..1], &all[1..]),
+            installed_text(not_working, &[], &all),
+            removed_text(false, &all.map(String::from)),
+        ] {
+            let mut rect = RECT { left: 0, top: 0, right: WIN_W - 2 * DONE_X, bottom: 0 };
+            unsafe {
+                let (dc, font) = (GetDC(HWND::default()), make_font(-15, 400));
+                let old = SelectObject(dc, font);
+                DrawTextW(dc, &mut text.encode_utf16().collect::<Vec<_>>(), &mut rect, DT_CALCRECT | DT_WORDBREAK | DT_CENTER);
+                SelectObject(dc, old);
+                let _ = DeleteObject(font);
+                ReleaseDC(HWND::default(), dc);
+            }
+            assert!(rect.bottom > 0 && rect.bottom <= DONE_H, "{} high: {text}", rect.bottom);
+        }
+    }
+
+    #[test]
+    fn an_installed_filter_is_not_installed_over() {
+        assert_eq!(is_new(false, false, false), Ok(true));
+        assert_eq!(is_new(false, true, true), Ok(true), "a retry before the services were made");
+        assert!(is_new(true, false, false).unwrap_err().contains("already installed"));
+        assert_eq!(is_new(true, true, false), Ok(false), "a retry after the services were made");
+        assert_eq!(is_new(true, false, true), Ok(false), "setup was closed while it made the services");
+    }
+
+    #[test]
+    fn the_filter_must_have_the_settings_of_this_pc() {
+        let status = |text: &str| is_this_pc(&serde_json::from_str(text).unwrap(), "1.2.3", "pc");
+        assert!(status(r#"{"version":"1.2.3","device_id":"pc","settings_received":true,"problems":["pages"]}"#).is_ok());
+        for problem in ["lists", "settings_not_saved"] {
+            let text = format!(r#"{{"version":"1.2.3","device_id":"pc","settings_received":true,"problems":["{problem}"]}}"#);
+            assert!(status(&text).is_err(), "{problem}");
+        }
+        assert!(status(r#"{"version":"1.2.3","device_id":"pc"}"#).is_ok());
+        assert!(status(r#"{"version":"1.2.3","device_id":"pc","settings_received":false}"#).is_err());
+        assert!(status(r#"{"version":"1.2.3","device_id":"made-up","settings_received":true}"#).is_err());
+        assert!(status(r#"{"version":"1.2.2","device_id":"pc","settings_received":true}"#).is_err());
     }
 }

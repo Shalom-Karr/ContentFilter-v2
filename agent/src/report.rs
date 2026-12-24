@@ -60,7 +60,7 @@ pub fn from_written(written: Written, names: &[String]) -> Option<Report> {
 }
 
 /// Only the name of the site: the rest of an address can say who someone is.
-fn site_name(input: &str) -> String {
+pub(crate) fn site_name(input: &str) -> String {
     let input = input.trim().to_lowercase();
     let input = input.split_once("://").map_or(input.as_str(), |(_, rest)| rest);
     let host = input.split(['/', '?', '#']).next().unwrap_or_default();
