@@ -293,6 +293,37 @@ async fn handle_query(
     Ok(response)
 }
 
+/// Looks up the servers the filter itself downloads from. The PC's own rules must not stop its updates:
+/// with "Allowed sites only" on, our DNS server would refuse these names.
+struct OwnLookups;
+
+impl reqwest::dns::Resolve for OwnLookups {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let addresses = own_lookup(name.as_str()).await;
+            if addresses.is_empty() {
+                return Err(format!("{} could not be found", name.as_str()).into());
+            }
+            Ok(Box::new(addresses.into_iter().map(|ip| SocketAddr::new(ip, 0))) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+async fn own_lookup(host: &str) -> Vec<IpAddr> {
+    let mut upstream = PLAIN_UPSTREAM.to_vec();
+    upstream.extend(netcfg::network_servers().iter().map(|ip| SocketAddr::new((*ip).into(), 53)));
+    let (a, aaaa) = (build_query(rand::random(), host, DNS_TYPE_A), build_query(rand::random(), host, DNS_TYPE_AAAA));
+    let (a, aaaa) = tokio::join!(forward_upstream(&a, &upstream), forward_upstream(&aaaa, &upstream));
+    let addresses = [answer_addresses(&a), answer_addresses(&aaaa)].concat();
+    crate::wfp::gate::allow(host, &addresses);
+    addresses
+}
+
+/// For everything the filter downloads.
+pub fn download_client(timeout: Duration) -> reqwest::Client {
+    reqwest::Client::builder().timeout(timeout).dns_resolver(Arc::new(OwnLookups)).build().unwrap_or_default()
+}
+
 // --- DNS wire format ---
 
 fn parse_question(
@@ -531,6 +562,15 @@ mod tests {
         pkt.extend_from_slice(&DNS_TYPE_A.to_be_bytes());
         pkt.extend_from_slice(&DNS_CLASS_IN.to_be_bytes());
         pkt
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the internet"]
+    async fn downloads_find_their_own_servers() {
+        assert!(own_lookup("github.com").await.iter().any(|ip| ip.is_ipv4()));
+        assert!(own_lookup("no-such-name.invalid").await.is_empty());
+        let reply = download_client(Duration::from_secs(20)).get("https://github.com/robots.txt").send().await.unwrap();
+        assert!(reply.status().is_success());
     }
 
     #[test]

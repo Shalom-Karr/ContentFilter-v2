@@ -164,7 +164,7 @@ async fn bank_list() -> Option<Vec<String>> {
     }
     let age = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok());
     if age.is_none_or(|age| age > LIST_MAX_AGE) {
-        let download = async { crate::sync::http_client().get(BANKS_URL).send().await?.error_for_status()?.text().await };
+        let download = async { crate::dns::download_client(Duration::from_secs(20)).get(BANKS_URL).send().await?.error_for_status()?.text().await };
         match download.await {
             Ok(text) if text.lines().count() > 1000 => {
                 if let Err(e) = std::fs::write(path, text) {

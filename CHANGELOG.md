@@ -33,6 +33,7 @@ From 0.4.0 on, PCs update themselves.
 - Programs can connect only to addresses the filter looked up, so an address known in advance does not open a blocked site.
 - VPN, Tor and proxy programs are recognised by their maker and original name, so renaming them does not help. Tor is recognised by what is inside its files.
 - A user's own proxy settings are ignored.
+- Updates and category lists still arrive when the PC may open only allowed sites, or when GitHub is blocked on it.
 - If one DNS company cannot be reached, others are asked.
 - Extension policies that other products set in Chrome, Edge or Firefox are kept, both on install and on uninstall.
 - Dashboard: text from strangers could run a script in a manager's page. Fixed.

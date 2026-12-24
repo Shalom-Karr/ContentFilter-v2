@@ -23,6 +23,7 @@ use server::DnsServer;
 pub use blocklist::BlocklistManager as Manager;
 pub use blocklist::BlockedDomainCache;
 pub use matcher::normalize_domain;
+pub use server::download_client;
 
 const LISTS_DIR: &str = r"C:\ProgramData\ContentFilter\blocklists";
 const ADAPTER_CHECK_INTERVAL: Duration = Duration::from_secs(3);

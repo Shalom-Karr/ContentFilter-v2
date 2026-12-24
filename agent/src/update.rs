@@ -129,10 +129,7 @@ pub async fn run(shared: Arc<SharedConfig>, shutdown_rx: &mut watch::Receiver<bo
 }
 
 async fn follow(shared: &SharedConfig) {
-    let client = match reqwest::Client::builder().timeout(DOWNLOAD_TIMEOUT).build() {
-        Ok(client) => client,
-        Err(e) => return warn!("Updates are off: {e}"),
-    };
+    let client = crate::dns::download_client(DOWNLOAD_TIMEOUT);
     let mut config_rx = shared.subscribe();
     let mut last_request = config_rx.borrow_and_update().update_requested.clone();
     let mut next = tokio::time::Instant::now() + FIRST_CHECK;

@@ -291,16 +291,7 @@ pub async fn download_public_blocklists(dir: &Path, categories: &[FilterCategory
     let _ = std::fs::create_dir_all(dir);
     let mut changed = false;
 
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(60))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            warn!("Failed to create HTTP client for blocklists: {e}");
-            return false;
-        }
-    };
+    let client = super::download_client(std::time::Duration::from_secs(60));
 
     for &cat in categories {
         let urls = public_blocklist_urls(cat);

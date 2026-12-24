@@ -56,7 +56,7 @@ async fn manifest(client: &reqwest::Client, dir: &Path, now: bool) -> Option<Man
 /// Brings these files up to date. Returns whether any changed, or None if there is no signed channel yet.
 pub async fn refresh(dir: &Path, names: &[&str], now: bool) -> Option<bool> {
     let _ = std::fs::create_dir_all(dir);
-    let client = reqwest::Client::builder().timeout(DOWNLOAD_TIMEOUT).build().ok()?;
+    let client = crate::dns::download_client(DOWNLOAD_TIMEOUT);
     let manifest = manifest(&client, dir, now).await?;
     let mut changed = false;
     for name in names {
