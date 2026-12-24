@@ -1120,6 +1120,9 @@ fn install_services() -> Result<(), String> {
     let agent_exe = format!(r#""{INSTALL_DIR}\content-filter-agent.exe""#);
     let watchdog_exe = format!(r#""{INSTALL_DIR}\content-filter-watchdog.exe""#);
 
+    // First: once the agent's service exists, setup cannot be run again.
+    update::register_resume()?;
+
     run_sc(&[
         "create",
         "ContentFilterAgent",

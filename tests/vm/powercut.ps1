@@ -1,5 +1,5 @@
 # Run in the test VM as SYSTEM. First -Stage, then ask for an update: Windows crashes at that moment, without writing its caches to the disk.
-# After the restart run it with -Report. Expected: "all new" or "all old", no journal, no update service, a result, and a blocked site.
+# After the restart run it with -Report. Expected: "all new" or "all old", no journal, the update service from Program Files, a result, and a blocked site.
 # For GoingBack use a release that cannot work. For a real power cut use -Stage X -Outside, and on the host when "CUT NOW" appears:
 #   VBoxManage controlvm <vm> poweroff
 param([ValidateSet('Replacing', 'Checking', 'GoingBack')][string]$Stage, [switch]$Outside, [switch]$Report)
@@ -14,7 +14,7 @@ if ($Report) {
     $s = Get-Content $Saved -Raw | ConvertFrom-Json; $now = Hashes $P
     $state = if (-not (Compare-Object $now $s.new -SyncWindow 0)) { 'all new' } elseif (-not (Compare-Object $now $s.old -SyncWindow 0)) { 'all old' } else { 'MIXED' }
     "programs: $state (cut while $($s.stage))"
-    "journal left: $(Test-Path $J); update service left: $([bool](Get-Service ContentFilterUpdate -ErrorAction SilentlyContinue))"
+    "journal left: $(Test-Path $J); update service: $((Get-CimInstance Win32_Service -Filter "Name='ContentFilterUpdate'").PathName)"
     "result: $(Get-Content "$D\update-result.json" -ErrorAction SilentlyContinue)"
     Get-Service ContentFilterAgent, ContentFilterWatchdog | ForEach-Object { "$($_.Name) $($_.Status)" }
     "bet365.com -> $((Resolve-DnsName bet365.com -Type A -DnsOnly -ErrorAction SilentlyContinue | Where-Object IPAddress).IPAddress)"

@@ -1,6 +1,6 @@
 //! Replaces the installed programs with the ones next to this file, started by the agent as SYSTEM.
 //! The old programs come back if the new ones do not filter or cannot reach the internet. A journal and a
-//! service that exists only during an update finish the work after a power loss.
+//! service that looks for one each time the PC starts finish the work after a power loss.
 
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -20,8 +20,10 @@ use windows_service::{define_windows_service, service_dispatcher};
 use crate::health::{self, Limits, Verdict};
 use crate::{reg_add, run_sc, set_recovery, stop_service, DATA_DIR, INSTALL_DIR, UNINSTALL_KEY};
 
-/// Exists only while an update is not finished.
+/// Made once by setup and kept. An update that registered a program of its own to start with Windows, from the data
+/// folder, looked like malware: Microsoft Defender removed setup in the middle of one.
 pub const RESUME_SERVICE: &str = "ContentFilterUpdate";
+const RESUME_PROGRAM: &str = "finish.exe";
 const HEALTHY_WITHIN: Duration = Duration::from_secs(90);
 /// Shorter when nothing answers, because no new site opens until the old version is back.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(60);
@@ -248,16 +250,25 @@ fn after_going_back(reason: String, old: Verdict) -> Outcome {
     }
 }
 
-/// Makes Windows start this program again after a power loss. It is the one new program that has
+/// Quoted, because Windows would otherwise also try C:\Program.exe.
+fn resume_command() -> String {
+    format!(r#""{INSTALL_DIR}\{RESUME_PROGRAM}" /finish-update"#)
+}
+
+/// Makes Windows start a copy of this program after a power loss. In an update it is the one new program that has
 /// already shown that it runs, so this does not depend on the agent or watchdog being replaced.
-fn register_resume(folder: &Path) -> Result<(), String> {
-    let program = folder.join("finish.exe");
+pub fn register_resume() -> Result<(), String> {
+    let program = Path::new(INSTALL_DIR).join(RESUME_PROGRAM);
+    let new = program.with_extension("exe.new");
     std::env::current_exe()
         .and_then(std::fs::read)
-        .and_then(|data| files::save(&program, &data))
+        .and_then(|data| files::save(&new, &data))
+        .and_then(|()| files::replace(&new, &program))
         .map_err(|e| format!("Setup could not be copied: {e}"))?;
-    let command = format!("{} /finish-update", program.display());
-    run_sc(&["create", RESUME_SERVICE, "binPath=", &command, "start=", "auto", "DisplayName=", "ShalomKarr Content Filter Update"])?;
+    let is_there = health::service(RESUME_SERVICE).is_ok_and(|service| service.is_some());
+    // One left by 0.5.0 starts a program in the data folder.
+    let (action, command) = (if is_there { "config" } else { "create" }, resume_command());
+    run_sc(&[action, RESUME_SERVICE, "binPath=", &command, "start=", "auto", "DisplayName=", "ShalomKarr Content Filter Update"])?;
     flush(&format!(r"SYSTEM\CurrentControlSet\Services\{RESUME_SERVICE}")).map_err(|e| format!("The update service could not be saved: {e}"))
 }
 
@@ -278,7 +289,7 @@ fn apply(folder: &Path, journal: &mut Journal) -> Result<Outcome, String> {
     let prepared = std::fs::create_dir_all(&backup)
         .map_err(|e| e.to_string())
         .and_then(|()| copy_all(Path::new(INSTALL_DIR), &backup, ""))
-        .and_then(|()| register_resume(folder))
+        .and_then(|()| register_resume())
         .and_then(|()| journal.save(folder));
     if let Err(e) = prepared {
         return Ok(Outcome::failed(e));
@@ -333,7 +344,6 @@ fn finish(folder: &Path, journal: &mut Journal, outcome: Outcome) {
 
 fn clean_up(folder: &Path) {
     let _ = std::fs::remove_file(folder.join(JOURNAL));
-    let _ = run_sc(&["delete", RESUME_SERVICE]);
     for name in FILES {
         let _ = std::fs::remove_file(Path::new(INSTALL_DIR).join(format!("{name}.old")));
     }
@@ -358,8 +368,18 @@ pub fn run(version: &str) {
     }
 }
 
+/// Where the agent puts an update.
+fn update_folder() -> PathBuf {
+    Path::new(DATA_DIR).join("update")
+}
+
 fn resume() {
-    let (Some(folder), Some(_lock)) = (own_folder(), files::hold_setup_lock()) else { return };
+    let folder = update_folder();
+    // Nearly every start of the PC. The watchdog pauses while someone holds the lock, so not even that.
+    if !folder.join(JOURNAL).exists() {
+        return;
+    }
+    let Some(_lock) = files::hold_setup_lock() else { return };
     let journal = Journal::load(&folder);
     let next = next(journal.as_ref(), journal.as_ref().is_some_and(|j| is_finished(&result_file(), &j.version)));
     let Some(mut journal) = journal else { return clean_up(&folder) };
@@ -500,6 +520,17 @@ mod tests {
             assert_eq!(next(Some(&journal(Stage::Replacing, resumes)), false), Next::GoBack);
             assert_eq!(next(Some(&journal(Stage::GoingBack, resumes)), false), Next::GoBack);
         }
+    }
+
+    #[test]
+    fn the_program_that_starts_with_windows_is_in_the_locked_program_folder() {
+        assert_eq!(resume_command(), r#""C:\Program Files\ShalomKarr Filter\finish.exe" /finish-update"#);
+        assert_eq!(update_folder(), Path::new(r"C:\ProgramData\ContentFilter\update"));
+        let source = include_str!("update.rs");
+        assert!(!source.contains(&format!("\"delete\", {}", "RESUME_SERVICE")), "an update makes no service of its own");
+        let setup = include_str!("main.rs");
+        let at = |text: &str| setup.find(text).unwrap();
+        assert!(at("update::register_resume()?") < at("run_sc(&[\n        \"create\"".replace('\n', if setup.contains("\r\n") { "\r\n" } else { "\n" }).as_str()), "a new PC gets it from setup, and first");
     }
 
     #[test]

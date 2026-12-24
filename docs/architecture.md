@@ -1137,7 +1137,7 @@ New site names cannot be looked up while the service restarts.
 
 **The DNS port during a restart** (`agent/src/dns/port.rs`). While the agent restarts, nobody holds port 53 on 127.0.0.1 and ::1, and any program of any user can take it. That opens no blocked site: the firewall still permits only addresses that the agent handed out. But the agent then had no DNS server, so no name opened, the false answers of that program counted, and an update was undone. Now, when the port is taken, the agent looks up which program has it. If a person opened that program, the agent ends it, takes the port at once, clears Windows' stored answers and reports `dns_port_taken`. A service or another program of Windows' own accounts is left alone, because only an administrator can put one there; the agent then tries again every 5 seconds. While the agent runs, Windows does not let another program share the port.
 
-**Power loss during an update** (`installer/src/update.rs`). Before the first file is replaced, setup keeps the old programs, registers a Windows service named `ContentFilterUpdate`, and writes `update\journal.json` in the data folder. Everything is written through to the disk first. The service is a copy of the setup program that is running, so it does not depend on the new agent or watchdog. If the PC restarts before the update is finished, Windows starts the service, which reads the journal:
+**Power loss during an update** (`installer/src/update.rs`). Before the first file is replaced, setup keeps the old programs, copies the setup program that is running to `finish.exe` in the program folder, and writes `update\journal.json` in the data folder. Everything is written through to the disk first. The Windows service `ContentFilterUpdate` starts `finish.exe` with every start of the PC, and does nothing when there is no journal. It does not depend on the new agent or watchdog. Setup makes this service once and an update leaves it alone, except that the first update from 0.5.0 or older adds it. Up to 0.5.0 each update made the service anew, with its program in the data folder, and deleted it afterwards. Microsoft Defender took that for malware once in the VM and removed setup in the middle of an update. If the PC restarts before the update is finished, Windows starts the service, which reads the journal:
 
 | The power failed while | At the next start |
 |---|---|
@@ -1146,7 +1146,7 @@ New site names cannot be looked up while the service restarts.
 | going back | The old programs are put back again from the start |
 | the result was already saved | Only the leftovers are removed |
 
-After 5 starts without a result it gives up, leaves the files as they are and reports the update as `update_unconfirmed`. If the result cannot be written, the journal stays and it is written at the next start. The service and the journal are removed when the update is finished or undone. The agent does not start another update while the journal exists. The service does not run in Safe Mode, so there it waits for the next normal start.
+After 5 starts without a result it gives up, leaves the files as they are and reports the update as `update_unconfirmed`. If the result cannot be written, the journal stays and it is written at the next start. The journal is removed when the update is finished or undone. The agent does not start another update while the journal exists. The service does not run in Safe Mode, so there it waits for the next normal start.
 
 Setup makes the same signature and file checks before it installs anything.
 
