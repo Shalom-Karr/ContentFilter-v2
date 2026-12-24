@@ -173,14 +173,15 @@ This means blocking `example.com` automatically blocks all subdomains.
 
 ### Upstream forwarding
 
-Allowed queries are forwarded to Cloudflare Family DNS:
+Allowed queries are forwarded in this order:
 - **Order:** `1.1.1.3`, `1.0.0.3` (Cloudflare, also block malware and adult content), `208.67.222.123` (OpenDNS FamilyShield), then the server the network itself gives out
 - **Without the family service:** `1.1.1.1`, `1.0.0.1`, `9.9.9.10`, `8.8.8.8`, then the network's server
 - **Timing:** the next server is also asked after 0.7 seconds without an answer, and the first good answer wins. A server that stayed silent is asked last for 30 seconds
 - **Nobody answers:** programs get an error reply at once
 
 The network's own server is there for hotels, schools and sign-in pages that block all others. Our category lists still apply to its answers.
-- If primary fails, the fallback is tried. If both fail, SERVFAIL is returned.
+
+The filter's own downloads (updates and category lists) are looked up the same way but skip the PC's own rules, so "Allowed sites only", no-internet hours or a block on GitHub cannot stop updates.
 
 ---
 
@@ -458,7 +459,6 @@ The agent and the watchdog each revert changes to the hosts file. DNS and proxy 
 - **Locked to SYSTEM** (`agent/src/lockdown.rs`): the watchdog runs `content-filter-agent.exe --lock` each time it starts. Administrators can then see the services and start them, but not stop, change or delete them. They cannot open the data folder or change the program folder or the services' registry keys
 - When the server accepts an uninstall code, the agent gives administrators access again, and the uninstaller runs as before. If the uninstall is abandoned, the lock returns when the watchdog next starts
 - An administrator can still take ownership of the files or run a program as SYSTEM. The person being filtered should have a standard Windows account
-- Service registry keys should deny delete for non-SYSTEM
 - Recovery policy: auto-restart with 0-second delay, 3 retries
 
 ---
@@ -555,10 +555,10 @@ Admin Dashboard                     Installer on Device
                                     5. Pastes activation key
                                     6. POST /api/devices/activate
                                        { activation_key, hostname }
-                                    7. Server returns { device_id, account_id }
-                                       and nullifies the key (single-use)
+                                    7. Server returns { device_id, account_id,
+                                       device_token } and clears the key (single-use)
                                     8. Installer writes config.json with
-                                       device_id + account_id + api_endpoint
+                                       those three + api_endpoint
                                     9. Installs + starts agent/watchdog services
                                     10. Agent encrypts config on first boot
 ```
@@ -567,10 +567,10 @@ The activation key is single-use — once consumed, it's set to NULL in the data
 
 ### What the installer does
 
-0. **Activate device** — POST to `/api/devices/activate`, get device_id + account_id
+0. **Activate device** — POST to `/api/devices/activate`, get device_id, account_id and device_token
 1. **Create install directory** — `C:\Program Files\ShalomKarr Filter\`
-2. **Write config** — `config.json` with device_id, account_id, api_endpoint
-3. **Copy binaries** — agent, watchdog, and tray EXEs to install directory
+2. **Write config** — `config.json` with device_id, account_id, device_token, api_endpoint
+3. **Download programs** — agent, watchdog and tray from the latest GitHub release, checked against the signed `update.json`, into the install directory
 4. **Seed blocklists** — Writes curated blocklist files (adult.txt, gambling.txt, malware.txt) from embedded data to `C:\ProgramData\ContentFilter\blocklists\`
 5. **Install services** — `sc.exe create` for both services as LocalSystem, auto-start
 6. **Start services** — `sc.exe start` for both
@@ -598,7 +598,7 @@ It can be started from Windows Settings, the Start Menu or the tray menu.
 
 ### Admin-set device PIN
 
-The admin sets a 4-6 digit PIN for each device via the dashboard. The PIN hash (PBKDF2-SHA512, 100K iterations) is stored in the device config (synced from backend). Five wrong tries lock PIN entry for a minute.
+The admin sets a PIN of at least 4 characters for each device via the dashboard. The PIN hash (PBKDF2-SHA512, 100K iterations) is stored in the device config (synced from backend). Five wrong tries lock PIN entry for a minute.
 
 ### What the PIN can do
 
@@ -606,7 +606,7 @@ The admin sets a 4-6 digit PIN for each device via the dashboard. The PIN hash (
 |--------|-------------|------------------------|
 | View filter status | No | No |
 | Temporary pause | Yes (time-limited) | No |
-| Request domain unblock | Yes | No (request goes to admin) |
+| Request domain unblock | No | No (request goes to admin) |
 | Change categories | — | Yes |
 | Edit blocklists | — | Yes |
 | Uninstall | — | Yes (one-time code) |
@@ -632,7 +632,7 @@ The admin sets a 4-6 digit PIN for each device via the dashboard. The PIN hash (
 
 Codes are random, work once, expire after one hour, belong to one device, and are replaced when a new one is issued. Five wrong codes lock uninstall attempts for 30 minutes. Checking a code needs an internet connection and a running agent.
 
-The code protects against people without administrator rights and against casual removal. An administrator can still delete the services by hand.
+Without a code, administrators cannot stop or delete the services either (see [Service hardening](#service-hardening)).
 
 ---
 
@@ -642,7 +642,7 @@ The code protects against people without administrator rights and against casual
 
 - **Runtime:** Cloudflare Workers (TypeScript)
 - **Database:** Cloudflare D1 (SQLite at the edge)
-- **Auth:** JWT (HS256, 24h expiry) for admin/users; device ID header for devices
+- **Auth:** JWT (HS256, 24h expiry) for managers; a secret token for each device
 - **Email:** Resend API (free tier, 3K emails/month) for OTP codes and notifications
 - **Deployment:** `npx wrangler deploy` from repo root (config in `wrangler.jsonc`) to `filter.shalomkarr.com`
 - **Dashboard assets:** served from `dashboard/` directory via Cloudflare Assets binding at `/admin/*`
@@ -680,6 +680,9 @@ The code protects against people without administrator rights and against casual
 | `POST` | `/api/devices/unblock-request` | Device | Ask the admin to allow a domain |
 | `POST` | `/api/devices/{id}/pause` | JWT | Pause filtering for `minutes` (1 to 1440) |
 | `DELETE` | `/api/devices/{id}/pause` | JWT | Resume filtering |
+| `POST` | `/api/devices/{id}/commands` | JWT | Remote console: ask the PC to run one of the fixed commands |
+| `GET` | `/api/devices/{id}/commands` | JWT | Commands and what the PC answered |
+| `POST` | `/api/devices/commands/{id}` | Device | Send a command's answer |
 | `POST` | `/api/devices/{id}/uninstall-code` | JWT | Issue a one-time uninstall code |
 | `POST` | `/api/devices/uninstall` | Device | Redeem an uninstall code |
 | `GET` | `/api/partners` | JWT | List partner accounts (filterable by status) |
@@ -720,7 +723,9 @@ accounts            (id TEXT PK, email UNIQUE, name, organization, application_r
                      password_hash, role, status, parent_id, reviewed_at, reviewed_by, created_at)
 devices             (id TEXT PK, device_id TEXT UNIQUE, name, managed_by FK→accounts,
                      pin_hash, max_pause_minutes DEFAULT 0, pin_permissions DEFAULT '[]',
-                     settings DEFAULT '{}', activation_key, last_heartbeat, created_at)
+                     settings DEFAULT '{}', activation_key, last_heartbeat, token_hash, applied_revision,
+                     applied_at, agent_version, update_state, created_at)
+device_commands     (id TEXT PK, device_id FK, command, argument, created_by, created_at, sent_at, output)
 device_pauses       (id TEXT PK, device_id FK, started_at, expires_at, cancelled DEFAULT 0, created_by)
 activity_log        (id TEXT PK, device_id FK, event_type, details, created_at)
 uninstall_challenges (id TEXT PK, device_id FK, challenge_code, response_code,
@@ -757,7 +762,7 @@ SQLite database at `C:\ProgramData\ContentFilter\logs.db` with five tables:
 
 ### Backend upload
 
-Every **15 minutes**, the agent compresses recent logs and uploads them to the backend via `POST /api/devices/{id}/logs`. The admin can view activity reports in the dashboard.
+Every minute the agent sends up to 100 waiting entries of each kind to `POST /api/devices/logs`, and marks them as sent once the server has them. They wait on the PC while there is no internet.
 
 ---
 
@@ -797,7 +802,8 @@ Setup makes the same signature and file checks before it installs anything.
 
 1. Raise `version` in the root `Cargo.toml` and build with `cargo build --locked --release --workspace`.
 2. Sign the folder: `target/release/release-sign sign <key file> target/release`.
-3. Upload the four programs, `update.json` and `update.json.sig` to the GitHub release.
+3. Add the signed category lists to the same release (see [Category lists](#category-lists)).
+4. Upload the four programs, `update.json`, `update.json.sig`, `lists.json`, `lists.json.sig` and every `.txt` list to the GitHub release, and mark it as latest.
 
 Keep the private key off GitHub and in more than one safe place. Without it, installed PCs cannot be updated.
 
@@ -832,15 +838,15 @@ Two extension packages are built — CRX2 for Chromium browsers, XPI for Firefox
 
 1. **Build:** `node extension/build-crx.js` generates `key.pem` (first run), packs `dashboard/shalomkarr-filter.crx` + `dashboard/shalomkarr-filter.xpi`, writes `dashboard/updates.xml`, and outputs the extension ID
 2. **Hosting:** Worker serves `/shalomkarr-filter.crx` (`application/x-chrome-extension`), `/shalomkarr-filter.xpi` (`application/x-xpinstall`), and `/updates.xml` (`application/xml`)
-3. **Chromium policy:** Installer writes `ExtensionInstallForcelist` registry key for Chrome, Edge, Brave, Vivaldi, and Opera:
-   - `HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist\1` = `<extension-id>;https://filter.shalomkarr.com/updates.xml`
+3. **Chromium policy:** Installer adds an `ExtensionInstallForcelist` entry for Chrome, Edge, Brave, Vivaldi, and Opera, in the first free number so entries of other products stay:
+   - `HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist\<free number>` = `<extension-id>;https://filter.shalomkarr.com/updates.xml`
    - Same pattern for `Microsoft\Edge`, `BraveSoftware\Brave`, `Vivaldi`, `Opera Software\Opera`
-4. **Firefox/Zen policy:** Installer writes `ExtensionSettings` JSON policy:
+4. **Firefox/Zen policy:** Installer adds our entry to the `ExtensionSettings` JSON policy and keeps what is already there:
    - `HKLM\SOFTWARE\Policies\Mozilla\Firefox` → `ExtensionSettings` = `{"shalomkarr-filter@shalomkarr.com": {"installation_mode": "force_installed", "install_url": "https://filter.shalomkarr.com/shalomkarr-filter.xpi"}}`
    - Same for `Policies\Zen\Zen`
 5. **DoH policies:** Installer disables DNS-over-HTTPS for all browsers at install time (agent re-enforces every 3 seconds)
 6. **Result:** All browsers auto-install the extension on next launch; user cannot uninstall it (managed by policy)
-7. **Uninstall:** The uninstaller removes all extension and DoH policy registry keys
+7. **Uninstall:** The uninstaller removes only our own extension entries and DoH policies
 
 ---
 
@@ -857,8 +863,8 @@ The installer disables Windows features that provide isolated network stacks cap
 
 - Features are disabled via `dism /online /disable-feature /norestart` during install
 - Failures are silently ignored (some features aren't available on Windows Home)
-- The uninstaller re-enables all four features via `dism /online /enable-feature /norestart`
-- Third-party VM software (VirtualBox, VMware) is not disabled at the OS level but cannot create functional VMs without VirtualMachinePlatform/Hyper-V on modern Windows
+- The installer records which of them it turned off, and the uninstaller turns only those back on
+- VirtualBox, VMware and similar programs are not blocked by this. Add them to the PC's blocked apps if needed
 
 ---
 

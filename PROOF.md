@@ -7,9 +7,9 @@ Points are taken from the phase headings of the build plan.
 |---|---|---|---|---|---|
 | 1 | Signed install, no warnings | Not done | | | |
 | 2 | Dashboard control within 2 minutes | Windows 11 partly, Windows 10 not run | 2026-12-23 | 39e2837 | Run A below |
-| 3 | Holds against a non-admin user | Windows 11 partly, Windows 10 not run | 2026-12-23 | see run B | Run B below |
-| 4 | Uninstall needs a code and leaves nothing behind | Windows 11 run, Windows 10 not run | 2026-12-23 | see run B | Run B below |
-| 5 | Signed self-update with rollback | Not done | | | |
+| 3 | Holds against a non-admin user | Windows 11 partly, Windows 10 not run | 2026-12-23 | 18ae80b | Runs B, C and D below |
+| 4 | Uninstall needs a code and leaves nothing behind | Windows 11 run, Windows 10 not run | 2026-12-23 | ca5509a | Runs B to E below |
+| 5 | Signed self-update with rollback | Windows 11 partly, Windows 10 not run | 2026-12-23 | ca5509a | Run E below |
 | 6 | Every README feature works | Not done | | | |
 | 7 | 5 PCs, 14 days, no failures | Not started | | | |
 
@@ -66,33 +66,35 @@ A standard user opened a site about every second during both updates (`tests/vm/
 - **Found:** a second request during an update tried to delete the files being installed. Changed in 8552b7c, not yet re-run.
 - Uninstall afterwards removed everything.
 
-## Gap list (code audit, 2026-12-23, commit 25ef245)
+## Gap list (2026-12-23, updated for 0.4.0)
 
 ### 1. Install
-- No code signing anywhere. The installer and all binaries are unsigned.
-- The published release (v0.2.0) has no signature file, so the new setup refuses it until a signed release is published.
+- No code signing anywhere. The installer and all programs are unsigned, so Windows may warn. Needs a certificate.
 
 ### 2. Dashboard control
-- The device link is rebuilt in code and covered by local tests, but is not deployed and not proven on a PC. It needs the database migration `workers/migrations/0001_device_link.sql` and a Worker deploy.
-- PCs installed before this change have no device token and must be activated again.
+- The server and dashboard are live since 2026-12-23. A PC syncing with the live server has not been proven yet.
+- PCs installed before 0.4.0 have no device token and must be activated again.
 
 ### 3. Tamper resistance
-- A blocked site still opens when a program connects to its real address without asking DNS. Closing this needs filtering by the site name inside the connection.
-- Services do not run in Safe Mode. DNS and firewall settings are meant to stay in place there, but this has not been tested.
-- The process monitor and proxy guard have not been tested.
+- An allowed site on the same address as a blocked one opens that address to programs that ask for it directly.
+- Safe Mode with Networking, the process monitor and the proxy guard are part of the 0.4.0 VM run, which is not finished.
 
 ### 4. Uninstall
-- Installing overwrites any Firefox or Zen `ExtensionSettings` policy already on the PC, and uninstall deletes it instead of restoring it.
 - Uninstall needs the server. A PC whose device was deleted from the dashboard cannot be uninstalled with a code.
 
 ### 5. Self-update
-- Works on Windows 11 (run E). Category lists still come straight from their public sources, not through the signed channel.
+- A release with a changed file has not been proven to be refused on a PC.
+- Signed category lists have not been published yet. Until then PCs use the public sources.
 
 ### 6. Product
-- Icon-only buttons in the dashboard (theme toggle, remove domain) render without a visible icon.
 - No feature has been proven on Windows 10.
+- The browser extension has not been seen to install by itself in any browser.
 
 ## Fixed
+
+- 2026-12-23: a PC with "Allowed sites only" on, or with GitHub blocked, could never update, because the agent looked up its own downloads through the filter. It now asks the DNS servers itself. Covered by a test against GitHub, not yet by a VM run.
+- 2026-12-23: Tor under another name with the Snowflake option connected and opened a blocked site in the VM. Tor is now recognised by what is inside its files.
+- 2026-12-23: installing could replace another product's browser extension policy. Other entries are now kept, on install and uninstall.
 
 - 2026-12-23: the config key could be derived only once per process (`CoInitializeSecurity` returned `0x80010119` the second time), so saving a synced config always failed. If encryption failed at startup, the agent also dropped the installed policy and ran on defaults. This is the likely cause of `github.com` not being blocked in the v0.3.0 test, not yet confirmed on a VM. Covered by a unit test.
 
@@ -123,4 +125,4 @@ That report says all 12 tests passed. These results do not support that:
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push. Run 51434540486 on commit 8ef441c passed both jobs (Windows build and tests, Worker tests).
+`.github/workflows/ci.yml` runs on every push. Both jobs (Windows build and tests, Worker tests) must pass before a release.

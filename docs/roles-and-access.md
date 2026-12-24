@@ -21,7 +21,7 @@ The organization owner. Full control over everything.
 | Manage all devices | View and configure any device in the org |
 | Org-wide blocklists | Add/remove domains across all devices |
 | View all logs | Activity across every device |
-| Handle uninstalls | Challenge/response for any device |
+| Handle uninstalls | One-time uninstall codes for any device |
 
 ### IT Partner (Sub-Admin)
 
@@ -29,11 +29,11 @@ A managed administrator account. Must be **manually approved** by a Super Admin 
 
 | Permission | Details |
 |-----------|---------|
-| Add devices | Register devices by Device ID |
+| Add devices | Name a PC and get its activation key |
 | Manage own devices | Configure devices assigned to them only |
 | Set PINs | Set/change device PINs for their devices |
 | View logs | Activity logs for their devices only |
-| Handle uninstalls | Challenge/response for their devices only |
+| Handle uninstalls | One-time uninstall codes for their devices only |
 | Approve unblock requests | For their devices only |
 
 **Cannot:**
@@ -42,16 +42,6 @@ A managed administrator account. Must be **manually approved** by a Super Admin 
 - Modify org-wide blocklists
 - Access org settings
 - Delete the organization
-
-### User
-
-A self-service account. Registers at `filter.shalomkarr.com/account`, verifies email via 6-digit OTP, and is auto-approved.
-
-| Permission | Details |
-|-----------|---------|
-| Add own devices | Register and manage their own devices |
-| View own logs | Activity logs for their devices only |
-| Handle uninstalls | Challenge/response for their devices only |
 
 ### Device User
 
@@ -70,37 +60,25 @@ The person using the filtered device. No dashboard access.
 
 ## Registration Flows
 
-### User (self-service)
-
-```
-1. Person visits filter.shalomkarr.com/account
-2. Fills in: name, email, password
-3. Account created with role: user, status: pending_verification
-4. 6-digit OTP sent to email via Resend
-5. Person enters OTP code
-6. Account status → approved (auto-approved)
-7. JWT issued → full access to manage own devices
-```
-
 ### IT Partner (admin-approved)
 
 ```
-1. Person visits filter.shalomkarr.com/account
-2. Fills in: name, email, organization, reason
-3. Account created with role: it_partner, status: pending
-4. Super Admin reviews at /admin/partners
-5. Super Admin clicks Approve or Deny
+1. Person visits filter.shalomkarr.com/admin/register.html
+2. Fills in: name, email, password, organization, reason
+3. Account created with role: it_partner, status: pending_verification
+4. Person enters the 6-digit code from the email → status: pending
+5. Super Admin approves or denies on the Partners page
 
    If APPROVED:
-     → Account status: approved
-     → Partner gets email notification via Resend
+     → Account status: approved, and the partner gets an email
      → Partner can log in and manage devices
 
    If DENIED:
-     → Account status: denied
-     → Partner gets email notification via Resend
+     → Account status: denied, and the partner gets an email
      → Cannot log in
 ```
+
+The first account ever made becomes the Super Admin and is approved at once.
 
 ### Login (all roles, 2FA required)
 
@@ -115,7 +93,7 @@ The person using the filtered device. No dashboard access.
 
 | Status | Can log in | Can manage devices | Transition |
 |--------|-----------|-------------------|------------|
-| **pending_verification** | No | No | → approved (after email OTP) |
+| **pending_verification** | No | No | → pending (after the email code) |
 | **pending** | No | No | → approved / denied (IT Partner review) |
 | **approved** | Yes (full access) | Yes (own devices, or all for super_admin) | → suspended |
 | **denied** | No | No | → approved (admin reconsiders) |
@@ -123,42 +101,7 @@ The person using the filtered device. No dashboard access.
 
 ## Database Schema
 
-### accounts table
-
-```sql
-CREATE TABLE accounts (
-  id TEXT PRIMARY KEY,
-  email TEXT UNIQUE NOT NULL,
-  name TEXT NOT NULL,
-  organization TEXT,
-  password_hash TEXT NOT NULL,
-  role TEXT NOT NULL DEFAULT 'user',      -- 'super_admin', 'it_partner', 'user'
-  status TEXT NOT NULL DEFAULT 'pending_verification',  -- 'pending_verification', 'pending', 'approved', 'denied', 'suspended'
-  created_at TEXT NOT NULL
-);
-```
-
-### devices table
-
-```sql
-CREATE TABLE devices (
-  id TEXT PRIMARY KEY,
-  account_id TEXT NOT NULL,
-  name TEXT,
-  device_id TEXT,
-  last_seen TEXT,
-  categories TEXT,
-  settings TEXT
-);
-```
-
-### auth tables
-
-```sql
-CREATE TABLE email_otps (id TEXT PK, account_id TEXT, code TEXT, purpose TEXT, expires_at TEXT, used INTEGER DEFAULT 0, created_at TEXT);
-CREATE TABLE password_resets (id TEXT PK, account_id TEXT, code TEXT, expires_at TEXT, used INTEGER DEFAULT 0, created_at TEXT);
-CREATE TABLE rate_limits (key TEXT PK, attempts INTEGER DEFAULT 1, first_attempt TEXT, last_attempt TEXT, locked_until TEXT);
-```
+See `workers/schema.sql`, the later changes in `workers/migrations/`, and the overview in [architecture.md](architecture.md#database-schema-d1).
 
 ## API Endpoints
 
@@ -167,7 +110,7 @@ CREATE TABLE rate_limits (key TEXT PK, attempts INTEGER DEFAULT 1, first_attempt
 ```
 POST   /api/auth/register              — Create account (pending_verification)
 POST   /api/auth/login                 — Password check → sends OTP
-POST   /api/auth/verify-email          — Verify email OTP → approve + JWT
+POST   /api/auth/verify-email          — Verify the email code → waits for approval
 POST   /api/auth/send-login-otp        — Resend login OTP
 POST   /api/auth/verify-login-otp      — Verify login OTP → JWT
 POST   /api/auth/resend-otp            — Resend any OTP
@@ -203,9 +146,14 @@ PUT    /api/devices/:id                 — Update device config
 DELETE /api/devices/:id                 — Remove device
 PUT    /api/devices/:id/pin             — Set device PIN
 GET    /api/devices/:id/logs            — View device logs
+POST   /api/devices/:id/pause           — Pause filtering
+DELETE /api/devices/:id/pause           — Resume filtering
+POST   /api/devices/:id/commands        — Remote console
+POST   /api/devices/:id/uninstall-code  — One-time uninstall code
+POST   /api/updates                     — Update chosen or all PCs
 ```
 
-All endpoints enforce row-level security: users see only their own devices, `super_admin` sees all. Suspended accounts are blocked regardless of role.
+All endpoints enforce row-level security: partners see only their own devices, `super_admin` sees all. Suspended accounts are blocked regardless of role.
 
 ## PIN System
 
@@ -228,6 +176,7 @@ On the device, the user interacts via the local block page server at `127.0.0.1`
 POST http://127.0.0.1/api/verify-pin     → Verify PIN
 POST http://127.0.0.1/api/pause           → Pause filtering (requires PIN)
 GET  http://127.0.0.1/api/pause-status    → Check pause status
+POST http://127.0.0.1/api/resume          → Turn the filter back on (no PIN)
 POST http://127.0.0.1/api/request-unblock → Request a domain be unblocked
 ```
 
