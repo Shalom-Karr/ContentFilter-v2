@@ -178,7 +178,13 @@ Allowed queries are forwarded in this order:
 
 The network's own server is there for hotels, schools and sign-in pages that block all others. Our category lists still apply to its answers.
 
-**Names only the network knows:** when the public servers say a name does not exist, the network's own (DHCP) servers are asked too, for at most 0.3 seconds. The answer counts only if every address in it is private (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) and it does not lead to a blocked name. Otherwise whoever controls the router could give a made-up name a blocked site's address. `wpad` is never accepted, because browsers look for a proxy under that name. With "Allowed sites only", such names must be on the allowed list. A DNS server typed in by hand is not used.
+**Names of a network:** some names are asked only at the network's own DNS servers: names under a connected network's DNS suffix, the PC's domain or its search list, one-word names, `.local`, `.lan`, `.home.arpa`, `.internal`, and reverse lookups of private addresses. Servers given out by the network (DHCP) and servers typed in by hand both count, IPv4 and IPv6, but only if their own address is private or link-local. If two networks are connected, the one with the longest matching suffix is asked. Suffixes shared by everyone, such as `com`, are ignored.
+
+If the network's server gives a public address for a name under a suffix, as offices do for their website, the public servers are asked and their answer counts. Local-only names such as `nas.lan` never go to a public server. If a suffix's network has no DNS server inside it, its names are looked up like any other.
+
+All other names go to the public servers first. If those say the name does not exist, the network's servers are asked too, for at most 0.3 seconds. In every case the network's answer counts only if each address in it is private (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) and it does not lead to a blocked name. Otherwise whoever controls the router could give a made-up name a blocked site's address. `wpad` is never accepted, because browsers look for a proxy under that name. With "Allowed sites only", such names must be on the allowed list.
+
+Limits: DNS servers typed in after the filter took over are not used. IPv6 servers known only from router announcements are missed. Windows sends names with a policy table (NRPT) rule straight to that rule's server, and the firewall blocks this.
 
 The filter's own downloads (updates and category lists) are looked up the same way but skip the PC's own rules, so "Allowed sites only", no-internet hours or a block on GitHub cannot stop updates.
 

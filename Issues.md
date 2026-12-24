@@ -132,7 +132,7 @@ Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and
 | V26 | An allowed site on the same address as a blocked one opens that address | DOING. Looking at reading the site name from the connection, without a driver |
 | V27 | The watchdog trusts the agent file it finds when it starts. Changing it needs an administrator or another boot disk | TODO, low |
 | V28 | Setup says "filtering is active" for a PC that reported a missing firewall. The PC's own page says it rightly | FIXED, 1 browser test that fails before |
-| V29 | Office names are asked at public servers first, so they leave the office; DNS servers typed in by hand are not used for them | DOING |
+| V29 | Office names are asked at public servers first, so they leave the office; DNS servers typed in by hand are not used for them | DONE in code, tests pass. VM check with a domain or VPN still to do |
 | V30 | A blocked site under an allowed one (`games.school.example` under `school.example`) opens | FIXED: the closer name wins. 1 test that fails before. VM |
 | V31 | An update counts as good although lists are missing or settings were not saved | TODO |
 | V32 | Page checking reads some sign-in pages it should leave alone, such as `verified.capitalone.com` and `mychart.clevelandclinic.org` | FIXED, 1 test that fails before. A sign-in page under another name is still read, unless the manager lists it |
@@ -141,6 +141,8 @@ Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and
 | V37 | "Work tools" does not allow WireGuard and OpenVPN | TODO |
 | V38 | No privacy policy | TODO |
 | V39 | The bundled SQLite is an old version | TODO. Look up which known flaws reach us, then update |
+| V40 | A home name such as `nas.lan` with a public IPv6 address gets "no such name" for IPv6; it should get an empty answer | TODO |
+| V41 | DNS policy table (NRPT) rules, used by some work VPNs, are blocked by the firewall | TODO |
 | V33 | Server history and the audit log have no end date | TODO |
 | V34 | The category lists miss many sites and mislabel others. They are a demo for now, and the README says so | LATER, on the owner's word |
 | V12 | 60: one record per release | TODO with the 0.5.0 release |
