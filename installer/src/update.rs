@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use content_filter_watchdog::files;
-use filter_release::FILES;
+use filter_release::{is_newer, Manifest, FILES, MANIFEST, SIGNATURE};
 use serde::{Deserialize, Serialize};
 use windows::core::HSTRING;
 use windows::Win32::System::Registry::{RegCloseKey, RegFlushKey, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ};
@@ -180,12 +180,38 @@ fn is_finished(result: &Path, version: &str) -> bool {
 }
 
 fn copy_all(from: &Path, to: &Path, suffix: &str) -> Result<(), String> {
+    copy_checked(from, to, suffix, &|_, _| Ok(()))
+}
+
+type Check<'a> = &'a dyn Fn(&str, &[u8]) -> Result<(), String>;
+
+/// What is written is what was checked, whatever happens to the file meanwhile.
+fn copy_checked(from: &Path, to: &Path, suffix: &str, check: Check) -> Result<(), String> {
     for name in FILES {
-        std::fs::read(from.join(name))
-            .and_then(|data| files::save(&to.join(format!("{name}{suffix}")), &data))
-            .map_err(|e| format!("{name} could not be copied: {e}"))?;
+        let data = std::fs::read(from.join(name)).map_err(|e| format!("{name} could not be read: {e}"))?;
+        check(name, &data)?;
+        files::save(&to.join(format!("{name}{suffix}")), &data).map_err(|e| format!("{name} could not be copied: {e}"))?;
     }
     Ok(())
+}
+
+/// The first version whose agent leaves the signed list beside the programs.
+const LEAVES_THE_LIST: &str = "0.5.1";
+
+/// The signed list of the programs in this folder. None if the running version is too old to leave one.
+fn staged(folder: &Path, version: &str, running: Option<&str>, verify: fn(&[u8], &[u8]) -> Result<Manifest, String>) -> Result<Option<Manifest>, String> {
+    let read = |name: &str| std::fs::read(folder.join(name)).ok();
+    match (read(MANIFEST), read(SIGNATURE)) {
+        (Some(list), Some(signature)) => {
+            let release = verify(&list, &signature)?;
+            if release.version != version {
+                return Err(format!("The files are of version {}, not {version}", release.version));
+            }
+            Ok(Some(release))
+        }
+        _ if running.is_some_and(|running| is_newer(LEAVES_THE_LIST, running)) => Ok(None),
+        _ => Err("The update has no signed list of its files".into()),
+    }
 }
 
 /// Puts each `name.new` in place of an installed program, which may be running.
@@ -198,8 +224,8 @@ fn replace_all(dir: &Path) -> Result<(), String> {
 }
 
 /// Names cannot be looked up while the agent is stopped, so everything slow happens before that.
-fn swap(folder: &Path) -> Result<(), String> {
-    copy_all(folder, Path::new(INSTALL_DIR), ".new")?;
+fn swap(folder: &Path, check: Check) -> Result<(), String> {
+    copy_checked(folder, Path::new(INSTALL_DIR), ".new", check)?;
     let stop_watchdog = || stop_service("ContentFilterWatchdog", "content-filter-watchdog.exe");
     // The watchdog would take the new agent file for tampering.
     stop_watchdog()?;
@@ -285,6 +311,11 @@ pub fn flush(path: &str) -> windows::core::Result<()> {
 
 /// After an Err the programs may be mixed, and the journal stays for the next start of the PC.
 fn apply(folder: &Path, journal: &mut Journal) -> Result<Outcome, String> {
+    let release = match staged(folder, &journal.version, journal.old_version.as_deref(), filter_release::verify) {
+        Ok(release) => release,
+        Err(e) => return Ok(Outcome::failed(e)),
+    };
+    let check = |name: &str, data: &[u8]| release.as_ref().map_or(Ok(()), |release| release.check_file(name, data));
     let backup = folder.join("previous");
     let prepared = std::fs::create_dir_all(&backup)
         .map_err(|e| e.to_string())
@@ -295,7 +326,7 @@ fn apply(folder: &Path, journal: &mut Journal) -> Result<Outcome, String> {
         return Ok(Outcome::failed(e));
     }
 
-    let result = swap(folder)
+    let result = swap(folder, &check)
         .and_then(|()| {
             journal.stage = Stage::Checking;
             journal.save(folder)
@@ -311,7 +342,7 @@ fn go_back(folder: &Path, journal: &mut Journal, reason: String) -> Result<Outco
     journal.stage = Stage::GoingBack;
     // Going back matters more than the note about it. An older note also leads back here.
     let _ = journal.save(folder);
-    if let Err(e) = swap(&folder.join("previous")) {
+    if let Err(e) = swap(&folder.join("previous"), &|_, _| Ok(())) {
         start();
         return Err(format!("{reason}. Going back also failed: {e}"));
     }
@@ -531,6 +562,36 @@ mod tests {
         let setup = include_str!("main.rs");
         let at = |text: &str| setup.find(text).unwrap();
         assert!(at("update::register_resume()?") < at("run_sc(&[\n        \"create\"".replace('\n', if setup.contains("\r\n") { "\r\n" } else { "\n" }).as_str()), "a new PC gets it from setup, and first");
+    }
+
+    #[test]
+    fn a_file_that_was_changed_after_the_download_is_not_installed() {
+        let root = std::env::temp_dir().join(format!("filter-staged-{}", std::process::id()));
+        let (from, to) = (root.join("update"), root.join("installed"));
+        for folder in [&from, &to] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let verify = |list: &[u8], signature: &[u8]| {
+            if signature == b"ours" { serde_json::from_slice(list).map_err(|e| e.to_string()) } else { Err("not ours".into()) }
+        };
+        FILES.iter().for_each(|name| std::fs::write(from.join(name), name).unwrap());
+        assert!(staged(&from, "0.5.2", Some("0.5.0"), verify).unwrap().is_none(), "0.5.0 leaves no list");
+        assert!(staged(&from, "0.5.2", Some("0.5.1"), verify).is_err(), "someone took the list away");
+        assert!(staged(&from, "0.5.2", None, verify).is_err());
+
+        let files = FILES.map(|name| (name.to_string(), filter_release::sha384(name.as_bytes()))).into();
+        std::fs::write(from.join(MANIFEST), serde_json::to_vec(&Manifest { version: "0.5.2".into(), files }).unwrap()).unwrap();
+        std::fs::write(from.join(SIGNATURE), "theirs").unwrap();
+        assert!(staged(&from, "0.5.2", Some("0.5.0"), verify).is_err(), "a list that is there must be ours");
+        std::fs::write(from.join(SIGNATURE), "ours").unwrap();
+        assert!(staged(&from, "0.5.3", Some("0.5.1"), verify).is_err(), "another version");
+        let release = staged(&from, "0.5.2", Some("0.5.1"), verify).unwrap().unwrap();
+        let check = |name: &str, data: &[u8]| release.check_file(name, data);
+        copy_checked(&from, &to, ".new", &check).unwrap();
+        std::fs::write(from.join(FILES[1]), "changed").unwrap();
+        assert!(copy_checked(&from, &to, ".new", &check).unwrap_err().contains("was changed"));
+        assert_eq!(std::fs::read_to_string(to.join(format!("{}.new", FILES[1]))).unwrap(), FILES[1], "the changed file was written");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

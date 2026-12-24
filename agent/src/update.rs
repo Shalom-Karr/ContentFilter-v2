@@ -110,14 +110,31 @@ pub(crate) async fn download(client: &reqwest::Client, name: &str) -> Result<Vec
 }
 
 pub(crate) async fn fetch_release(client: &reqwest::Client) -> Result<Manifest, Problem> {
+    fetch_signed(client).await.map(|(release, ..)| release)
+}
+
+/// The release with the signed bytes, which setup checks once more.
+async fn fetch_signed(client: &reqwest::Client) -> Result<(Manifest, Vec<u8>, Vec<u8>), Problem> {
     let manifest = download(client, MANIFEST).await?;
     let signature = download(client, SIGNATURE).await?;
-    filter_release::verify(&manifest, &signature).map_err(Problem::Refused)
+    let release = filter_release::verify(&manifest, &signature).map_err(Problem::Refused)?;
+    Ok((release, manifest, signature))
+}
+
+/// Opens a program so that nobody can change or replace it while it is held, and checks it once more.
+fn hold_checked(folder: &Path, name: &str, release: &Manifest) -> Result<std::fs::File, String> {
+    use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let mut data = Vec::new();
+    let mut file = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(folder.join(name)).map_err(|e| format!("{name}: {e}"))?;
+    file.read_to_end(&mut data).map_err(|e| format!("{name}: {e}"))?;
+    release.check_file(name, &data).map(|()| file)
 }
 
 /// Returns true once an update is being installed.
 async fn check(client: &reqwest::Client, asked: bool) -> Result<bool, Problem> {
-    let release = fetch_release(client).await?;
+    let (release, manifest, signature) = fetch_signed(client).await?;
     if !is_newer(&release.version, VERSION) {
         if asked {
             report("update_check", &format!("Version {VERSION} is the newest"));
@@ -139,6 +156,11 @@ async fn check(client: &reqwest::Client, asked: bool) -> Result<bool, Problem> {
         release.check_file(name, &data).map_err(Problem::Refused)?;
         std::fs::write(folder.join(name), data).map_err(|e| format!("{name}: {e}"))?;
     }
+    for (name, data) in [(MANIFEST, manifest), (SIGNATURE, signature)] {
+        std::fs::write(folder.join(name), data).map_err(|e| format!("{name}: {e}"))?;
+    }
+    // Setup checks the other files itself, right before it uses them.
+    let _held = hold_checked(folder, "ShalomKarrFilterSetup.exe", &release).map_err(Problem::Refused)?;
     std::fs::write(folder.join("unreported"), &release.version).map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(RESULT_FILE);
 
@@ -207,6 +229,28 @@ async fn follow(shared: &SharedConfig) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_checked_setup_program_cannot_be_changed_before_it_starts() {
+        let folder = std::env::temp_dir().join(format!("filter-hold-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("setup.exe");
+        std::fs::write(&path, "ours").unwrap();
+        let release = Manifest { version: "0.5.2".into(), files: [("setup.exe".to_string(), filter_release::sha384(b"ours"))].into() };
+        let held = hold_checked(&folder, "setup.exe", &release).unwrap();
+        assert!(std::fs::write(&path, "theirs").is_err() && std::fs::rename(&path, folder.join("aside")).is_err() && std::fs::remove_file(&path).is_err());
+        drop(held);
+        // Windows must still be able to start it, or no PC would ever update again.
+        let program = std::fs::read(r"C:\Windows\System32\whoami.exe").unwrap();
+        std::fs::write(folder.join("real.exe"), &program).unwrap();
+        let release = Manifest { version: "0.5.2".into(), files: [("real.exe".to_string(), filter_release::sha384(&program)), ("setup.exe".to_string(), filter_release::sha384(b"ours"))].into() };
+        let held = hold_checked(&folder, "real.exe", &release).unwrap();
+        assert!(std::process::Command::new(folder.join("real.exe")).output().unwrap().status.success());
+        drop(held);
+        std::fs::write(&path, "theirs").unwrap();
+        assert!(hold_checked(&folder, "setup.exe", &release).unwrap_err().contains("was changed"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn an_update_that_could_not_be_checked_is_not_called_undone() {
