@@ -32,6 +32,7 @@
 - Dating and violence are blocked by default, for every PC whose categories were never changed.
 - With "Allowed sites only" on, no-internet hours now close the allowed sites too. Without it, allowed sites stay open during those hours, as before.
 - A website that gives its own name this PC's address is refused.
+- The log names browser policies only when one had to be set, instead of every 3 seconds.
 
 ### Known limits
 

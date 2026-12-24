@@ -7,15 +7,8 @@ use windows::Win32::System::Registry::{RegDeleteKeyValueW, RegDeleteTreeW, HKEY_
 
 use super::PROXY_ADDR;
 use crate::registry::guard::{create_and_write_dword, create_and_write_string, RegError};
+use crate::registry::{CHROMIUM, FIREFOX};
 
-const CHROMIUM: [&str; 5] = [
-    r"SOFTWARE\Policies\Google\Chrome",
-    r"SOFTWARE\Policies\Microsoft\Edge",
-    r"SOFTWARE\Policies\BraveSoftware\Brave",
-    r"SOFTWARE\Policies\Vivaldi",
-    r"SOFTWARE\Policies\Opera Software\Opera",
-];
-const FIREFOX: [&str; 2] = [r"SOFTWARE\Policies\Mozilla\Firefox", r"SOFTWARE\Policies\Zen\Zen"];
 const LOCAL_NETWORK: &str = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,.local";
 
 const WINDOWS: &str = r"SOFTWARE\Policies\Microsoft\Windows\CurrentVersion\Internet Settings";

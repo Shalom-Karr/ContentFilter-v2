@@ -9,6 +9,8 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Registry::*;
 
+use super::{CHROMIUM, FIREFOX};
+
 const HOSTS_PATH: &str = r"C:\Windows\System32\drivers\etc\hosts";
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 
@@ -105,168 +107,95 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-pub(crate) fn create_and_write_string(hive: HKEY, subkey: &str, value_name: &str, data: &str) -> Result<(), RegError> {
-    unsafe {
-        let mut key = HKEY::default();
-        let subkey_wide = to_wide(subkey);
-        let mut disposition = REG_CREATE_KEY_DISPOSITION::default();
-        win32_ok(RegCreateKeyExW(
-            hive,
-            PCWSTR::from_raw(subkey_wide.as_ptr()),
-            0,
-            windows::core::PWSTR::null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
-            None,
-            &mut key,
-            Some(&mut disposition),
-        ))?;
-
-        let value_name_wide = to_wide(value_name);
-        let data_wide = to_wide(data);
-        let bytes: &[u8] = std::slice::from_raw_parts(
-            data_wide.as_ptr() as *const u8,
-            data_wide.len() * 2,
-        );
-
-        win32_ok(RegSetValueExW(
-            key,
-            PCWSTR::from_raw(value_name_wide.as_ptr()),
-            0,
-            REG_SZ,
-            Some(bytes),
-        ))?;
-
-        let _ = RegCloseKey(key);
-        Ok(())
-    }
+/// Returns whether anything had to be written.
+pub(crate) fn create_and_write_string(hive: HKEY, subkey: &str, value_name: &str, data: &str) -> Result<bool, RegError> {
+    let bytes: Vec<u8> = to_wide(data).into_iter().flat_map(u16::to_le_bytes).collect();
+    write_if_different(hive, subkey, value_name, REG_SZ, &bytes)
 }
 
-pub(crate) fn create_and_write_dword(hive: HKEY, subkey: &str, value_name: &str, data: u32) -> Result<(), RegError> {
+/// Returns whether anything had to be written.
+pub(crate) fn create_and_write_dword(hive: HKEY, subkey: &str, value_name: &str, data: u32) -> Result<bool, RegError> {
+    write_if_different(hive, subkey, value_name, REG_DWORD, &data.to_le_bytes())
+}
+
+fn write_if_different(hive: HKEY, subkey: &str, value_name: &str, kind: REG_VALUE_TYPE, data: &[u8]) -> Result<bool, RegError> {
+    let (subkey, value_name) = (to_wide(subkey), to_wide(value_name));
+    let (subkey, value_name) = (PCWSTR(subkey.as_ptr()), PCWSTR(value_name.as_ptr()));
+    // A longer value does not fit, which fails the read and so counts as different.
+    let mut current = vec![0u8; data.len()];
+    let mut size = current.len() as u32;
+    let mut current_kind = REG_VALUE_TYPE::default();
     unsafe {
-        let mut key = HKEY::default();
-        let subkey_wide = to_wide(subkey);
-        let mut disposition = REG_CREATE_KEY_DISPOSITION::default();
-        win32_ok(RegCreateKeyExW(
+        let read = RegGetValueW(
             hive,
-            PCWSTR::from_raw(subkey_wide.as_ptr()),
-            0,
-            windows::core::PWSTR::null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
-            None,
-            &mut key,
-            Some(&mut disposition),
-        ))?;
-
-        let value_name_wide = to_wide(value_name);
-        let bytes = data.to_le_bytes();
-
-        win32_ok(RegSetValueExW(
-            key,
-            PCWSTR::from_raw(value_name_wide.as_ptr()),
-            0,
-            REG_DWORD,
-            Some(&bytes),
-        ))?;
-
-        let _ = RegCloseKey(key);
-        Ok(())
+            subkey,
+            value_name,
+            RRF_RT_ANY | RRF_NOEXPAND,
+            Some(&mut current_kind),
+            Some(current.as_mut_ptr().cast()),
+            Some(&mut size),
+        );
+        if read.is_ok() && current_kind == kind && current[..size as usize] == *data {
+            return Ok(false);
+        }
+        // Opens and closes the key by itself, and creates it if needed.
+        win32_ok(RegSetKeyValueW(hive, subkey, value_name, kind.0, Some(data.as_ptr().cast()), data.len() as u32))?;
     }
+    Ok(true)
 }
 
 fn enforce_browser_policies() {
-    // Chrome
-    if let Err(e) = create_and_write_string(
-        HKEY_LOCAL_MACHINE,
-        r"SOFTWARE\Policies\Google\Chrome",
-        "DnsOverHttpsMode",
-        "off",
-    ) {
-        warn!("Failed to set Chrome DoH policy: {e}");
+    let mut written = Vec::new();
+    let mut note = |policy: String, result: Result<bool, RegError>| match result {
+        Ok(true) => written.push(policy),
+        Ok(false) => {}
+        Err(e) => warn!("Failed to set {policy}: {e}"),
+    };
+    for key in CHROMIUM {
+        let result = create_and_write_string(HKEY_LOCAL_MACHINE, key, "DnsOverHttpsMode", "off");
+        note(format!(r"{key}\DnsOverHttpsMode"), result);
     }
-
-    // Edge
-    if let Err(e) = create_and_write_string(
-        HKEY_LOCAL_MACHINE,
-        r"SOFTWARE\Policies\Microsoft\Edge",
-        "DnsOverHttpsMode",
-        "off",
-    ) {
-        warn!("Failed to set Edge DoH policy: {e}");
+    for key in FIREFOX {
+        let key = format!(r"{key}\DNSOverHTTPS");
+        for (name, value) in [("Enabled", 0), ("Locked", 1)] {
+            note(format!(r"{key}\{name}"), create_and_write_dword(HKEY_LOCAL_MACHINE, &key, name, value));
+        }
     }
-
-    // Firefox
-    if let Err(e) = create_and_write_dword(
-        HKEY_LOCAL_MACHINE,
-        r"SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS",
-        "Enabled",
-        0,
-    ) {
-        warn!("Failed to set Firefox DoH Enabled policy: {e}");
+    if !written.is_empty() {
+        info!(?written, "Browser DoH policies set");
     }
-    if let Err(e) = create_and_write_dword(
-        HKEY_LOCAL_MACHINE,
-        r"SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS",
-        "Locked",
-        1,
-    ) {
-        warn!("Failed to set Firefox DoH Locked policy: {e}");
-    }
-
-    // Brave
-    if let Err(e) = create_and_write_string(
-        HKEY_LOCAL_MACHINE,
-        r"SOFTWARE\Policies\BraveSoftware\Brave",
-        "DnsOverHttpsMode",
-        "off",
-    ) {
-        warn!("Failed to set Brave DoH policy: {e}");
-    }
-
-    // Vivaldi
-    if let Err(e) = create_and_write_string(
-        HKEY_LOCAL_MACHINE,
-        r"SOFTWARE\Policies\Vivaldi",
-        "DnsOverHttpsMode",
-        "off",
-    ) {
-        warn!("Failed to set Vivaldi DoH policy: {e}");
-    }
-
-    // Opera
-    if let Err(e) = create_and_write_string(
-        HKEY_LOCAL_MACHINE,
-        r"SOFTWARE\Policies\Opera Software\Opera",
-        "DnsOverHttpsMode",
-        "off",
-    ) {
-        warn!("Failed to set Opera DoH policy: {e}");
-    }
-
-    // Zen (Firefox-based)
-    if let Err(e) = create_and_write_dword(
-        HKEY_LOCAL_MACHINE,
-        r"SOFTWARE\Policies\Zen\Zen\DNSOverHTTPS",
-        "Enabled",
-        0,
-    ) {
-        warn!("Failed to set Zen DoH Enabled policy: {e}");
-    }
-    if let Err(e) = create_and_write_dword(
-        HKEY_LOCAL_MACHINE,
-        r"SOFTWARE\Policies\Zen\Zen\DNSOverHTTPS",
-        "Locked",
-        1,
-    ) {
-        warn!("Failed to set Zen DoH Locked policy: {e}");
-    }
-
-    info!("Browser DoH policies enforced");
 }
 
 fn log_bypass(attempt_type: &str, details: &str) {
     if let Some(logger) = crate::logging::logger() {
         logger.log_bypass_attempt(attempt_type, details, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_only_what_differs_and_creates_missing_keys() {
+        // A private registry file that only this process sees, not the PC's registry.
+        let file = std::env::temp_dir().join(format!("guard-test-{}.hiv", std::process::id()));
+        let mut hive = HKEY::default();
+        unsafe {
+            RegLoadAppKeyW(&windows::core::HSTRING::from(file.as_path()), &mut hive, KEY_ALL_ACCESS.0, REG_PROCESS_APPKEY, 0).ok().unwrap();
+        }
+        let text = |data| create_and_write_string(hive, r"Policies\Maker\Browser", "Mode", data).unwrap();
+        assert!(text("off"));
+        assert!(!text("off"), "the same text again is not a change");
+        assert!(text("on") && text("automatic") && text("off") && !text("off"));
+        let number = |data| create_and_write_dword(hive, r"Policies\Maker\Browser", "Mode", data).unwrap();
+        assert!(number(1), "another type is a change");
+        assert!(!number(1) && number(0));
+        unsafe {
+            let _ = RegCloseKey(hive);
+        }
+        for end in ["", ".LOG1", ".LOG2"] {
+            let _ = fs::remove_file(format!("{}{end}", file.display()));
+        }
     }
 }

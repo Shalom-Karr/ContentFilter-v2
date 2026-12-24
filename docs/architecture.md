@@ -345,7 +345,7 @@ Prevents bypassing the filter by changing system network settings.
 
 1. **On startup**, capture known-good values for all monitored settings
 2. **Every 3 seconds**, poll and compare current values against baseline
-3. **If changed:** revert immediately by writing the known-good values back
+3. **If changed:** revert immediately by writing the known-good values back. Values that are already right are not written or logged
 4. **Hosts file:** stored as a SHA-256 hash + content backup in memory; if the hash changes, the file is overwritten with the backup
 5. **Proxy settings** are policies written every 10 seconds, so there is nothing per user to watch. A PC that needs a proxy to reach the internet must have it set for the whole PC by an administrator. Uninstalling removes the policies
 
