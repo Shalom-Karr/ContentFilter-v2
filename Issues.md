@@ -75,10 +75,10 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 | # | Issue | Status |
 |---|---|---|
 | P1 | Agent offline/initial categories were the old 5, not the server's 7 (no Dating/Violence) | DONE (pending commit) config.rs + installer + test tying them to the server |
-| P2 | CHANGELOG said update outage "a few seconds"; VM showed ~10 s normal, ~2-3 min on a failed version | DONE (pending commit) wording split and matched to the run |
+| P2 | CHANGELOG said update outage "a few seconds"; VM showed 7 failed lookups 8-11 s after the request on a normal update, and about 3 min without lookups on a failed version | DONE wording matched to the saved log (PROOF run G). Still open: the 3-minute outage itself, and no output shows the rollback |
 | P3 | PROOF said "signed lists not published yet"; they are in v0.4.0 | DONE (pending commit) |
 | P4 | PROOF "21 attempts" no longer matches kid.ps1 (24 lines) | DONE (pending commit) number dropped, output to be saved |
-| P5 | No VM output saved in the repo; every Run A-E is an assertion beside a script | DOING capturing this run into tests/vm/out/ and PROOF |
+| P5 | No VM output saved; every Run A-E is an assertion beside a script | DOING. Two outputs are saved in the private repo under tests/vm/results/ (PROOF runs F and G). Runs A-E have none, and no output records its build |
 | P6 | No PROOF entry for the release build, a fresh public-download install, or any 0.5.0 feature on a PC | DOING this VM run + the 0.5.0 run |
 | P7 | Live server runs only auth-fix-1; the challenge fix is not live | DOING deploy ONLY after the dashboard agent commits are merged into main (the new server needs the new pages, or sign-in breaks for everyone). Then back up DB, apply 0005+0006+0007 |
 | P8 | Empty v0.3.0 release published 42 s after v0.4.0 | TODO investigate, likely delete |

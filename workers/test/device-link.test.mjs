@@ -394,4 +394,8 @@ test('a PIN can only pause, and the work and call switches reach the PC', async 
   const after = (await sync(d.token)).body.policy;
   assert.deepEqual([after.allow_work_tools, after.strict_udp], [true, true]);
   assert.equal((await call('PUT', `/devices/${d.id}/pin`, as('owner'), { max_pause_minutes: -5 })).status, 400);
+  // The list may arrive as text. Text that is not a list is refused, and what was stored stays.
+  assert.equal((await call('PUT', `/devices/${d.id}/pin`, as('owner'), { pin_permissions: 'pause' })).status, 400);
+  assert.equal((await call('PUT', `/devices/${d.id}/pin`, as('owner'), { pin_permissions: '["pause","uninstall"]' })).status, 200);
+  assert.deepEqual((await sync(d.token)).body.policy.pin_permissions, ['pause']);
 });
