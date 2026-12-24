@@ -134,6 +134,8 @@ const TROUBLE = [
     pc => pc.update === 'update_unconfirmed' ? 'It is not confirmed that the filter works. Check this PC.' : 'The version from before is still running.', 'could not be updated.'],
   ['yellow', 'Paused', pc => seenWithin(pc, 5) && !pc.watch_only && later(pc.paused_until),
     pc => `Nothing is blocked until ${clockTime(pc.paused_until)}.`, 'are paused. Nothing is blocked there now.'],
+  ['muted', 'Events wait', pc => pc.events_wait,
+    () => 'The limit for events today is reached. The filter works as before. The PC keeps the other events and sends them later.', 'have more events than can be stored today. The filter works as before. They keep the others and send them later.'],
   ['muted', 'Not seen for a day', pc => pc.last_seen && !seenWithin(pc, 1440),
     pc => `Last seen ${timeAgo(pc.last_seen)}. It may only be switched off.`, 'have not been seen for a day or longer. They may only be switched off.'],
 ];

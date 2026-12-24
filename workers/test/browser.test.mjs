@@ -1246,6 +1246,25 @@ test('a family is told who its IT partner is, and can end it', async () => {
   assert.equal(await refused(), 0);
 });
 
+test('the pages say when events of a PC wait for the next day', async () => {
+  const a = await pc('Study PC');
+  await db.prepare("INSERT INTO rate_limits (key) VALUES (?)").bind(`day:full:${a.id}`).run();
+  await page.goto(`${base}/admin/index.html`);
+  await page.locator('#attention li', { hasText: 'Study PC The limit for events today is reached. The filter works as before.' }).waitFor();
+  await looks('events-wait');
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  assert.match(await page.textContent('#device-detail, .content'), /The limit for events today is reached\. The PC keeps the others and sends them later\./);
+  // Someone else took charge, and the PC was not online since.
+  await db.prepare("UPDATE devices SET recovery_code = 'ABCDEFGHJKMNPQRSTVWX', recovery_shown_at = '1970-01-01T00:00:00.000Z' WHERE id = ?").bind(a.id).run();
+  await page.reload();
+  await open(a);
+  await part('tools');
+  await page.click('#recovery-btn');
+  await page.locator('#recovery-ends').waitFor();
+  assert.match(await text('recovery-ends'), /^This code is replaced the next time the PC is online/);
+});
+
 test('a partner at tag.org signs up with a code of 8 digits', async () => {
   await context.clearCookies();
   await page.goto(`${base}/admin/register.html`);

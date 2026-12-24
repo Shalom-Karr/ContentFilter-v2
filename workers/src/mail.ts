@@ -1,7 +1,7 @@
 import { Account, Env } from './types';
 import { FROM } from './email';
 import { adminAuth, jsonResponse, readUpTo } from './middleware';
-import { countAttempt } from './ratelimit';
+import { withinLimit } from './ratelimit';
 
 // Mail to and from the support address, read from Resend when the owner opens the page. Nothing is stored here.
 // Everything in a received mail was chosen by a stranger. Sent mail holds other people's sign-in and reset codes,
@@ -114,7 +114,7 @@ async function ownerOnly(request: Request, env: Env): Promise<{ account: Account
   if (auth instanceof Response) return auth;
   if (auth.account.role !== 'super_admin') return jsonResponse({ error: 'Super admin only' }, 403);
   if (!env.RESEND_READ_KEY) return jsonResponse({ needs_key: true });
-  if (await countAttempt(env, `mail:${auth.account.id}`) > PER_HOUR) {
+  if (!await withinLimit(env, `mail:${auth.account.id}`, PER_HOUR)) {
     return jsonResponse({ error: 'Too many requests. Try again in an hour.' }, 429);
   }
   return auth;

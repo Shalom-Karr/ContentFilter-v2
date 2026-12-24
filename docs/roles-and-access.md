@@ -96,6 +96,7 @@ A managed administrator account. Must be **manually approved** by a Super Admin 
 For someone who filters the PCs of their own family. In the database this is the role `user`. It has the permissions of an IT partner for its own devices, with these differences:
 
 - **No pause, no PIN, no watch-only mode.** An IT partner or the owner does that. A family can end a pause or watch-only mode, and remove a PIN
+- **Limits.** 300 changes a day, and about 2,000 events a day from all PCs together, see [What a PC can store](architecture.md#what-a-pc-can-store)
 - **No approval.** The account works as soon as the email address is confirmed
 - **At most 10 PCs.** A PC that was removed from the list counts too, because its filter still runs. Deleting it for good makes room
 - **The basic categories are locked**, as for a partner. The lock protects the person at the PC from a stolen or careless account, and anyone can make a family account. The owner can unlock categories for one family
@@ -130,7 +131,7 @@ The person using the filtered device. No dashboard access.
 
 At most 20 sign-up and reset emails go to families each day, see [Rate limiting](architecture.md#rate-limiting).
 
-As long as nobody entered the code, anyone can sign up with the same address again. The new sign-up replaces the old one and its codes stop working. The page keeps a value from its own sign-up, so it does not confirm one that somebody else put in its place. This holds for partners too, until the owner decides about them.
+As long as nobody entered the code, anyone can sign up with the same address again. The new sign-up replaces the old one and its codes stop working. The page keeps a value from its own sign-up. The code works only together with it, so the page does not confirm a sign-up that somebody else put in its place, and strangers cannot use up the guesses. Signing in with the password gives a new code and a new value. This holds for partners too, until the owner decides about them.
 
 ### IT Partner (admin-approved)
 
@@ -174,7 +175,7 @@ The Super Admin's own account is made with the secret set when the server was de
 | **pending** | No | No | → approved / denied (IT Partner review) |
 | **approved** | Yes (full access) | Yes (own devices, or all for super_admin) | → suspended |
 | **denied** | No | No | → approved (admin reconsiders) |
-| **suspended** | No (even super_admin) | No (devices remain, management locked) | → approved (reactivated) |
+| **suspended** | No (even super_admin) | No (devices remain and go on blocking, management locked, no new activity is stored) | → approved (reactivated) |
 
 ## Database Schema
 

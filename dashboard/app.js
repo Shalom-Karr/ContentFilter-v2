@@ -245,6 +245,7 @@ function pcState(d) {
     ? online ? 'This PC has your latest changes' : 'This PC is offline. It had your latest changes when it was last seen'
     : online ? 'Sending your changes to this PC…' : 'This PC is offline. It gets your changes when it reconnects.';
   if (d.policy_applied) text += problems.length ? `, but ${problems.map(p => PROBLEMS[p] || p).join(', and ')}.` : '.';
+  if (d.events_wait) text += ' The limit for events today is reached. The PC keeps the others and sends them later.';
   if (missedPause) text += ' The last pause ended before this PC got it.';
 
   const asked = later(d.paused_until);

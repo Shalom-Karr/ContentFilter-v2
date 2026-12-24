@@ -1,6 +1,7 @@
 import { Env, Account } from './types';
 import { queryAll, queryOne } from './db';
 import { adminAuth, jsonResponse, ownPcs, pageOf } from './middleware';
+import { EVENTS_WAIT } from './devices';
 
 /** Longest time one question may cover. It keeps the rows read, and so the cost, within bounds. */
 const MAX_DAYS = 31;
@@ -22,6 +23,7 @@ interface PcRow {
   watch_only: number;
   reported: string | null;
   update_state: string | null;
+  events_wait: number;
 }
 
 /** Every PC in the list with what it last said about itself, and how many people wait for an answer. */
@@ -35,7 +37,7 @@ export async function overview(request: Request, env: Env): Promise<Response> {
   const [pcs, requests, reports] = await Promise.all([
     queryAll<PcRow>(env.DB,
       `SELECT id, name, last_heartbeat, applied_revision, unprotected, reported, update_state,
-         json_extract(settings, '$.watch_only') = 1 AS watch_only
+         json_extract(settings, '$.watch_only') = 1 AS watch_only, ${EVENTS_WAIT} AS events_wait
        FROM devices WHERE removed_at IS NULL AND id IN (${own.sql}) ORDER BY name, id`, own.params),
     waiting('unblock_requests', "status = 'pending'", 'created_at'),
     waiting('problem_reports', 'done_at IS NULL', 'received_at'),
@@ -52,6 +54,7 @@ export async function overview(request: Request, env: Env): Promise<Response> {
         watch_only: pc.watch_only === 1 || pc.unprotected === 1,
         paused_until: reported?.paused_until ?? null,
         problems: reported?.problems ?? [],
+        events_wait: pc.events_wait === 1,
         update: pc.update_state ? JSON.parse(pc.update_state).event : null,
       };
     }),

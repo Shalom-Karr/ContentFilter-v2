@@ -2,6 +2,7 @@ import { Env, Device, UnblockRequest } from './types';
 import { generateId, queryOne, queryAll, execute } from './db';
 import { adminAuth, changedMeanwhile, deviceAuth, jsonResponse, ownDevice, ownNow, ownPcs, pageOf } from './middleware';
 import { getClientIp, logAudit } from './audit';
+import { bytesOf, roomFor, ROW_SIZE } from './ratelimit';
 import { isOneSite, normalizeDomain } from './policy';
 
 const PER_HOUR = 20;
@@ -24,13 +25,18 @@ export async function createUnblockRequest(request: Request, env: Env): Promise<
   );
   if (pending) return jsonResponse({ id: pending.id });
 
+  const reason = (body.reason ?? '').slice(0, 500);
+  const room = await roomFor(env, device, ROW_SIZE + bytesOf(domain + reason), 'extra');
+  if (room === 'stopped') return jsonResponse({ error: 'The account of this PC is not active' }, 403);
+  if (room === 'full') return jsonResponse({ error: 'Too many requests. Try again later.' }, 429);
+
   const id = generateId();
   // Counted in the same statement, so requests sent at the same moment all count.
   const saved = await execute(
     env.DB,
     `INSERT INTO unblock_requests (id, device_id, domain, reason) SELECT ?1, ?2, ?3, ?4
      WHERE (SELECT COUNT(*) FROM unblock_requests WHERE device_id = ?2 AND created_at > datetime('now', '-1 hour')) < ${PER_HOUR}`,
-    [id, device.id, domain, (body.reason ?? '').slice(0, 500)]
+    [id, device.id, domain, reason]
   );
   if (!saved.meta.changes) return jsonResponse({ error: 'Too many requests. Try again later.' }, 429);
   return jsonResponse({ id }, 201);

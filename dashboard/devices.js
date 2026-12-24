@@ -394,7 +394,7 @@ function clearDetail() {
     code.textContent = '';
     code.style.display = 'none';
   }
-  document.getElementById('recovery-unconfirmed').hidden = true;
+  document.getElementById('recovery-unconfirmed').hidden = document.getElementById('recovery-ends').hidden = true;
   document.getElementById('full-block-programs').open = false;
   opensPicked = '';
   for (const id of LOG_TABLES) document.getElementById(id).innerHTML = '<tr class="loading-row"><td colspan="3"><span class="spinner"></span></td></tr>';
@@ -1035,12 +1035,13 @@ async function showRecoveryCode() {
   if (!currentDevice) return;
   const mine = selection;
   try {
-    const { code, confirmed } = await API.post(`/devices/${currentDevice.id}/recovery-code`);
+    const { code, confirmed, ends_soon } = await API.post(`/devices/${currentDevice.id}/recovery-code`);
     if (mine !== selection) return;
     const el = document.getElementById('recovery-code');
     el.textContent = code;
     el.style.display = 'block';
     document.getElementById('recovery-unconfirmed').hidden = confirmed;
+    document.getElementById('recovery-ends').hidden = !ends_soon;
   } catch (e) { ToastManager.error(e.message); }
 }
 

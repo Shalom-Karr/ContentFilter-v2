@@ -60,7 +60,7 @@ async function confirm(email, more = {}) {
   const made = await call('POST', '/auth/register', { email, password: PASSWORD, name: 'Avery Lane', ...more });
   if (made.status !== 201) return { made };
   const code = await db.prepare('SELECT code FROM email_otps WHERE account_id = ?').bind(made.body.id).first('code');
-  const answer = await call('POST', '/auth/verify-email', { email, code });
+  const answer = await call('POST', '/auth/verify-email', { email, code, challenge: made.body.challenge });
   return { made, answer, account: await db.prepare('SELECT * FROM accounts WHERE id = ?').bind(made.body.id).first() };
 }
 
@@ -102,7 +102,7 @@ test('an address at tag.org changes nothing for a family or for someone the owne
   assert.equal((await call('POST', '/auth/verify-email', { email: 'no@tag.org', code })).status, 400);
   // Even if the account were waiting for a code again.
   await db.prepare("UPDATE accounts SET status = 'pending_verification' WHERE id = ?").bind(body.id).run();
-  assert.equal((await call('POST', '/auth/verify-email', { email: 'no@tag.org', code })).body.account.status, 'pending');
+  assert.equal((await call('POST', '/auth/verify-email', { email: 'no@tag.org', code, challenge: body.challenge })).body.account.status, 'pending');
 });
 
 test('a partner links a family\'s PC by its whole ID, and the family keeps it and is told', async () => {

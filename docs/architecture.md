@@ -844,7 +844,7 @@ Without a code, administrators cannot stop or delete the services either (see [S
 
 ### Recovery code
 
-For a PC without internet, or where the agent does not run. The manager chooses **Show recovery code** on the page of the PC and types it in the uninstaller in place of the uninstall code. The PC has only a PBKDF2 hash, in `HKLM\SYSTEM\CurrentControlSet\Services\ContentFilterAgent\Recovery`, which only SYSTEM can change. Setup starts itself as the service `ContentFilterRecovery`; it checks the code as SYSTEM, and only the right one stops and unlocks the filter. A wrong code costs three seconds. The code is replaced after use, or an hour after it was first shown, at the next sync. The old one stays valid until the PC confirms the new one. It does not work in Safe Mode. A PC that never synced has no code.
+For a PC without internet, or where the agent does not run. The manager chooses **Show recovery code** on the page of the PC and types it in the uninstaller in place of the uninstall code. The PC has only a PBKDF2 hash, in `HKLM\SYSTEM\CurrentControlSet\Services\ContentFilterAgent\Recovery`, which only SYSTEM can change. Setup starts itself as the service `ContentFilterRecovery`; it checks the code as SYSTEM, and only the right one stops and unlocks the filter. A wrong code costs three seconds. The code is replaced after use, or an hour after it was first shown, at the next sync. The page says so when that is about to happen. The old one stays valid until the PC confirms the new one. It does not work in Safe Mode. A PC that never synced has no code.
 
 ---
 
@@ -884,7 +884,7 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 |--------|------|------|---------|
 | `POST` | `/api/auth/register` | None | Create an account (pending email verify). `account_type: "family"` makes a family account; anything else, or nothing, an IT partner. A role in the request is not read. Replaces an earlier sign-up for the same address that nobody confirmed and the owner did not decide about |
 | `POST` | `/api/auth/login` | None | Login → password check → sends OTP email |
-| `POST` | `/api/auth/verify-email` | None | Verify email with the code (6 digits; 8 for a partner approved by address) → a partner becomes `pending` (admin approval), a family `approved` and signed in. With the `challenge` from the sign-up it answers 409 when someone signed up with this address again since |
+| `POST` | `/api/auth/verify-email` | None | Verify email with the code (6 digits; 8 for a partner approved by address) → a partner becomes `pending` (admin approval), a family `approved` and signed in. Needs the `challenge` from the sign-up or from signing in. 409 without it, or when someone signed up with this address again since. That uses up no guess |
 | `POST` | `/api/auth/verify-login-otp` | None | Complete login with the emailed code → session cookie |
 | `POST` | `/api/auth/logout` | None | End this session |
 | `POST` | `/api/auth/resend-otp` | None | Send a new code. For a login code it needs the challenge from `/api/auth/login` |
@@ -912,7 +912,7 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 | `GET` | `/api/devices/{id}/logs` | Session | Activity logs of one PC. Filters: event_type, from and before; `X-Total-Count` gives the number of all matches |
 | `GET` | `/api/devices/{id}/unblock-requests` | Session | Device-specific unblock requests |
 | `POST` | `/api/devices/sync` | Device | Send the applied revision, the pause that is running and any problems; get the current policy, its revision and any pause command. Also marks the device as seen |
-| `POST` | `/api/devices/logs` | Device | Upload activity logs. An entry with an `id` is stored once, however often it is sent. At most 1000 entries at once, and 25 MB in an hour, with 300 bytes counted for each entry. Above that the answer is 429, and the PC sends them again |
+| `POST` | `/api/devices/logs` | Device | Upload activity logs. An entry with an `id` is stored once, however often it is sent. At most 1000 entries at once. 429 over the [limit of the account](#what-a-pc-can-store), and the PC sends them again. 403 when the account is suspended or denied |
 | `POST` | `/api/devices/unblock-request` | Device | Ask the admin to allow a domain. 20 per hour per PC. Whole endings are refused |
 | `POST` | `/api/devices/reports` | Device | Send a problem report. The PC picks the id, so sending twice stores it once. 20 per hour per PC |
 | `GET` | `/api/reports` | Session | Problem reports from the account's PCs |
@@ -955,8 +955,12 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 
 Counts are kept in D1.
 
-- **Per address:** 5 wrong tries in 15 minutes lock that address out of the action for 30 minutes. For signing up, asking for a new code and asking for a password reset, every request counts.
-- **Per account, from all addresses together:** 30 wrong passwords, 5 codes of each kind an hour.
+- **Per address:** 5 wrong tries in 15 minutes lock that address out of the action for 30 minutes. For IPv6 the first 64 bits count, because one line has all the others. At most 300 new addresses an hour are remembered on the whole server; everything they protect also has a limit that does not depend on the address. For signing up, asking for a new code and asking for a password reset, every request counts.
+- **Per account, from all addresses together:** 30 tries of a password and 5 codes of each kind an hour, and 10 sign-in codes a day (the owner 30). The count of passwords starts again after a sign-in code or a password reset.
+- **A browser that was signed in before** has a count of its own, also 30 an hour, so strangers cannot keep the person out by typing wrong passwords. It is known by the cookie `__Host-known`, a hash made from the salted password hash, valid for 180 days and only until the password changes. The browser that resets the password gets it too. All known browsers of an account share this count.
+- **Audit log:** 5 failed sign-ins an hour for each account, and 20 for addresses without an account. The last one says that more are not listed.
+- **Family account:** 300 changes a day.
+- **What is refused writes nothing** (`withinLimit()` in `ratelimit.ts`), because D1 counts written rows.
 - **Per PC, from all addresses together:** 30 tries of an uninstall code an hour.
 - **Per code:** 5 wrong guesses, then the code is dead. A new code cancels the older ones, and every code works once.
 - **Emails a day, whole server** (`workers/src/auth.ts`):
@@ -966,11 +970,30 @@ Counts are kept in D1.
 | Families | 20 | 40 |
 | Partners and the owner | 50 | No limit for the day |
 
-Anyone can make a family account, so families have their own share. The two shares together stop at 90 a day, also when an unconfirmed sign-up changes from one share to the other. Each email is counted in the statement that allows it, so requests at the same moment cannot pass together. So of the 100 emails a day of Resend's free plan, strangers and families leave at least 10 for the sign-in codes of the owner and approved partners. Two things are not counted and come out of those 10: the emails that tell someone the owner approved or denied them, and the sign-in codes of approved partners themselves, at most 5 an hour each. The cost of the shares: once families used their 40, for example because of an attack, no family can sign in until the count falls. People who are signed in stay signed in for 24 hours. Raise the numbers together with the mail plan.
+Anyone can make a family account, so families have their own share. The two shares together stop at 90 a day, also when an unconfirmed sign-up changes from one share to the other. Each email is counted in the statement that allows it, so requests at the same moment cannot pass together. So of the 100 emails a day of Resend's free plan, strangers and families leave at least 10 for the sign-in codes of the owner and approved partners. Two things are not counted and come out of those 10: the emails that tell someone the owner approved or denied them, and the sign-in codes of approved partners themselves, at most 10 a day each. Several partners together can still use them up. The cost of the shares: once families used their 40, for example because of an attack, no family can sign in until the count falls. People who are signed in stay signed in for 24 hours. Raise the numbers together with the mail plan.
 
 A family over its limit that asks for a password reset gets the same answer as an address without an account.
 
 The hourly clean-up removes old counts (see [Retention](#retention)).
+
+### What a PC can store
+
+History is never deleted, so what arrives is limited (`roomFor()` in `workers/src/ratelimit.ts`). Counted are UTF-8 bytes, 450 for each row and its indexes, and site and category twice, because the index holds them too.
+
+| In a day, all PCs of the account together | Family | Partner | Owner |
+|---|---|---|---|
+| Events and answers to commands | 1 MB, about 2,000 events | 25 MB | No limit |
+| Requests, reports and attempts to get around the filter | 0.2 MB | 2 MB | No limit |
+
+Also: 15 MB for all family accounts together, 15 MB an hour for each PC, and 200 changes a day in what a PC says about itself.
+
+- **How long 100 MB take:** one family at its limit all the time stores 1.2 MB a day, and at most about 0.3 MB of audit entries with 300 changes a day. That is 67 days. All families together need 33 days for 500 MB (the largest database of D1's free plan) and 22 months for 10 GB (paid plan).
+- **Over the limit** the answer is 429. The PC keeps its events for 30 days and sends them again every minute; the start page and the page of the PC say so. A PC that is over the limit every day loses the oldest ones after 30 days, and from version 0.5.0 on says how many.
+- **Attempts to get around the filter** are stored at once, also over the limit, so nobody can hide them behind many blocked sites. This needs version 0.5.0, whose events have an id; those of 0.4.0 wait with the others.
+- **Longest fields:** site 253 ASCII characters, program 260, category 64, reason 300.
+- **A suspended or denied account:** its PCs get 403 for events, requests and reports. Settings still reach them, so the filter goes on blocking.
+
+**D1's free plan** has [100,000 written rows a day](https://developers.cloudflare.com/d1/platform/pricing/) and stops answering above that, and the free Workers plan has [100,000 requests a day](https://developers.cloudflare.com/workers/platform/limits/). A PC asks 2,880 times a day, so about 34 PCs, or anyone who sends requests, use that up. No code can prevent it: this server needs the paid plan (50 million written rows a month), and a rate limiting rule in front of the Worker is a good addition. To write less, the time a PC was last seen is saved every second minute.
 
 ### Signing in
 

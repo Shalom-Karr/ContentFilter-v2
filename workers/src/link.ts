@@ -2,7 +2,7 @@ import { Env, Account, Device } from './types';
 import { generateId, execute, queryAll, queryOne, randomHex } from './db';
 import { adminAuth, changedMeanwhile, jsonResponse, ownDevice, ownNow } from './middleware';
 import { getClientIp, logAudit } from './audit';
-import { checkRateLimit, countAttempt, recordFailedAttempt } from './ratelimit';
+import { checkRateLimit, recordFailedAttempt, withinLimit } from './ratelimit';
 import { mailRoom } from './auth';
 import { noticeEmail, sendEmail } from './email';
 
@@ -35,8 +35,9 @@ async function handOver(env: Env, request: Request, by: Account, device: Device,
     `UPDATE devices SET managed_by = ?1, partner_id = ?2, partner_change = ?3, request_id = CASE WHEN managed_by = ?1 THEN request_id END,
        activation_key = CASE WHEN managed_by = ?1 OR activation_key IS NULL THEN activation_key ELSE COALESCE(?10, activation_key) END
      WHERE id = ?4 AND managed_by = ?5 AND partner_id IS ?6 AND removed_at IS ?7
-       AND NOT EXISTS (SELECT 1 FROM accounts WHERE id IN (?8, ?9) AND status != 'approved')`
-  ).bind(managedBy, family && next ? next.id : null, change, device.id, device.managed_by, device.partner_id, device.removed_at, by.id, (next ?? by).id, earlier ? randomHex(16) : null)];
+       AND NOT EXISTS (SELECT 1 FROM accounts WHERE id IN (?8, ?9) AND status != 'approved')
+       AND (?11 = 0 OR NOT EXISTS (SELECT 1 FROM refused_partners WHERE device_id = ?4 AND account_id = ?8))`
+  ).bind(managedBy, family && next ? next.id : null, change, device.id, device.managed_by, device.partner_id, device.removed_at, by.id, (next ?? by).id, earlier ? randomHex(16) : null, Number(next?.id === by.id))];
 
   if (earlier) {
     steps.push(
@@ -112,7 +113,7 @@ export async function linkPc(request: Request, env: Env): Promise<Response> {
 
   const limited = await checkRateLimit(request, env, 'link');
   if (limited) return limited;
-  if (await countAttempt(env, `link:${account.id}`) > MAX_LINKS_PER_HOUR) return jsonResponse({ error: 'Too many attempts. Try again in an hour.' }, 429);
+  if (!await withinLimit(env, `link:${account.id}`, MAX_LINKS_PER_HOUR)) return jsonResponse({ error: 'Too many attempts. Try again in an hour.' }, 429);
 
   const body = await request.json<{ device_id?: unknown; take_over?: unknown }>();
   const typed = typeof body.device_id === 'string' ? body.device_id.trim() : '';

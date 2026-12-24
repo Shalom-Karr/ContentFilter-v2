@@ -36,8 +36,14 @@ From a security review before this release.
 
 - A change to a PC is now checked at the moment it is written. Before, a request that was already under way could still go through after the account was suspended or had lost the PC.
 - An allowed site has to be one site. Whole endings such as `com` or `co.uk` are refused for everyone, and those saved earlier no longer reach the PC. They would have opened sites in locked categories too.
-- Names, addresses and all other texts that a stranger or a PC can send have a longest length, a request can have at most 1 MB, and what one PC can store in an hour is limited. A normal PC does not come near it, and one that is refused keeps its events and sends them again.
+- Names, addresses and all other texts that a stranger or a PC can send have a longest length, a request can have at most 1 MB, and what the PCs of one account can store in a day is limited: about 2,000 events for a family with all its PCs, and 25 times as many for a partner. A PC over the limit keeps its events and sends them later, and the dashboard says so. Attempts to get around the filter are stored in any case.
+- PCs of a suspended or denied account store nothing more. They still get their settings and go on blocking.
+- Failed sign-ins are listed in the audit log only a few times an hour, and a family account can make 300 changes a day.
 - Our emails to an address that is not confirmed no longer contain the name that was typed at sign-up. A name cannot contain a web address, and one sign-up takes one address.
+- Wrong passwords typed by strangers no longer keep you out in a browser where you were signed in before, or after you reset your password.
+- One account gets at most 10 sign-in codes a day, the owner 30.
+- A code from a sign-up works only on the page of that sign-up, or after signing in with its password. A sign-up page that was open before the update says "Start again".
+- The page says when a recovery code is about to be replaced.
 - A sign-up that nobody confirmed can be done again by the next person with that address, so nobody can block someone else's address.
 - Uninstall codes can be tried 30 times an hour for each PC, whatever internet address the tries come from.
 - The longest pause has the same limits everywhere.

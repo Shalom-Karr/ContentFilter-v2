@@ -2,10 +2,11 @@ import { Env, Device } from './types';
 import { generateId, execute, queryOne } from './db';
 import { changedMeanwhile, deviceAuth, jsonResponse, ownDevice, ownNow, randomCode } from './middleware';
 import { getClientIp, logAudit } from './audit';
-import { checkRateLimit, countAttempt, recordFailedAttempt } from './ratelimit';
+import { checkRateLimit, recordFailedAttempt, roomFor, ROW_SIZE, withinLimit } from './ratelimit';
 import { hashPin } from './pin';
 
 const MAX_TRIES_PER_HOUR = 30;
+const MAX_NEW_CODES_PER_HOUR = 10;
 
 export async function createUninstallCode(request: Request, env: Env, deviceId: string): Promise<Response> {
   const owned = await ownDevice(request, env, deviceId);
@@ -38,7 +39,7 @@ export async function redeemUninstallCode(request: Request, env: Env): Promise<R
   const limited = await checkRateLimit(request, env, 'uninstall', device.id);
   if (limited) return limited;
   // From every address together, because the limit above can be passed by changing address.
-  if (await countAttempt(env, `uninstall:${device.id}`) > MAX_TRIES_PER_HOUR) return jsonResponse({ error: 'Too many attempts. Try again in an hour.' }, 429);
+  if (!await withinLimit(env, `uninstall:${device.id}`, MAX_TRIES_PER_HOUR)) return jsonResponse({ error: 'Too many attempts. Try again in an hour.' }, 429);
 
   const { code } = await request.json<{ code?: string }>();
   const redeemed = await execute(
@@ -48,11 +49,13 @@ export async function redeemUninstallCode(request: Request, env: Env): Promise<R
   );
   const ok = redeemed.meta.changes > 0;
 
-  await execute(
-    env.DB,
-    'INSERT INTO activity_log (id, device_id, event_type) VALUES (?, ?, ?)',
-    [generateId(), device.id, ok ? 'uninstall_authorized' : 'uninstall_attempt']
-  );
+  if (ok || await roomFor(env, device, ROW_SIZE, 'extra') === 'yes') {
+    await execute(
+      env.DB,
+      'INSERT INTO activity_log (id, device_id, event_type) VALUES (?, ?, ?)',
+      [generateId(), device.id, ok ? 'uninstall_authorized' : 'uninstall_attempt']
+    );
+  }
   if (!ok) {
     await recordFailedAttempt(request, env, 'uninstall', device.id);
     return jsonResponse({ error: 'Wrong or expired uninstall code' }, 403);
@@ -84,6 +87,8 @@ export async function recoveryHash(env: Env, device: Device, has: string | null,
   const seen = !!device.recovery_shown_at && Date.now() - Date.parse(device.recovery_shown_at) > 3600000;
   if (has && has === device.recovery_hash && !used && !seen) return has;
   if (device.recovery_next_hash) return device.recovery_next_hash;
+  // A real PC needs a new one once in a while. Until then the one it has stays.
+  if (!await withinLimit(env, `recovery:${device.id}`, MAX_NEW_CODES_PER_HOUR)) return device.recovery_hash;
 
   if (used) {
     await execute(env.DB, "INSERT INTO activity_log (id, device_id, event_type, details) VALUES (?, ?, 'uninstall_authorized', ?)",
@@ -106,12 +111,14 @@ export async function showRecoveryCode(request: Request, env: Env, deviceId: str
   const now = new Date().toISOString();
   const shown = await queryOne<Device>(env.DB,
     `UPDATE devices SET recovery_shown_at = MIN(COALESCE(recovery_shown_at, ?), ?) WHERE id = ? AND COALESCE(recovery_code, recovery_next_code) IS NOT NULL
-     AND id IN (${own.sql}) RETURNING recovery_code, recovery_next_code`, [now, now, deviceId, ...own.params]);
+     AND id IN (${own.sql}) RETURNING recovery_code, recovery_next_code, recovery_shown_at`, [now, now, deviceId, ...own.params]);
   if (!shown) return jsonResponse({ error: 'This PC has no recovery code yet.' }, 409);
 
   await logAudit(env, 'recovery_code_shown', {
     accountId: owned.account.id, targetType: 'device', targetId: deviceId, details: JSON.stringify({ name: owned.device.name }), ip: getClientIp(request),
   });
   const code = (shown.recovery_code ?? shown.recovery_next_code)!;
-  return jsonResponse({ code: code.match(/.{4}/g)!.join('-'), confirmed: !!shown.recovery_code });
+  return jsonResponse({ code: code.match(/.{4}/g)!.join('-'), confirmed: !!shown.recovery_code,
+    // The PC gets another one with its next sync, for example because someone else took charge.
+    ...(Date.now() - Date.parse(shown.recovery_shown_at!) > 3600000 && { ends_soon: true }) });
 }

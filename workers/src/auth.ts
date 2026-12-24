@@ -1,8 +1,8 @@
 import { Env, Account } from './types';
 import { generateId, queryOne, execute } from './db';
-import { jsonResponse, adminAuth, sha256Hex, randomCode, startSession, endOtherSessions } from './middleware';
+import { jsonResponse, adminAuth, sha256Hex, randomCode, startSession, endOtherSessions, isKnownBrowser, knownCookie } from './middleware';
 import { sendEmail, passwordResetEmail } from './email';
-import { checkRateLimit, recordFailedAttempt, clearRateLimit, countAttempt } from './ratelimit';
+import { checkRateLimit, recordFailedAttempt, clearRateLimit, withinLimit } from './ratelimit';
 import { logAudit, getClientIp } from './audit';
 import { lockedCategories } from './policy';
 
@@ -44,7 +44,12 @@ function sameText(a: string, b: string): boolean {
 
 const MAX_GUESSES = 5;
 const MAX_CODES_PER_HOUR = 5;
+/** Sign-in codes for one account, so that no partner can use up the mail that the others and the owner sign in with. */
+const MAX_LOGIN_CODES_PER_DAY = 10;
+const MAX_LOGIN_CODES_PER_DAY_OWNER = 30;
 const MAX_PASSWORDS_PER_HOUR = 30;
+/** The audit log has no end, so after these the others of the same hour are not listed. */
+const LISTED_FAILURES = { known: 5, unknown: 20 };
 /** Mail that anyone can cause: everything asked for without a password, news about a PC, and sign-in codes of accounts that are not approved. */
 const MAX_OPEN_MAIL_PER_DAY = 50;
 /** Family accounts have a share of their own, because anyone can make one. */
@@ -92,11 +97,15 @@ async function openLogin(env: Env, accountId: string, challenge: unknown): Promi
   return latest?.challenge_hash && sameText(await sha256Hex(String(challenge)), latest.challenge_hash) ? latest : null;
 }
 
+/** Only after a code from the mailbox. The password alone does not show who it is. */
+const clearPasswordCount = (env: Env, accountId: string) =>
+  execute(env.DB, 'DELETE FROM rate_limits WHERE key IN (?, ?)', [`password:${accountId}`, `password:${accountId}:known`]);
+
 /** Five guesses from anywhere, and the code works once. */
 async function useCode(env: Env, table: CodeTable, latest: Code | null, code: string): Promise<boolean> {
   if (!latest) return false;
   // Counted before comparing, so guesses sent at the same moment all count.
-  if (await countAttempt(env, `code:${latest.id}`) > MAX_GUESSES || !sameText(String(code), latest.code)) return false;
+  if (!await withinLimit(env, `code:${latest.id}`, MAX_GUESSES) || !sameText(String(code), latest.code)) return false;
   const used = await env.DB.prepare(`UPDATE ${table} SET used = 1 WHERE id = ? AND used = 0`).bind(latest.id).run();
   return used.meta.changes === 1;
 }
@@ -139,8 +148,16 @@ async function mailIsUsedUp(env: Env, role: Account['role'], open: boolean): Pro
 
 const mailUsedUp = () => jsonResponse({ error: 'Too many emails were sent today. Try again tomorrow.' }, 429);
 const codesUsedUp = () => jsonResponse({ error: 'Too many codes were sent. Try again in an hour.' }, 429);
-type Mail = 'sent' | 'failed' | 'hour' | 'day';
-const refusedMail = (mail: Mail) => (mail === 'hour' ? codesUsedUp() : mail === 'day' ? mailUsedUp() : null);
+type Mail = 'sent' | 'failed' | 'hour' | 'day' | 'account';
+const refusedMail = (mail: Mail) => (mail === 'account'
+  ? jsonResponse({ error: 'This account got too many sign-in codes in the last 24 hours. Try again tomorrow. Browsers that are signed in stay signed in.' }, 429)
+  : mail === 'hour' ? codesUsedUp() : mail === 'day' ? mailUsedUp() : null);
+
+async function logFailedLogin(env: Env, ip: string, account: Account | null, details: string): Promise<void> {
+  const most = account ? LISTED_FAILURES.known : LISTED_FAILURES.unknown;
+  const n = await withinLimit(env, `failed:${account?.id ?? 'unknown'}`, most);
+  if (n) await logAudit(env, 'login_failed', { accountId: account?.id, details: n === most ? `${details}. More in the next hour are not listed` : details, ip });
+}
 
 export async function login(request: Request, env: Env): Promise<Response> {
   const body = await request.json<{ email: string; password: string }>();
@@ -161,19 +178,20 @@ export async function login(request: Request, env: Env): Promise<Response> {
 
   if (!account) {
     await recordFailedAttempt(request, env, 'login', email);
-    await logAudit(env, 'login_failed', { details: `unknown email: ${email}`, ip });
+    await logFailedLogin(env, ip, null, `unknown email: ${email}`);
     return jsonResponse({ error: 'Invalid credentials' }, 401);
   }
 
-  // From every address together, because the limit above can be passed by changing address.
-  if (await countAttempt(env, `password:${account.id}`) > MAX_PASSWORDS_PER_HOUR) {
+  // From every address together, because the limit above can be passed by changing address. Browsers that were signed in before have
+  // a count of their own, so a stranger's guesses do not keep the person out.
+  if (!await withinLimit(env, `password:${account.id}${await isKnownBrowser(request, account) ? ':known' : ''}`, MAX_PASSWORDS_PER_HOUR)) {
     return jsonResponse({ error: 'Too many attempts. Try again in an hour, or reset your password.' }, 429);
   }
 
   const valid = await verifyPassword(body.password, account.password_hash);
   if (!valid) {
     await recordFailedAttempt(request, env, 'login', email);
-    await logAudit(env, 'login_failed', { accountId: account.id, details: 'wrong password', ip });
+    await logFailedLogin(env, ip, account, 'wrong password');
     return jsonResponse({ error: 'Invalid credentials' }, 401);
   }
 
@@ -194,7 +212,6 @@ export async function login(request: Request, env: Env): Promise<Response> {
     await execute(env.DB, 'UPDATE accounts SET password_hash = ? WHERE id = ? AND password_hash = ?', [await hashPassword(body.password), account.id, account.password_hash]);
   }
   await clearRateLimit(request, env, 'login', email);
-  await execute(env.DB, 'DELETE FROM rate_limits WHERE key = ?', [`password:${account.id}`]);
   const challenge = generateId() + generateId();
   const mail = await sendOtp(env, account, 'login', await sha256Hex(challenge));
   const refused = refusedMail(mail);
@@ -310,8 +327,9 @@ export async function verifyEmail(request: Request, env: Env): Promise<Response>
     return jsonResponse({ error: 'Invalid verification code' }, 400);
   }
 
-  if (body.challenge !== undefined && account.status === 'pending_verification' && !sameText(String(body.challenge), await signUpChallenge(account))) {
-    return jsonResponse({ error: 'This address was used for another sign-up after yours. Sign up again.' }, 409);
+  // Before the code is looked at: a stranger without it must not use up the guesses.
+  if (account.status === 'pending_verification' && !sameText(String(body.challenge), await signUpChallenge(account))) {
+    return jsonResponse({ error: 'This page no longer fits your sign-up. Start again: sign in with your password to get a new code, or sign up once more.' }, 409);
   }
   if (account.status !== 'pending_verification' || !(await useCode(env, 'email_otps', await openCode(env, 'email_otps', account.id, 'verify_email'), body.code))) {
     await recordFailedAttempt(request, env, 'verify_email');
@@ -360,6 +378,7 @@ export async function verifyLoginOtp(request: Request, env: Env): Promise<Respon
   }
 
   await clearRateLimit(request, env, 'verify_login');
+  await clearPasswordCount(env, account.id);
   await logAudit(env, 'login_success', { accountId: account.id, ip: getClientIp(request) });
 
   return jsonResponse({
@@ -400,6 +419,9 @@ export async function resendOtp(request: Request, env: Env): Promise<Response> {
 async function sendOtp(env: Env, { id: accountId, email, name, role, status }: Pick<Account, 'id' | 'email' | 'name' | 'role' | 'status'>, purpose: string, challengeHash: string | null = null): Promise<Mail> {
   if (await tooManyCodes(env, 'email_otps', accountId, purpose)) return 'hour';
   const toConfirm = purpose === 'verify_email';
+  const perDay = toConfirm ? Infinity : role === 'super_admin' ? MAX_LOGIN_CODES_PER_DAY_OWNER : MAX_LOGIN_CODES_PER_DAY;
+  const today = await queryOne<{ n: number }>(env.DB, "SELECT COUNT(*) AS n FROM email_otps WHERE account_id = ? AND purpose = ? AND created_at > datetime('now', '-1 day')", [accountId, purpose]);
+  if (today!.n >= perDay) return 'account';
   const room = mailRoom(role, toConfirm || status !== 'approved');
   // With this code and nothing else, such a partner can start.
   const code = randomCode(toConfirm && role === 'it_partner' && approvedByAddress(email) ? 8 : 6);
@@ -489,9 +511,11 @@ export async function resetPassword(request: Request, env: Env): Promise<Respons
   const newHash = await hashPassword(body.password);
   await execute(env.DB, 'UPDATE accounts SET password_hash = ? WHERE id = ?', [newHash, account.id]);
   await endOtherSessions(request, env, account.id);
+  await clearPasswordCount(env, account.id);
   await logAudit(env, 'password_reset', { accountId: account.id, ip: getClientIp(request) });
 
-  return jsonResponse({ success: true });
+  // This browser had the code from the mailbox, so it can sign in while a stranger goes on guessing.
+  return jsonResponse({ success: true }, 200, await knownCookie({ password_hash: newHash }));
 }
 
 export async function changePassword(request: Request, env: Env): Promise<Response> {
@@ -531,7 +555,8 @@ export async function getProfile(request: Request, env: Env): Promise<Response> 
     organization: account.organization,
     created_at: account.created_at,
     locked_categories: lockedCategories(account),
-  });
+    // Here and not with the sign-in, so browsers that are signed in already get it too.
+  }, 200, await isKnownBrowser(request, account) ? {} : await knownCookie(account));
 }
 
 export async function updateProfile(request: Request, env: Env): Promise<Response> {

@@ -1,15 +1,28 @@
 import { Env, Account, Device } from './types';
 import { execute, queryOne } from './db';
+import { withinLimit } from './ratelimit';
 
 const encoder = new TextEncoder();
 
 const SESSION_COOKIE = '__Host-session';
 const SESSION_SECONDS = 24 * 3600;
 
-function sessionToken(request: Request): string | null {
-  const part = request.headers.get('Cookie')?.split(';').map(c => c.trim()).find(c => c.startsWith(`${SESSION_COOKIE}=`));
-  return part?.slice(SESSION_COOKIE.length + 1) || null;
+function cookie(request: Request, name: string): string | null {
+  const part = request.headers.get('Cookie')?.split(';').map(c => c.trim()).find(c => c.startsWith(`${name}=`));
+  return part?.slice(name.length + 1) || null;
 }
+const sessionToken = (request: Request) => cookie(request, SESSION_COOKIE);
+
+const KNOWN_COOKIE = '__Host-known';
+const KNOWN_SECONDS = 180 * 24 * 3600;
+/** Only the server can work it out, from the salted password hash. It ends with the password, and nothing has to be stored. */
+const knownValue = (account: Pick<Account, 'password_hash'>) => sha256Hex(`known browser:${account.password_hash}`);
+
+/** Whether this browser was signed in to this account before. Then other people's wrong passwords do not count for it. */
+export const isKnownBrowser = async (request: Request, account: Pick<Account, 'password_hash'>) => cookie(request, KNOWN_COOKIE) === await knownValue(account);
+
+export const knownCookie = async (account: Pick<Account, 'password_hash'>) =>
+  ({ 'Set-Cookie': `${KNOWN_COOKIE}=${await knownValue(account)}; Max-Age=${KNOWN_SECONDS}; Path=/; HttpOnly; Secure; SameSite=Strict` });
 
 const sessionCookie = (token: string, seconds: number) =>
   `${SESSION_COOKIE}=${token}; Max-Age=${seconds}; Path=/; HttpOnly; Secure; SameSite=Strict`;
@@ -42,6 +55,9 @@ export function fromDashboard(request: Request): boolean {
 
 export const notFromDashboard = () => jsonResponse({ error: 'Open the dashboard and try again' }, 403);
 
+/** Changes by one family account. Each can add to the audit log, which is never deleted. */
+const MAX_FAMILY_CHANGES_PER_DAY = 300;
+
 export async function adminAuth(request: Request, env: Env, alsoPending = false): Promise<{ account: Account } | Response> {
   const token = sessionToken(request);
   if (!token) return jsonResponse({ error: 'Sign in first' }, 401);
@@ -54,6 +70,9 @@ export async function adminAuth(request: Request, env: Env, alsoPending = false)
   );
   if (!account) return jsonResponse({ error: 'Your session ended. Sign in again.' }, 401);
   if (account.status !== 'approved' && !(alsoPending && account.status === 'pending')) return jsonResponse({ error: 'Account not active' }, 403);
+  if (account.role === 'user' && request.method !== 'GET' && !await withinLimit(env, `day:changes:${account.id}`, MAX_FAMILY_CHANGES_PER_DAY)) {
+    return jsonResponse({ error: 'You made too many changes today. Try again tomorrow.' }, 429);
+  }
 
   return { account };
 }

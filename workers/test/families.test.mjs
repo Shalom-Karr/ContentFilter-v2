@@ -38,8 +38,8 @@ const lastCode = (id, purpose) => db.prepare('SELECT code FROM email_otps WHERE 
 
 /** Signs up and enters the code. */
 async function confirmed(more) {
-  const { body: { id, email } } = await signUp(more);
-  const answer = await call('POST', '/auth/verify-email', { email, code: await lastCode(id, 'verify_email') });
+  const { body: { id, email, challenge } } = await signUp(more);
+  const answer = await call('POST', '/auth/verify-email', { email, challenge, code: await lastCode(id, 'verify_email') });
   return { id, email, cookie: answer.cookie, status: answer.body.account.status };
 }
 const family = () => confirmed({ account_type: 'family' });
@@ -60,8 +60,8 @@ test('a family can add a PC as soon as its email address is confirmed, and not b
   const early = await call('POST', '/auth/login', { email: body.email, password: PASSWORD });
   assert.deepEqual([early.body.requires_verification, early.cookie], [true, undefined]);
   const code = await lastCode(body.id, 'verify_email');
-  assert.equal((await call('POST', '/auth/verify-email', { email: body.email, code: String((Number(code) + 1) % 1e6).padStart(6, '0') })).status, 400);
-  const answer = await call('POST', '/auth/verify-email', { email: body.email, code });
+  assert.equal((await call('POST', '/auth/verify-email', { email: body.email, challenge: body.challenge, code: String((Number(code) + 1) % 1e6).padStart(6, '0') })).status, 400);
+  const answer = await call('POST', '/auth/verify-email', { email: body.email, challenge: body.challenge, code });
   assert.equal(answer.body.account.status, 'approved');
   assert.equal((await call('POST', '/devices', { name: 'Study PC' }, answer)).status, 201);
 });

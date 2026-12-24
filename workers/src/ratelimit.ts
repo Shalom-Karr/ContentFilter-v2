@@ -1,10 +1,12 @@
-import { Env } from './types';
-import { queryOne, execute } from './db';
+import { Env, Account, Device } from './types';
+import { queryAll, queryOne, execute } from './db';
 import { jsonResponse } from './middleware';
 
 const MAX_ATTEMPTS = 5;
 const WINDOW_SECONDS = 900; // 15 min
 const LOCKOUT_SECONDS = 1800; // 30 min
+
+const MAX_NEW_KEYS_PER_HOUR = 300;
 
 interface RateEntry {
   key: string;
@@ -14,10 +16,13 @@ interface RateEntry {
   locked_until: string | null;
 }
 
+/** One line of IPv6 has 2^64 addresses, so all of them count as one. */
 function getClientIp(request: Request): string {
-  return request.headers.get('CF-Connecting-IP') ??
-    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ??
-    'unknown';
+  const ip = request.headers.get('CF-Connecting-IP') ?? request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ?? 'unknown';
+  if (!ip.includes(':')) return ip;
+  const [start, end] = ip.split('::').map(half => (half ? half.split(':') : []));
+  const groups = end ? [...start, ...Array(Math.max(0, 8 - start.length - end.length)).fill('0'), ...end] : start;
+  return `${groups.slice(0, 4).join(':')}::/64`;
 }
 
 export async function checkRateLimit(
@@ -70,8 +75,10 @@ export async function recordFailedAttempt(
   );
 
   if (!entry) {
+    // Without this, changing address would add rows without end. What is protected here also has a limit that does not depend on the address.
+    if (!await withinLimit(env, 'new-keys', MAX_NEW_KEYS_PER_HOUR)) return;
     await execute(env.DB,
-      `INSERT INTO rate_limits (key, attempts, first_attempt, last_attempt) VALUES (?, 1, datetime('now'), datetime('now'))`,
+      `INSERT OR IGNORE INTO rate_limits (key, attempts, first_attempt, last_attempt) VALUES (?, 1, datetime('now'), datetime('now'))`,
       [key]
     );
     return;
@@ -115,17 +122,60 @@ export async function clearRateLimit(
   await execute(env.DB, 'DELETE FROM rate_limits WHERE key = ?', [key]);
 }
 
-/** Counts an attempt at one account or code from every address together, and says how many there were this hour. `by` counts an amount instead. */
-export async function countAttempt(env: Env, key: string, by = 1): Promise<number> {
+/** When the time that a key counts for began. */
+const WINDOW_START = "datetime('now', CASE WHEN key LIKE 'day:%' THEN '-1 day' ELSE '-1 hour' END)";
+
+/**
+ * Counts something from every address together: the new count, or 0 when `most` would be passed. Then nothing is written, because
+ * D1 counts written rows. A key that starts with "day:" counts for a day, all others for an hour. `by` counts an amount instead.
+ */
+export async function withinLimit(env: Env, key: string, most: number, by = 1): Promise<number> {
+  if (by > most) return 0;
+  const start = WINDOW_START;
   const row = await queryOne<{ attempts: number }>(
     env.DB,
     `INSERT INTO rate_limits (key, attempts) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET
-       attempts = CASE WHEN first_attempt < datetime('now', '-1 hour') THEN ?2 ELSE attempts + ?2 END,
-       first_attempt = CASE WHEN first_attempt < datetime('now', '-1 hour') THEN datetime('now') ELSE first_attempt END
+       attempts = CASE WHEN first_attempt < ${start} THEN ?2 ELSE attempts + ?2 END,
+       first_attempt = CASE WHEN first_attempt < ${start} THEN datetime('now') ELSE first_attempt END
+     WHERE first_attempt < ${start} OR attempts + ?2 <= ?3
      RETURNING attempts`,
-    [key, by]
+    [key, by, most]
   );
-  return row?.attempts ?? Infinity;
+  return row?.attempts ?? 0;
+}
+
+/** Bytes the PCs of one account can store in a day. History is never deleted, so a family needs about two months for 100 MB. */
+const PER_DAY: Record<'user' | 'it_partner', { events: number; extra: number }> = {
+  user: { events: 1_000_000, extra: 200_000 },
+  it_partner: { events: 25_000_000, extra: 2_000_000 },
+};
+/** Anyone can make family accounts, one after the other. */
+const ALL_FAMILIES_PER_DAY = 15_000_000;
+/** A PC that was offline for days sends its backlog once a minute, at most 400 entries of about 550 bytes: 13 million. */
+const PER_PC_PER_HOUR = 15_000_000;
+/** What a row takes besides its text: ids, times and indexes. */
+export const ROW_SIZE = 450;
+
+const encoder = new TextEncoder();
+export const bytesOf = (text: string) => encoder.encode(text).length;
+
+/**
+ * Whether a PC can store this much more. "extra" is a share of its own for what must arrive on a day with too many events: requests,
+ * reports and attempts to get around the filter. "stopped" is a PC of an account that is suspended or denied. It still gets its settings.
+ */
+export async function roomFor(env: Env, device: Device, size: number, share: 'events' | 'extra' = 'events'): Promise<'yes' | 'full' | 'stopped'> {
+  const account = await queryOne<Account>(env.DB, 'SELECT id, role, status FROM accounts WHERE id = ?', [device.managed_by]);
+  if (account && ['suspended', 'denied'].includes(account.status)) return 'stopped';
+  const limits: Record<string, number> = share === 'events' ? { [`stored:${device.id}`]: PER_PC_PER_HOUR } : {};
+  if (account && account.role !== 'super_admin') limits[`day:${share}:${account.id}`] = PER_DAY[account.role][share];
+  if (account?.role === 'user') limits['day:families'] = ALL_FAMILIES_PER_DAY;
+
+  // Looked at together first, so that what one of them refuses does not use up the others.
+  const used = await queryAll<{ key: string; attempts: number }>(
+    env.DB, `SELECT key, attempts FROM rate_limits WHERE key IN (SELECT value FROM json_each(?)) AND first_attempt >= ${WINDOW_START}`, [JSON.stringify(Object.keys(limits))]);
+  if (Object.entries(limits).some(([key, most]) => (used.find(u => u.key === key)?.attempts ?? 0) + size > most)) return 'full';
+  for (const [key, most] of Object.entries(limits)) if (!await withinLimit(env, key, most, size)) return 'full';
+  return 'yes';
 }
 
 /** Only what no longer works. The history of a PC and the audit log stay: the owner decided so, and the privacy page says it. */
@@ -134,7 +184,7 @@ export async function cleanupExpiredEntries(env: Env): Promise<void> {
     `DELETE FROM rate_limits WHERE locked_until IS NOT NULL AND datetime(locked_until) < datetime('now')`
   );
   await execute(env.DB,
-    `DELETE FROM rate_limits WHERE locked_until IS NULL AND first_attempt < datetime('now', '-1 hour')`
+    `DELETE FROM rate_limits WHERE locked_until IS NULL AND first_attempt < ${WINDOW_START}`
   );
   await execute(env.DB, "DELETE FROM sessions WHERE expires_at < datetime('now')");
   await execute(env.DB, "DELETE FROM uninstall_challenges WHERE datetime(expires_at) < datetime('now')");

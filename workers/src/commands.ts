@@ -2,6 +2,7 @@ import { Env, Device } from './types';
 import { generateId, queryAll, queryOne, execute } from './db';
 import { changedMeanwhile, deviceAuth, jsonResponse, ownDevice, ownNow } from './middleware';
 import { getClientIp, logAudit } from './audit';
+import { bytesOf, roomFor } from './ratelimit';
 import { normalizeDomain } from './policy';
 
 // Must match run() in agent/src/console.rs. A fixed list: a stolen login must not become a shell on every PC.
@@ -84,10 +85,12 @@ export async function saveCommandOutput(request: Request, env: Env, commandId: s
   const auth = await deviceAuth(request, env);
   if (auth instanceof Response) return auth;
   const { output } = await request.json<{ output?: unknown }>();
+  let text = String(output ?? '').slice(0, MAX_OUTPUT);
+  if (await roomFor(env, auth.device, bytesOf(text)) !== 'yes') text = 'This answer is not kept: the limit of the account of this PC for today is reached, or it is suspended.';
   const saved = await execute(
     env.DB,
     'UPDATE device_commands SET output = ? WHERE id = ? AND device_id = ? AND sent_at IS NOT NULL AND output IS NULL',
-    [String(output ?? '').slice(0, MAX_OUTPUT), commandId, auth.device.id]
+    [text, commandId, auth.device.id]
   );
   return saved.meta.changes ? jsonResponse({ success: true }) : jsonResponse({ error: 'Command not found' }, 404);
 }

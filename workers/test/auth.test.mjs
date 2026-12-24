@@ -20,10 +20,11 @@ async function call(path, body, ip = `203.0.113.${Math.floor(Math.random() * 1e9
 
 async function person(status = 'approved') {
   const email = `person${++people}@example.test`;
-  assert.equal((await call('register', { email, password: PASSWORD, name: 'Avery Lane' })).status, 201);
+  const made = await call('register', { email, password: PASSWORD, name: 'Avery Lane' });
+  assert.equal(made.status, 201);
   const { id } = await db.prepare('SELECT id FROM accounts WHERE email = ?').bind(email).first();
   await db.prepare('UPDATE accounts SET status = ? WHERE id = ?').bind(status, id).run();
-  return { id, email };
+  return { id, email, challenge: made.body.challenge };
 }
 
 const codes = async (table, id, purpose) => (await db.prepare(
@@ -90,9 +91,9 @@ test('confirming an email does not sign in to an account that is already in use'
     assert.equal((await codes('email_otps', id, 'verify_email')).length, 1);
     assert.equal((await db.prepare('SELECT status FROM accounts WHERE id = ?').bind(id).first()).status, status);
   }
-  const { id, email } = await person('pending_verification');
+  const { id, email, challenge } = await person('pending_verification');
   const [code] = await codes('email_otps', id, 'verify_email');
-  assert.equal((await call('verify-email', { email, code })).body.account.status, 'pending');
+  assert.equal((await call('verify-email', { email, code, challenge })).body.account.status, 'pending');
 });
 
 test('a login code dies after five wrong guesses from any address', async () => {

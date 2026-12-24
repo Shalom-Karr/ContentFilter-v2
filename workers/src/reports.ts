@@ -1,5 +1,6 @@
 import { Env } from './types';
 import { execute, queryAll, queryOne } from './db';
+import { bytesOf, roomFor, ROW_SIZE } from './ratelimit';
 import { adminAuth, deviceAuth, jsonResponse, ownNow, ownPcs, pageOf } from './middleware';
 
 const KINDS = ['should_open', 'should_block', 'other'];
@@ -27,12 +28,17 @@ export async function createReport(request: Request, env: Env): Promise<Response
     return jsonResponse({ error: 'Not a valid report' }, 400);
   }
 
+  const message = text(body.message, 2000);
+  const room = await roomFor(env, device, ROW_SIZE + bytesOf(message), 'extra');
+  if (room === 'stopped') return jsonResponse({ error: 'The account of this PC is not active' }, 403);
+  if (room === 'full') return jsonResponse({ error: 'Too many reports. Try again later.' }, 429);
+
   // Counted in the same statement, so reports sent at the same moment all count.
   const saved = await execute(
     env.DB,
     `INSERT OR IGNORE INTO problem_reports (id, device_id, kind, domain, message, version, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
      WHERE (SELECT COUNT(*) FROM problem_reports WHERE device_id = ?2 AND received_at > datetime('now', '-1 hour')) < ${PER_HOUR}`,
-    [body.id, device.id, body.kind, text(body.domain, 253), text(body.message, 2000), text(body.version, 20), new Date(written).toISOString()]
+    [body.id, device.id, body.kind, text(body.domain, 253), message, text(body.version, 20), new Date(written).toISOString()]
   );
   if (!saved.meta.changes && !await queryOne(env.DB, 'SELECT 1 FROM problem_reports WHERE id = ?', [body.id])) {
     return jsonResponse({ error: 'Too many reports. Try again later.' }, 429);

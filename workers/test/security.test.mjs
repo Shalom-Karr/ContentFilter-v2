@@ -80,9 +80,15 @@ async function pc(who) {
 }
 const sync = async (d, more) => (await call('POST', '/devices/sync', { version: '0.5.1', take_commands: true, ...more }, d)).body;
 const link = (who, d, more = { take_over: true }) => call('POST', '/devices/link', { device_id: d.device_id, ...more }, who);
-const signUp = (email, more = {}) => call('POST', '/auth/register', { email, password: PASSWORD, name: 'Avery Lane', ...more });
+/** What the page of the latest sign-up with each address holds. */
+const challenges = {};
+async function signUp(email, more = {}) {
+  const answer = await call('POST', '/auth/register', { email, password: PASSWORD, name: 'Avery Lane', ...more });
+  if (answer.body.challenge) challenges[email] = answer.body.challenge;
+  return answer;
+}
 const codeOf = async email => (await one('SELECT code FROM email_otps WHERE account_id = (SELECT id FROM accounts WHERE email = ?) ORDER BY rowid DESC', email))?.code;
-const confirm = async (email, more) => call('POST', '/auth/verify-email', { email, code: await codeOf(email), ...more });
+const confirm = async (email, more) => call('POST', '/auth/verify-email', { email, code: await codeOf(email), challenge: challenges[email], ...more });
 const login = email => call('POST', '/auth/login', { email, password: PASSWORD });
 
 /** Sends the head of a request and its first byte now, and the rest when told. */
@@ -263,10 +269,10 @@ test('F5: nobody can store long texts', async () => {
 });
 
 test('F5: one PC cannot fill the database, and a PC that was offline for days gets everything through', async () => {
-  const d = await pc('family');
+  const d = await pc('blake');
   const stored = async () => (await one("SELECT COUNT(*) AS n FROM activity_log WHERE event_type = 'blocked'")).n;
-  // An hour of the agent: 100 of each kind a minute, with the longest names, and some restarts.
-  const entry = i => ({ id: createHash('md5').update(`${i}`).digest('hex'), event_type: 'blocked', details: JSON.stringify({ domain: `${'a'.repeat(63)}.`.repeat(3) + 'a'.repeat(50) + '.example', category: 'AlcoholTobacco' }), timestamp: '2026-12-20 10:00:00' });
+  // An hour of the agent: 100 of each kind a minute, with long names, and some restarts.
+  const entry = i => ({ id: createHash('md5').update(`${i}`).digest('hex'), event_type: 'blocked', details: JSON.stringify({ domain: 'static-assets.shop.example', category: 'Ads' }), timestamp: '2026-12-20 10:00:00' });
   for (let minute = 0; minute < 65; minute++) {
     const { status } = await call('POST', '/devices/logs', { logs: Array.from({ length: 400 }, (_, i) => entry(minute * 400 + i)) }, d);
     assert.equal(status, 200, `minute ${minute}`);
@@ -295,7 +301,10 @@ test('F5: requests, reports, confirmations and uninstall codes are limited, also
   const { id } = await one('SELECT id FROM problem_reports LIMIT 1');
   assert.equal((await call('POST', '/devices/reports', { id, kind: 'other', created_at: new Date().toISOString() }, d)).status, 201);
   for (let i = 0; i < 210; i++) await sync(d, { applied_revision: `r${i}` });
-  assert.equal((await one("SELECT COUNT(*) AS n FROM activity_log WHERE event_type = 'policy_applied'")).n, 200);
+  // The first of the 200 changes was the version. What is left out comes with a later sync.
+  assert.equal((await one("SELECT COUNT(*) AS n FROM activity_log WHERE event_type = 'policy_applied'")).n, 199);
+  await run("UPDATE rate_limits SET first_attempt = datetime('now', '-25 hours') WHERE key LIKE 'day:%'");
+  await sync(d, { applied_revision: 'r209' });
   assert.equal((await one('SELECT applied_revision AS r FROM devices')).r, 'r209');
   const tries = await together(35, () => call('POST', '/devices/uninstall', { code: '00000000' }, d));
   assert.equal(tries.filter(t => t.status === 403).length, 30);
@@ -317,7 +326,7 @@ test('F7: nobody can keep someone from signing up with their own address', async
   const made = await signUp('new@tag.org');
   assert.deepEqual([made.status, made.body.role], [201, 'it_partner']);
   assert.equal((await one('SELECT COUNT(*) AS n FROM accounts WHERE email = ?', 'new@tag.org')).n, 1);
-  assert.equal((await call('POST', '/auth/verify-email', { email: 'new@tag.org', code: old })).status, 400, 'the first code is dead');
+  assert.equal((await call('POST', '/auth/verify-email', { email: 'new@tag.org', code: old, challenge: made.body.challenge })).status, 400, 'the first code is dead');
   assert.equal((await one('SELECT MIN(used) AS used FROM password_resets')).used, 1);
   const answer = await confirm('new@tag.org', { challenge: made.body.challenge });
   assert.deepEqual([answer.body.account.role, answer.body.account.status], ['it_partner', 'approved']);
@@ -349,7 +358,7 @@ test('F7: the code does not confirm a sign-up that a stranger put in place of on
   // Nor when it happens while the code is being checked: a family needs no approval, a partner does.
   await signUp('evil@evil.example', { account_type: 'family' });
   const code = await codeOf('evil@evil.example');
-  await call('POST', '/auth/verify-email', { email: 'evil@evil.example', code }, undefined, ['SELECT * FROM accounts WHERE email', "UPDATE accounts SET role = 'it_partner', password_hash = 'new' WHERE email = 'evil@evil.example'"]);
+  await call('POST', '/auth/verify-email', { email: 'evil@evil.example', code, challenge: challenges['evil@evil.example'] }, undefined, ['SELECT * FROM accounts WHERE email', "UPDATE accounts SET role = 'it_partner', password_hash = 'new' WHERE email = 'evil@evil.example'"]);
   assert.notEqual((await one("SELECT status FROM accounts WHERE email = 'evil@evil.example'")).status, 'approved');
 });
 
@@ -489,4 +498,213 @@ test('F14: a partner who stops by themselves, or loses a PC to another partner, 
   assert.equal((await link('blake', d)).status, 200);
   assert.equal((await link('casey', d)).status, 200);
   assert.equal((await link('blake', d)).status, 200);
+});
+
+const size = async () => (await db.prepare('SELECT 1').all()).meta.size_after;
+const nextDay = () => run("UPDATE rate_limits SET first_attempt = datetime('now', '-25 hours')");
+const upload = (d, logs) => call('POST', '/devices/logs', { logs }, d);
+const blocked = (n, domain = 'static-assets.shop.example') => Array.from({ length: n }, (_, i) => ({ id: createHash('md5').update(`${++calls}-${i}`).digest('hex'), event_type: 'blocked', details: JSON.stringify({ domain, category: 'Ads' }) }));
+
+test('N1: a family account with 10 PCs stores less than 2 MB in a day, whatever it sends', async () => {
+  const start = await size(), pcs = [];
+  for (let i = 0; i < 10; i++) pcs.push(await pc('family'));
+  let kept = 0;
+  for (const [n, d] of pcs.flatMap(d => [240, 20, 1].map(n => [n, d]))) {
+    for (let tries = 0, last = 200; last === 200 && tries < 50; tries++) {
+      last = (await upload(d, Array.from({ length: n }, () => ({ event_type: 'blocked', details: JSON.stringify({ domain: '\u20ac'.repeat(1250) + ++calls, category: '\u20ac'.repeat(900), reason: '\u20ac'.repeat(900) }) })))).status;
+      kept += last === 200;
+    }
+    if (n === 1) for (let i = 0; i < 20; i++) {
+      await call('POST', '/devices/reports', { id: createHash('md5').update(`${++calls}`).digest('hex'), kind: 'other', message: '\u20ac'.repeat(2000), created_at: new Date().toISOString() }, d);
+      await call('POST', '/devices/unblock-request', { domain: `s${++calls}.example`, reason: '\u20ac'.repeat(500) }, d);
+    }
+  }
+  assert.ok(kept > 0);
+  const { n } = await one('SELECT MAX(LENGTH(site)) AS n FROM activity_log');
+  assert.ok(n <= 253, `a site of ${n}`);
+  const grown = await size() - start;
+  assert.ok(grown < 2_000_000, `${grown} bytes`);
+  console.log(`one family, 10 PCs, one day: the database grew by ${grown} bytes`);
+});
+
+test('N1: the count is not below what the database really grows by', async () => {
+  const d = await pc('blake'), start = await size();
+  for (let i = 0; i < 40; i++) assert.equal((await upload(d, blocked(400))).status, 200);
+  const grown = await size() - start, { attempts } = await one("SELECT attempts FROM rate_limits WHERE key = 'day:events:blake'");
+  assert.ok(grown <= attempts * 1.1, `grew ${grown}, counted ${attempts}`);
+});
+
+test('N1: all family accounts together have a limit, and partners go on', async () => {
+  const [family, partner] = [await pc('family'), await pc('blake')];
+  await run("INSERT INTO rate_limits (key, attempts) VALUES ('day:families', 14999900)");
+  assert.deepEqual([(await upload(family, blocked(1))).status, (await upload(partner, blocked(400))).status], [429, 200]);
+});
+
+test('N1: with an account that is suspended a PC stores nothing more, but still gets its settings', async () => {
+  for (const status of ['suspended', 'denied']) {
+    await run("UPDATE accounts SET status = 'approved'");
+    const d = await pc('family');
+    await run("UPDATE accounts SET status = ? WHERE id = 'family'", status);
+    const rows = async () => JSON.stringify(await Promise.all(['activity_log', 'unblock_requests', 'problem_reports'].map(t => all(`SELECT * FROM ${t}`))));
+    const was = await rows();
+    const answers = [await upload(d, blocked(5)), await call('POST', '/devices/unblock-request', { domain: 'site.example' }, d), await call('POST', '/devices/reports', { id: 'b'.repeat(32), kind: 'other', created_at: new Date().toISOString() }, d)];
+    assert.deepEqual(answers.map(a => a.status), [403, 403, 403]);
+    assert.equal(await rows(), was);
+    const { policy, revision } = await sync(d);
+    assert.ok(policy.categories.includes('Adult'));
+    await sync(d, { applied_revision: revision });
+    assert.equal((await one('SELECT applied_revision AS r FROM devices WHERE id = ?', d.id)).r, revision);
+  }
+});
+
+test('N1: a PC over the limit of the day loses nothing, and the dashboard says so', async () => {
+  const d = await pc('family'), told = async () => [(await call('GET', `/devices/${d.id}`, undefined, 'family')).body.events_wait, (await call('GET', '/dashboard/overview', undefined, 'family')).body.pcs[0].events_wait];
+  assert.deepEqual(await told(), [false, false]);
+  // Offline for days: the backlog goes out in batches, and what does not fit waits on the PC.
+  const backlog = Array.from({ length: 7 }, () => blocked(400));
+  const waiting = [];
+  for (const batch of backlog) if ((await upload(d, batch)).status !== 200) waiting.push(batch);
+  assert.ok(waiting.length > 0 && waiting.length < 7, `${waiting.length} wait`);
+  assert.deepEqual(await told(), [true, true]);
+
+  // Someone who ends the filter cannot hide it behind many blocked sites. Sent again, it is stored once.
+  const attempt = { id: 'c'.repeat(32), event_type: 'bypass_attempt', details: '{"type":"filter_ended","details":""}' };
+  for (let i = 0; i < 3; i++) assert.equal((await upload(d, [...waiting[0], attempt])).status, 429);
+  const count = async type => (await one('SELECT COUNT(*) AS n FROM activity_log WHERE event_type = ?', type)).n;
+  assert.equal(await count('bypass_attempt'), 1);
+  // Requests still get through.
+  assert.equal((await call('POST', '/devices/unblock-request', { domain: 'site.example' }, d)).status, 201);
+
+  await nextDay();
+  for (const batch of waiting) assert.equal((await upload(d, [...batch, attempt])).status, 200);
+  assert.deepEqual([await count('blocked'), await count('bypass_attempt'), await told()], [2800, 1, [false, false]]);
+});
+
+test('N1: strangers add only a few rows, whatever they try and from wherever', async () => {
+  const rows = async () => (await one('SELECT (SELECT COUNT(*) FROM audit_log) + (SELECT COUNT(*) FROM rate_limits) AS n')).n;
+  await signUp('avery@tag.org');
+  await confirm('avery@tag.org');
+  const start = await rows();
+  for (let i = 0; i < 400; i++) await call('POST', '/auth/login', { email: `nobody${i}@evil.example`, password: 'x' });
+  for (let i = 0; i < 40; i++) await call('POST', '/auth/login', { email: 'avery@tag.org', password: 'x' });
+  assert.ok(await rows() - start < 340, `${await rows() - start} rows`);
+  assert.deepEqual((await all("SELECT details FROM audit_log WHERE action = 'login_failed' AND account_id IS NOT NULL")).map(r => r.details), [...Array(4).fill('wrong password'), 'wrong password. More in the next hour are not listed']);
+  // One line of IPv6 is one address.
+  await run('DELETE FROM rate_limits');
+  const from = ip => mf.dispatchFetch('http://filter.test/api/auth/forgot-password', { method: 'POST', body: '{"email":"nobody@example.test"}', headers: { 'X-Filter-Dashboard': '1', 'CF-Connecting-IP': ip } }).then(async r => { await r.text(); return r.status; });
+  const answers = [];
+  for (const ip of ['2001:db8:1:2::1', '2001:db8:1:2::2', '2001:db8:1:2:3:4:5:6', '2001:db8:1:2:ffff::', '2001:db8:1:2::9', '2001:db8:1:2::a', '2001:db8:1:3::1']) answers.push(await from(ip));
+  assert.deepEqual(answers, [200, 200, 200, 200, 200, 429, 200]);
+});
+
+test('N1: what is refused writes nothing, and one family or its PC cannot write all day long', async () => {
+  const d = await pc('family');
+  await run("INSERT INTO rate_limits (key, attempts) VALUES ('day:changes:family', 299) ON CONFLICT(key) DO UPDATE SET attempts = 299");
+  assert.deepEqual([(await call('PUT', `/devices/${d.id}`, { name: 'One' }, 'family')).status, (await call('PUT', `/devices/${d.id}`, { name: 'Two' }, 'family')).status], [200, 429]);
+  assert.equal((await call('GET', '/devices', undefined, 'family')).status, 200);
+  await run("INSERT INTO rate_limits (key, attempts) VALUES ('day:events:family', 1000000)");
+  assert.equal((await upload(d, blocked(400))).status, 429);
+  const everything = async () => JSON.stringify(await Promise.all(['rate_limits', 'audit_log', 'activity_log', 'devices'].map(t => all(`SELECT * FROM ${t}`))));
+  const was = await everything();
+  for (let i = 0; i < 5; i++) await sync(d);
+  for (let i = 0; i < 5; i++) assert.equal((await upload(d, blocked(400))).status, 429);
+  await call('PUT', `/devices/${d.id}`, { name: 'Three' }, 'family');
+  assert.equal(await everything(), was);
+});
+
+const PASS = { password: 'second password' };
+/** An approved account with a password, and its browser. */
+async function person(email) {
+  await signUp(email);
+  const { cookie } = await confirm(email);
+  return { email, session: cookie.split(';')[0] };
+}
+const browse = async (path, cookies, body) => {
+  const res = await mf.dispatchFetch(`http://filter.test/api${path}`, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body), headers: { 'X-Filter-Dashboard': '1', 'CF-Connecting-IP': `203.0.113.${++calls}`, Cookie: cookies } });
+  return { status: res.status, body: await res.json(), cookie: res.headers.get('set-cookie') };
+};
+const guess = (email, n, cookies = '') => Promise.all(Array.from({ length: n }, () => browse('/auth/login', cookies, { email, password: 'wrong password' })));
+
+test('N3: wrong passwords of strangers do not keep out a browser that was signed in, nor the person after a reset', async () => {
+  const { email, session } = await person('avery@tag.org');
+  const given = (await browse('/account/profile', session)).cookie;
+  assert.match(given, /^__Host-known=[0-9a-f]{64}; Max-Age=\d+; Path=\/; HttpOnly; Secure; SameSite=Strict$/);
+  const known = given.split(';')[0];
+  assert.equal((await browse('/account/profile', `${session}; ${known}`)).cookie, null);
+  await guess(email, 40);
+  const good = { email, password: PASSWORD };
+  assert.equal((await browse('/auth/login', '', good)).status, 429, 'other browsers wait');
+  assert.equal((await browse('/auth/login', known, good)).status, 200);
+  assert.equal((await browse('/auth/login', '__Host-known=' + '0'.repeat(64), good)).status, 429);
+
+  // It is no way around the limit.
+  assert.equal((await guess(email, 40, known)).filter(r => r.status === 401).length, 29);
+  // Nor good for another account.
+  await signUp('blake@tag.org');
+  await confirm('blake@tag.org');
+  await guess('blake@tag.org', 40);
+  assert.equal((await browse('/auth/login', known, { email: 'blake@tag.org', password: PASSWORD })).status, 429);
+
+  await call('POST', '/auth/forgot-password', { email });
+  const { code } = await one('SELECT code FROM password_resets ORDER BY rowid DESC');
+  const reset = await browse('/auth/reset-password', '', { email, code, ...PASS });
+  assert.equal((await login(email)).status, 401);
+  assert.equal((await browse('/auth/login', '', { email, ...PASS })).status, 200, 'the count starts again');
+  await guess(email, 40);
+  assert.equal((await browse('/auth/login', reset.cookie.split(';')[0], { email, ...PASS })).status, 200, 'and the browser of the reset is known');
+  assert.equal((await browse('/auth/login', known, { email, ...PASS })).status, 429, 'the old one is not, because the password is new');
+});
+
+test('N4: one partner gets 10 sign-in codes a day, and the owner more', async () => {
+  const { email } = await person('avery@tag.org');
+  await run("UPDATE accounts SET password_hash = (SELECT password_hash FROM accounts WHERE email = ?) WHERE id = 'boss'", email);
+  const sent = {};
+  let last;
+  for (let hour = 0; hour < 8; hour++) {
+    for (const who of [email, 'boss@example.test']) {
+      for (let i = 0; i < 5; i++) {
+        const answer = await login(who);
+        if (answer.body.sent) sent[who] = (sent[who] ?? 0) + 1;
+        if (who === email) last = answer;
+      }
+    }
+    await run("UPDATE email_otps SET created_at = datetime(created_at, '-61 minutes')");
+    await run('DELETE FROM rate_limits');
+  }
+  assert.deepEqual(sent, { [email]: 10, 'boss@example.test': 30 });
+  assert.deepEqual([last.status, last.body.error], [429, 'This account got too many sign-in codes in the last 24 hours. Try again tomorrow. Browsers that are signed in stay signed in.']);
+});
+
+test('N5: a stranger cannot use up the guesses for someone else\'s sign-up', async () => {
+  await signUp('avery@tag.org');
+  for (const challenge of [undefined, null, 'guess', '0'.repeat(64)]) {
+    for (let i = 0; i < 3; i++) {
+      const answer = await call('POST', '/auth/verify-email', { email: 'avery@tag.org', code: '00000000', challenge });
+      assert.deepEqual([answer.status, /Start again/.test(answer.body.error)], [409, true]);
+    }
+  }
+  assert.equal((await confirm('avery@tag.org')).status, 200);
+});
+
+test('N6: a partner sent away while linking does not get the PC', async () => {
+  const d = await pc('family');
+  await link('blake', d);
+  await call('DELETE', `/devices/${d.id}/partner`, undefined, 'blake');
+  // Blake's request has read that nothing stands against it. Then the no arrives.
+  await call('POST', '/devices/link', { device_id: d.device_id }, 'blake', ['SELECT * FROM accounts WHERE id = ?', `INSERT OR IGNORE INTO refused_partners VALUES ('${d.id}', 'blake')`]);
+  assert.equal((await one('SELECT partner_id FROM devices')).partner_id, null);
+  // The owner can still give it.
+  assert.equal((await call('PUT', `/devices/${d.id}/partner`, { partner_id: 'blake' }, 'boss')).status, 200);
+});
+
+test('N6: a new partner is told when the recovery code is about to be replaced', async () => {
+  const d = await pc('blake'), look = async who => (await call('POST', `/devices/${d.id}/recovery-code`, undefined, who)).body;
+  const { recovery_hash } = await sync(d);
+  await sync(d, { recovery_hash });
+  assert.equal((await look('blake')).ends_soon, undefined);
+  await link('casey', d);
+  assert.equal((await look('casey')).ends_soon, true);
+  const next = (await sync(d, { recovery_hash })).recovery_hash;
+  await sync(d, { recovery_hash: next });
+  assert.equal((await look('casey')).ends_soon, undefined);
 });

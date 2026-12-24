@@ -7,7 +7,7 @@ import { takeCommands } from './commands';
 import { UPDATE_EVENTS } from './updates';
 import { getClientIp, logAudit } from './audit';
 import { recoveryHash } from './uninstall';
-import { countAttempt } from './ratelimit';
+import { bytesOf, roomFor, ROW_SIZE, withinLimit } from './ratelimit';
 
 /** What a PC can say is not working. Must match agent/src/sync.rs. */
 const PROBLEMS = ['settings_not_saved', 'lists', 'pages', 'firewall'];
@@ -204,6 +204,7 @@ export async function getDevice(request: Request, env: Env, deviceId: string): P
   const { account, device } = owned;
 
   const { revision, policy, pause, pauseAskedAt } = await buildPolicy(env, device);
+  const wait = await queryOne<{ wait: number }>(env.DB, `SELECT ${EVENTS_WAIT} AS wait FROM devices WHERE id = ?`, [device.id]);
   const approved = await queryAll(
     env.DB, "SELECT id, domain FROM unblock_requests WHERE device_id = ? AND status = 'approved' ORDER BY domain", [device.id]);
   // For the family and the owner: whom they said no to.
@@ -238,6 +239,7 @@ export async function getDevice(request: Request, env: Env, deviceId: string): P
     locked_categories: lockedCategories(account).filter(c => policy.categories.includes(c)),
     installed: !!device.token_hash,
     approved_sites: approved,
+    events_wait: wait?.wait === 1,
     reported: device.reported ? JSON.parse(device.reported) : null,
     // A PC ends watch-only mode by itself when it cannot reach us, and still has the same revision.
     policy_applied: device.applied_revision === revision && (!policy.watch_only || device.unprotected === 1),
@@ -327,7 +329,7 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
     nowBlocked = oneListEach(before, body.settings);
     const after = body.settings;
     changedKeys = [...new Set([...Object.keys(before), ...Object.keys(after)])]
-      .filter(key => !['watch_only', 'update_requested'].includes(key) && JSON.stringify(before[key]) !== JSON.stringify(after[key]));
+      .filter(key => /^[a-z_]{1,30}$/.test(key) && !['watch_only', 'update_requested'].includes(key) && JSON.stringify(before[key]) !== JSON.stringify(after[key]));
   }
 
   const updates: string[] = [];
@@ -438,7 +440,8 @@ export async function restoreDevice(request: Request, env: Env, deviceId: string
   return jsonResponse({ success: true });
 }
 
-const MAX_APPLIED_PER_HOUR = 200;
+/** Changes of what a PC says about itself. It says them again with every sync, so what is left out arrives the next day. */
+const MAX_CHANGES_PER_DAY = 200;
 
 export async function syncConfig(request: Request, env: Env): Promise<Response> {
   const auth = await deviceAuth(request, env);
@@ -448,36 +451,30 @@ export async function syncConfig(request: Request, env: Env): Promise<Response> 
   const body = await request.json<{ applied_revision?: string; version?: string; take_commands?: boolean; unprotected?: boolean | null; paused_until?: string | null; problems?: unknown; recovery_hash?: string | null; recovery_used?: boolean }>();
   // Ours are 64 characters long.
   const applied = body.applied_revision ? String(body.applied_revision).slice(0, 64) : null;
-  const version = /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(body.version ?? '') ? body.version : null;
+  const version = /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(body.version ?? '') ? body.version! : null;
 
-  if (version && version !== device.agent_version) {
-    await execute(env.DB, 'UPDATE devices SET agent_version = ? WHERE id = ?', [version, device.id]);
-  }
-
-  if (typeof body.unprotected === 'boolean' && Number(body.unprotected) !== device.unprotected) {
-    await execute(env.DB, 'UPDATE devices SET unprotected = ? WHERE id = ?', [Number(body.unprotected), device.id]);
-  }
+  const unprotected = typeof body.unprotected === 'boolean' ? Number(body.unprotected) : device.unprotected;
 
   // Versions before 0.5.0 do not say this.
   const reported = Array.isArray(body.problems) ? JSON.stringify({
     paused_until: Number.isNaN(Date.parse(body.paused_until ?? '')) ? null : new Date(body.paused_until!).toISOString(),
     problems: PROBLEMS.filter(p => (body.problems as unknown[]).includes(p)),
   }) : null;
-  if (reported !== device.reported) {
-    await execute(env.DB, 'UPDATE devices SET reported = ? WHERE id = ?', [reported, device.id]);
-  }
+  const isNew = !!applied && applied !== device.applied_revision;
+  const changed = isNew || (version && version !== device.agent_version) || unprotected !== device.unprotected || reported !== device.reported;
 
-  if (applied && applied !== device.applied_revision) {
-    const steps = [env.DB.prepare("UPDATE devices SET last_heartbeat = datetime('now'), applied_revision = ?, applied_at = datetime('now') WHERE id = ?")
-      .bind(applied, device.id)];
-    // A real PC has one of these for each change of its settings.
-    if (await countAttempt(env, `applied:${device.id}`) <= MAX_APPLIED_PER_HOUR) {
+  if (changed && await withinLimit(env, `day:state:${device.id}`, MAX_CHANGES_PER_DAY)) {
+    const steps = [env.DB.prepare(
+      `UPDATE devices SET last_heartbeat = datetime('now'), agent_version = COALESCE(?, agent_version), unprotected = ?, reported = ?${isNew ? ", applied_revision = ?, applied_at = datetime('now')" : ''} WHERE id = ?`
+    ).bind(version, unprotected, reported, ...(isNew ? [applied] : []), device.id)];
+    if (isNew && await roomFor(env, device, ROW_SIZE + 80) === 'yes') {
       steps.push(env.DB.prepare("INSERT INTO activity_log (id, device_id, event_type, details) VALUES (?, ?, 'policy_applied', ?)")
         .bind(generateId(), device.id, JSON.stringify({ revision: applied })));
     }
     await env.DB.batch(steps);
   } else {
-    await execute(env.DB, "UPDATE devices SET last_heartbeat = datetime('now') WHERE id = ?", [device.id]);
+    // Every second minute is enough to see that a PC is online. Each write costs.
+    await execute(env.DB, "UPDATE devices SET last_heartbeat = datetime('now') WHERE id = ? AND (last_heartbeat IS NULL OR last_heartbeat < datetime('now', '-100 seconds'))", [device.id]);
   }
 
   const { revision, policy, pause } = await buildPolicy(env, device);
@@ -489,13 +486,31 @@ export async function syncConfig(request: Request, env: Env): Promise<Response> 
 }
 
 const MAX_LOGS = 1000;
-/** What an entry takes in the database besides its text, about. */
-const ENTRY_SIZE = 300;
-/**
- * What one PC can store in an hour. A PC that was offline for days sends its backlog once a minute, at most 400 entries. With the
- * longest names that is about 17 million. Above this it gets a 429, keeps the entries and sends them again.
- */
-const MAX_LOG_SIZE_PER_HOUR = 25_000_000;
+/** True in SQL while events of a PC wait, because the limit of its account for the day is reached. */
+export const EVENTS_WAIT = "EXISTS (SELECT 1 FROM rate_limits WHERE key = 'day:full:' || devices.id AND first_attempt > datetime('now', '-1 day'))";
+
+/** The longest a PC sends. A site name is ASCII: others arrive as punycode. These four are stored twice more, in columns and an index. */
+const DETAIL_LENGTHS: Record<string, number> = { domain: 253, app: 260, category: 64, reason: 300 };
+
+/** The details of an event with nothing longer than it has to be, and the bytes they take. */
+function detailsOf(details: unknown): { text: string | null; size: number } {
+  if (details == null) return { text: null, size: 0 };
+  let text = String(details), twice = 0;
+  try {
+    const found = JSON.parse(text);
+    const long = Object.keys(DETAIL_LENGTHS).filter(key => found?.[key] != null);
+    if (long.length) {
+      for (const key of long) {
+        const value = String(found[key]);
+        found[key] = (key === 'domain' ? value.replace(/[^\x20-\x7e]/g, '?') : value).slice(0, DETAIL_LENGTHS[key]);
+        twice += bytesOf(found[key]);
+      }
+      text = JSON.stringify(found);
+    }
+  } catch { /* plain text */ }
+  text = text.slice(0, 4000);
+  return { text, size: bytesOf(text) + twice };
+}
 
 export async function uploadLogs(request: Request, env: Env): Promise<Response> {
   const auth = await deviceAuth(request, env);
@@ -509,9 +524,10 @@ export async function uploadLogs(request: Request, env: Env): Promise<Response> 
   }
   // The agent sends at most 100 of each kind. Far more than that is not our agent.
   if (body.logs.length > MAX_LOGS) return jsonResponse({ error: 'Too much at once' }, 413);
-  if (await countAttempt(env, `logs:${device.id}`, raw.length + ENTRY_SIZE * body.logs.length) > MAX_LOG_SIZE_PER_HOUR) {
-    return jsonResponse({ error: 'Too many events. Try again in an hour.' }, 429);
-  }
+  if (!body.logs.length) return jsonResponse({ received: 0 });
+  const entries = body.logs.map(log => ({ ...log, ...detailsOf(log.details) }));
+  const room = await roomFor(env, device, entries.reduce((sum, e) => sum + e.size + ROW_SIZE, 0));
+  if (room === 'stopped') return jsonResponse({ error: 'The account of this PC is not active' }, 403);
 
   const now = new Date().toISOString();
   // An event far ahead, because the PC's clock is wrong, would stay on top of the list. One without a real time would never be found.
@@ -519,21 +535,32 @@ export async function uploadLogs(request: Request, env: Env): Promise<Response> 
     `INSERT OR IGNORE INTO activity_log (id, device_id, event_type, details, created_at)
      VALUES (?1, ?2, ?3, ?4, CASE WHEN datetime(?5) < datetime('now', '+1 day') THEN ?5 ELSE ?6 END)`
   );
-  const batch = body.logs.map(log =>
+  const rows = (logs: typeof entries) => logs.map(log =>
     // The PC gives each event an id and sends it again when our answer got lost. Versions before 0.5.0 send none.
     stmt.bind(/^[0-9a-f]{32}$/.test(log.id ?? '') ? `${device.id}:${log.id}` : generateId(), device.id,
-      log.event_type.slice(0, 64), log.details == null ? null : String(log.details).slice(0, 4000), String(log.timestamp ?? now).slice(0, 40), now)
+      log.event_type.slice(0, 64), log.text, String(log.timestamp ?? now).slice(0, 40), now)
   );
 
+  if (room === 'full') {
+    // The PC keeps everything and sends it again. Attempts to get around the filter are stored now, so nobody can hide them behind many events.
+    const ids = entries.filter(e => e.event_type === 'bypass_attempt' && /^[0-9a-f]{32}$/.test(e.id ?? '')).map(e => e.id!);
+    const { results } = await env.DB.prepare('SELECT substr(id, -32) AS id FROM activity_log WHERE id IN (SELECT ? || value FROM json_each(?))').bind(`${device.id}:`, JSON.stringify(ids)).all<{ id: string }>();
+    const fresh = entries.filter(e => ids.includes(e.id!) && e.event_type === 'bypass_attempt' && !results.some(r => r.id === e.id));
+    const size = fresh.reduce((sum, e) => sum + e.size + ROW_SIZE, 0);
+    if (fresh.length && await roomFor(env, device, size, 'extra') === 'yes') await env.DB.batch(rows(fresh));
+    await withinLimit(env, `day:full:${device.id}`, 1);
+    return jsonResponse({ error: 'Too many events for now. Send them again later.' }, 429);
+  }
+
+  const batch = rows(entries);
+  batch.push(env.DB.prepare('DELETE FROM rate_limits WHERE key = ?').bind(`day:full:${device.id}`));
   const update = body.logs.filter(log => UPDATE_EVENTS.includes(log.event_type)).pop();
   if (update) {
     const state = { event: update.event_type, details: String(update.details ?? '').slice(0, 4000), at: new Date().toISOString() };
     batch.push(env.DB.prepare('UPDATE devices SET update_state = ? WHERE id = ?').bind(JSON.stringify(state), device.id));
   }
 
-  if (batch.length > 0) {
-    await env.DB.batch(batch);
-  }
+  await env.DB.batch(batch);
 
   return jsonResponse({ received: body.logs.length });
 }
