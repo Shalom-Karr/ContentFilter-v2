@@ -7,7 +7,7 @@ import { Miniflare } from 'miniflare';
 
 const root = new URL('..', import.meta.url);
 const PASSWORD = 'first password';
-let mf, db, people = 0;
+let mf, db, worker, people = 0;
 
 /** Every call comes from another address, as an attacker's would. */
 async function call(path, body, ip = `203.0.113.${Math.floor(Math.random() * 1e9)}`) {
@@ -35,8 +35,9 @@ before(async () => {
     entryPoints: [new URL('src/index.ts', root).pathname.replace(/^\/([A-Za-z]:)/, '$1')],
     bundle: true, format: 'esm', write: false, target: 'es2022',
   });
+  worker = out.outputFiles[0].text;
   mf = new Miniflare({
-    modules: true, script: out.outputFiles[0].text, compatibilityDate: '2024-09-23',
+    modules: true, script: worker, compatibilityDate: '2024-09-23',
     bindings: { BOOTSTRAP_SECRET: 'set at deploy time' }, d1Databases: ['DB'],
   });
   db = await mf.getD1Database('DB');
@@ -236,4 +237,25 @@ test('strangers cannot use up the day\'s emails, and signing in still works', as
   assert.equal((await call('register', { email: 'late@example.test', password: PASSWORD, name: 'Blake Rivera' })).status, 429);
   assert.equal((await call('login', { email, password: PASSWORD })).status, 200);
   await db.prepare("DELETE FROM email_otps WHERE id LIKE 'flood%'").run();
+});
+
+test('every address shows the right page', async () => {
+  const pages = { '/index.html': 'dashboard', '/login.html': 'sign in', '/index-block.html': 'blocked', '/download.html': 'download', '/style.css': 'css', '/updates.xml': 'xml' };
+  const site = new Miniflare({
+    modules: true, script: worker, compatibilityDate: '2024-09-23', d1Databases: ['DB'],
+    serviceBindings: { ASSETS: req => { const body = pages[new URL(req.url).pathname]; return new Response(body ?? '', { status: body ? 200 : 404 }); } },
+  });
+  try {
+    for (const [path, want] of [['/', 'blocked'], ['/anything/else', 'blocked'], ['/admin', 'dashboard'], ['/admin/', 'dashboard'], ['/admin/index.html', 'dashboard'],
+      ['/admin/login.html', 'sign in'], ['/admin/login', 'sign in'], ['/login', 'sign in'], ['/admin/style.css', 'css'], ['/style.css', 'css'], ['/download', 'download'], ['/download/', 'download'], ['/administrator', 'blocked']]) {
+      const res = await site.dispatchFetch(`http://filter.test${path}`);
+      assert.equal(await res.text(), want, path);
+      assert.match(res.headers.get('content-security-policy'), /default-src 'self'/);
+    }
+    const missing = await site.dispatchFetch('http://filter.test/admin/nothing.html', { redirect: 'manual' });
+    assert.deepEqual([missing.status, missing.headers.get('location')], [302, 'http://filter.test/admin/login.html']);
+    assert.equal((await site.dispatchFetch('http://filter.test/updates.xml')).headers.get('content-type'), 'application/xml');
+  } finally {
+    await site.dispose();
+  }
 });

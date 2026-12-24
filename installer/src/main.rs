@@ -715,7 +715,7 @@ fn write_config(activation: &ActivateResponse) -> Result<(), String> {
         "device_token": activation.device_token,
         "api_endpoint": SERVER,
         "dns_upstream": "1.1.1.3",
-        "categories": ["Adult", "Gambling", "Malware", "Drugs", "Proxy"],
+        "categories": ["Adult", "Gambling", "Malware", "Drugs", "Proxy", "Dating", "Violence"],
         "whitelisted_domains": [],
         "blacklisted_domains": [],
         "blocked_apps": [],

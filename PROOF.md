@@ -29,7 +29,7 @@ Fresh Windows 11 Enterprise Evaluation (build 26100) in VirtualBox, restored fro
 Changes were sent through the API the dashboard uses, not by clicking. Not run: PIN changes.
 
 ### Run B: attacks, reboot, uninstall (build: the commit that adds this section)
-- A standard account failed at all 21 attempts to stop, change, delete, rename or switch off the filter (`tests/vm/kid.ps1`). All 13 encrypted DNS services tested were blocked.
+- A standard account failed every attempt to stop, change, delete, rename or switch off the filter (`tests/vm/kid.ps1`, one check per line). All 13 encrypted DNS services tested were blocked. The saved output is in `tests/vm/out/`.
 - After a reboot both services ran and sites were still blocked.
 - Uninstall from the Start Menu entry: a wrong code was refused and the filter kept running; the dashboard code removed it.
 - Before and after comparison of services, DNS, certificates, hosts file, tasks, Windows features, program folders, Start Menu, policies and firewall filters: 4 differences, none with our name. Two are public root certificates (SSL.com, GlobalSign), two are empty Microsoft policy keys (`PeerDist`, `IPSec\Policy\Local`). They look like Windows' own activity; a control run without the filter has not been done.
@@ -84,7 +84,7 @@ A standard user opened a site about every second during both updates (`tests/vm/
 
 ### 5. Self-update
 - A release with a changed file has not been proven to be refused on a PC.
-- Signed category lists have not been published yet. Until then PCs use the public sources.
+- Signed category lists are published: the v0.4.0 release carries `lists.json`, its signature and 13 list files. A PC checks the signature before using them.
 
 ### 6. Product
 - No feature has been proven on Windows 10.

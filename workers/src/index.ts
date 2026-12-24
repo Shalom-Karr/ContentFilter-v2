@@ -138,60 +138,26 @@ async function handle(request: Request, env: Env): Promise<Response> {
     return jsonResponse({ error: 'Not found' }, 404);
   }
 
-  // Serve dashboard under /admin/*
-  if (path.startsWith('/admin')) {
-    const assetPath = path.replace(/^\/admin\/?/, '/') || '/';
-    const assetUrl = new URL(assetPath, request.url);
-    const assetRequest = new Request(assetUrl.toString(), request);
-    if (env.ASSETS) {
-      const assetResponse = await env.ASSETS.fetch(assetRequest);
-      if (assetResponse.status !== 404) return assetResponse;
-    }
-    return Response.redirect(new URL('/admin/login.html', request.url).toString(), 302);
-  }
+  return page(path, request, env);
+}
 
-  // Serve download page
-  if (path === '/download' || path === '/download/') {
-    if (env.ASSETS) {
-      const dlUrl = new URL('/download.html', request.url);
-      const dlResponse = await env.ASSETS.fetch(new Request(dlUrl.toString(), request));
-      if (dlResponse.status !== 404) return dlResponse;
-    }
-  }
+const FILE_TYPES: Record<string, string> = {
+  crx: 'application/x-chrome-extension', xpi: 'application/x-xpinstall', xml: 'application/xml',
+};
 
-  // Serve account page at /account
-  if (path === '/account' || path === '/account/') {
-    if (env.ASSETS) {
-      const accountUrl = new URL('/account.html', request.url);
-      const accountResponse = await env.ASSETS.fetch(new Request(accountUrl.toString(), request));
-      if (accountResponse.status !== 404) return accountResponse;
-    }
-  }
+/** The dashboard is under /admin, `/` is the block page, and `.html` may be left out. */
+async function page(path: string, request: Request, env: Env): Promise<Response> {
+  const dashboard = /^\/admin(\/|$)/.test(path);
+  const name = (dashboard ? path.slice('/admin'.length) : path).replace(/\/$/, '') || (dashboard ? '/index' : '/index-block');
+  const get = (file: string) => env.ASSETS!.fetch(new Request(new URL(file, request.url), request));
 
-  // Serve extension packages and update manifest
-  if (path === '/updates.xml' || path === '/shalomkarr-filter.crx' || path === '/shalomkarr-filter.xpi') {
-    if (env.ASSETS) {
-      const assetUrl = new URL(path, request.url);
-      const assetResponse = await env.ASSETS.fetch(new Request(assetUrl.toString(), request));
-      if (assetResponse.status !== 404) {
-        const headers = new Headers(assetResponse.headers);
-        if (path.endsWith('.crx')) {
-          headers.set('Content-Type', 'application/x-chrome-extension');
-        } else if (path.endsWith('.xpi')) {
-          headers.set('Content-Type', 'application/x-xpinstall');
-        } else if (path.endsWith('.xml')) {
-          headers.set('Content-Type', 'application/xml');
-        }
-        return new Response(assetResponse.body, { status: assetResponse.status, headers });
-      }
-    }
+  const found = await get(/\.\w+$/.test(name) ? name : `${name}.html`);
+  if (found.status === 404) {
+    return dashboard ? Response.redirect(new URL('/admin/login.html', request.url).toString(), 302) : get('/index-block.html');
   }
-
-  // Everything else (including root /) shows the block page
-  if (env.ASSETS) {
-    const blockUrl = new URL('/index-block.html', request.url);
-    const blockResponse = await env.ASSETS.fetch(new Request(blockUrl.toString(), request));
-    if (blockResponse.status !== 404) return blockResponse;
-  }
-  return jsonResponse({ error: 'Not found' }, 404);
+  const type = FILE_TYPES[name.split('.').pop()!];
+  if (!type) return found;
+  const typed = new Response(found.body, found);
+  typed.headers.set('Content-Type', type);
+  return typed;
 }

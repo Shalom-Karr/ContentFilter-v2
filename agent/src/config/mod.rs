@@ -131,12 +131,15 @@ impl FilterConfig {
             account_id: String::new(),
             api_endpoint: "https://filter.shalomkarr.com".into(),
             dns_upstream: "1.1.1.3".into(),
+            // Must match DEFAULT_CATEGORIES in workers/src/policy.ts: used offline and before the first sync.
             categories: vec![
                 FilterCategory::Adult,
                 FilterCategory::Gambling,
                 FilterCategory::Malware,
                 FilterCategory::Drugs,
                 FilterCategory::Proxy,
+                FilterCategory::Dating,
+                FilterCategory::Violence,
             ],
             whitelisted_domains: Vec::new(),
             blacklisted_domains: Vec::new(),
@@ -458,6 +461,23 @@ mod tests {
         assert!(!at("2026-12-22T11:00:00Z"));
         assert!(!at("2026-12-23T03:00:00Z"));
         assert!(!at("2026-12-21T06:00:00Z"));
+    }
+
+    #[test]
+    fn offline_defaults_match_the_server() {
+        // workers/src/policy.ts DEFAULT_CATEGORIES. These apply with no config and before the first sync.
+        assert_eq!(
+            FilterConfig::safe_defaults().categories,
+            vec![
+                FilterCategory::Adult,
+                FilterCategory::Gambling,
+                FilterCategory::Malware,
+                FilterCategory::Drugs,
+                FilterCategory::Proxy,
+                FilterCategory::Dating,
+                FilterCategory::Violence,
+            ]
+        );
     }
 
     #[test]

@@ -87,7 +87,7 @@ From 0.4.0 on, PCs update themselves.
 - Someone able to edit or repack a Tor or VPN program can still hide it from these checks.
 - Uninstalling needs the internet, because the code is checked by the server.
 - If the PC loses power during a failed update, the old version is not put back by itself.
-- New site names cannot be looked up for a few seconds while an update restarts the filter. If a new version does not work, it takes about two minutes until the old one is back. Blocked sites stay blocked meanwhile.
+- While a normal update restarts the filter, new site names cannot be looked up for about ten seconds (8-11 s seen in the VM). If a new version does not work, the old one is back in about two to three minutes. Blocked sites stay blocked throughout.
 - Sleep and wake were not tested, because the virtual machine cannot sleep.
 
 ## 0.2.0 and older
