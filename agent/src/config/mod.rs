@@ -101,23 +101,28 @@ impl Schedule {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Why a site is blocked. A site on several lists is reported under the first of them here, so the order
+/// matters: most harmful first, general topics last. Malware leads because the public adult, gambling and
+/// social media lists repeat the whole malware list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum FilterCategory {
+    Malware,
     Adult,
     Gambling,
-    Malware,
-    SocialMedia,
-    Streaming,
-    Gaming,
     Drugs,
     Violence,
     Proxy,
     Dating,
     Chat,
+    SocialMedia,
+    Gaming,
+    Streaming,
     /// Blocked because it is a no-internet hour, not because of a list.
     OffHours,
     /// Blocked because only listed sites are allowed.
     NotListed,
+    /// On the manager's own list of blocked sites.
+    BlockedByManager,
 }
 
 fn on() -> bool {

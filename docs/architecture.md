@@ -130,16 +130,9 @@ DNS messages follow RFC 1035. Our parser handles:
 
 ### Blocklist manager
 
-Domains are stored in `HashSet<String>` collections, one per category:
+Domains are stored in `HashSet<String>` collections, one per category. A site on several lists is always reported under the first of these: Malware, Adult, Gambling, Drugs, Violence, Proxy, Dating, Chat, SocialMedia, Gaming, Streaming. Malware leads because the public adult, gambling and social media lists repeat the whole malware list. The order is that of `FilterCategory` in `agent/src/config/mod.rs`.
 
-```
-Adult       → HashSet { "example-adult.com", "another.com", ... }
-Gambling    → HashSet { "example-gambling.com", ... }
-Malware     → HashSet { "malware-domain.com", ... }
-SocialMedia → HashSet { ... }
-Gaming      → HashSet { ... }
-Custom      → HashSet { ... }
-```
+Three more reasons are not lists: `BlockedByManager` (the manager's own blocked sites), `OffHours` (no-internet hours) and `NotListed` ("Allowed sites only").
 
 **Public blocklists:** Until signed lists are published (see [Category lists](#category-lists)), the agent downloads blocklists from public sources:
 - **Steven Black hosts** — unified hosts, porn, gambling, social media variants
@@ -375,7 +368,7 @@ When a domain is blocked, the DNS resolver returns `127.0.0.1`. The browser then
 - Returns a branded page with:
   - Shield icon and "Access Blocked" header
   - The blocked domain name
-  - The category (Adult, Gambling, Malware, etc.)
+  - The category (Adult, Gambling, Malware, etc.), or "Blocked by the manager"
   - A timestamp
   - A **Request Unblock** link pointing to `filter.shalomkarr.com/request-unblock?domain=...`
   - A **Report a problem** form
