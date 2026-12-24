@@ -1033,6 +1033,10 @@ Setup makes the same signature and file checks before it installs anything.
 
 ### Making a release
 
+`.github/workflows/release.yml` builds a release on a clean GitHub machine: Actions, Release, Run workflow, on `main`. The first job tests, builds the programs and collects the lists. The second one signs them and checks the signatures with the public key in the repo. It needs the secret `UPDATE_SIGNING_KEY` (the key file in base64) in the environment `release`; without it the first job's files can be downloaded and signed by hand. With "publish" it makes a draft, never a public release.
+
+By hand:
+
 1. Raise `version` in the root `Cargo.toml` and build with `cargo build --locked --release --workspace`.
 2. Sign the folder: `target/release/release-sign sign <key file> target/release`.
 3. Add the signed category lists to the same release (see [Category lists](#category-lists)).

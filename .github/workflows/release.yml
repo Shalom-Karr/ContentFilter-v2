@@ -1,0 +1,89 @@
+name: Release
+
+# Builds a release on a clean machine. Start it by hand on main.
+# The signing key is only in the second job, which runs no build and no code of others.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Make a draft release when everything is signed and checked
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency: release
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: version
+        run: echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Unit tests
+        run: cargo test --locked --workspace
+      - name: Build the four programs and the signing tool
+        run: cargo build --locked --release --workspace
+      - name: Collect the category lists
+        run: cargo run --locked --release -p content-filter-agent --example build_lists out
+      - name: Put the release together
+        run: |
+          sort -u out/videos.txt out/music.txt > out/streaming.txt
+          cp target/release/{content-filter-agent,content-filter-watchdog,ShalomKarrFilterTray,ShalomKarrFilterSetup}.exe out/
+          if grep -alF 10.0.2.2 out/*.exe; then echo "A test address is built in"; exit 1; fi
+          mkdir tool && cp target/release/release-sign.exe tool/
+          sha256sum out/*
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned
+          path: |
+            out
+            tool
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: unsigned
+      - name: Sign
+        env:
+          KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if [ -z "$KEY" ]; then echo "The secret UPDATE_SIGNING_KEY is not set in the environment 'release'"; exit 1; fi
+          trap 'rm -f "$RUNNER_TEMP/key.p8"' EXIT
+          printf %s "$KEY" | base64 -d > "$RUNNER_TEMP/key.p8"
+          tool/release-sign.exe sign "$RUNNER_TEMP/key.p8" out "$VERSION"
+          tool/release-sign.exe lists "$RUNNER_TEMP/key.p8" out "$(date -u +%Y.%m.%d)"
+      - name: Check the signatures with the public key that the PCs have
+        run: |
+          printf '3076301006072a8648ce3d020106052b81040022036200%s' "$(tr -d '\r\n' < release/update-key.pub)" | xxd -r -p > pub.der
+          for file in update.json lists.json; do openssl dgst -sha384 -verify pub.der -keyform DER -signature "out/$file.sig" "out/$file"; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signed
+          path: out
+      - name: Draft release
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --draft --generate-notes out/*
