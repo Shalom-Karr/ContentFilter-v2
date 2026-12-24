@@ -208,13 +208,15 @@ The agent takes the lists from our signed channel: `lists.json` (version, and SH
 
 To publish new lists:
 
-1. `cargo run --release -p content-filter-agent --example build_lists <new folder>` collects them from the sources below and adds our own few sites from `blocklists/`. It stops if a list is suspiciously short; compare the counts it prints with last time.
+1. `cargo run --release -p content-filter-agent --example build_lists <new folder>` collects them from the sources below and adds our own few sites from `blocklists/`. It stops if a list is suspiciously short or blocks an everyday site (`MUST_OPEN` in `agent/src/dns/blocklist.rs`); compare the counts it prints with last time.
 2. `release-sign lists <key file> <folder> <year.month.day>`
 3. Upload every `.txt` file, `lists.json` and `lists.json.sig` to the latest GitHub release. Every later release needs them too, because PCs read from the latest one.
 
 | Category | Source |
 |---|---|
-| Adult, Gambling, Malware, Social media | StevenBlack hosts, OISD |
+| Adult | StevenBlack hosts (`porn-only`), OISD NSFW |
+| Gambling, Social media | StevenBlack hosts (`gambling-only`, `social-only`) |
+| Malware | HaGeZi threat intelligence feeds, medium |
 | Drugs | The Block List Project |
 | VPNs and proxies | HaGeZi |
 | Video and music, Games, Dating, Chat, Violence | UT1 blacklists, Université Toulouse Capitole, CC BY-SA 4.0 |

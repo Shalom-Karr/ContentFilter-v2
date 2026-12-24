@@ -47,7 +47,7 @@ impl Setting {
     }
 
     fn as_text(&self) -> Option<String> {
-        let units: Vec<u16> = self.data.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+        let units: Vec<u16> = self.data.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
         [REG_SZ.0, REG_MULTI_SZ.0].contains(&self.kind).then(|| decode(&units))
     }
 }

@@ -58,6 +58,7 @@
 - A report that the server refused was sent again forever. It is kept, with the reason, on the status page.
 - Commands behind a restart in the remote console were lost.
 - A file planted before the install, such as a category list with a high version, could keep the real one out. Setup now empties the data folder first, and the agent checks the signature of its lists every time it reads them.
+- Ordinary sites broke with the default settings, because the Adult, Gambling, Malware and Social media lists also held advertising and statistics sites such as Google Tag Manager. The lists now come from sources without them, and lists that block an everyday site can no longer be published.
 - Settings left by an earlier install won over a new activation.
 - Another program on port 80 could answer for the filter during an update. Setup now checks that the answer is the filter's.
 - Setup can no longer be run over an installed filter, which used up a key.

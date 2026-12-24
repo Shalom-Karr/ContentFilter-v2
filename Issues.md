@@ -40,7 +40,7 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 
 | # | Issue | Status |
 |---|---|---|
-| A1 | Admin could stop/disable/delete the services | DOING. sc stop/disable/delete/sdset all denied and killed processes recover (PROOF Run F). NOT yet PROTECTED: `takeown` on the data folder succeeded and the follow-through (grant+read+delete, program folder, registry keys, simultaneous/repeated kills, recovery timing, filtering-after-recovery) is untested. Encrypting the config and key for SYSTEM does not close this, because an administrator can run as SYSTEM. Next: rerun the harder admin.ps1 and record each gap |
+| A1 | Admin could stop/disable/delete the services | DOING. PROOF Run J: stop, disable, delete and new rights denied, all killed processes recover, and no blocked site opens meanwhile. GAP: after taking ownership an administrator can list, read and write the data folder and disable both services. That cannot be prevented without a driver; it is described as a limit |
 | A2 | Integrity check only logged a changed binary | DOING. Merged, unit tests only. Not run in the VM yet (5c13482) |
 | A3 | Heartbeat manual-reset events never reset | DOING. Merged, unit tests only. Not run in the VM yet (5c13482) |
 | A4 | No rollback if power is lost mid-update | DOING. Merged, unit tests only. Not run in the VM yet (8aaeda7) |
@@ -49,8 +49,8 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 | A7 | UDP open on ports other than 443 | DOING. Merged, unit tests only. Not run in the VM yet. Per-PC switch "Block unknown calls" |
 | A8 | SSH/IKEv2/L2TP blocked for everyone, no work-tools switch | DOING. Merged, unit tests only. Not run in the VM yet. Per-PC switch "Work tools" |
 | A9 | Seed malware list blocked security-research sites | DOING. List removed. PCs keep the old one until new signed lists are published |
-| A11 | Killing the agent opened every address known to a program until it ran again | DOING. Blocking rules now persistent, 1 test on the rules. The VM run with admin.ps1 before and after is still to do |
-| A12 | Nobody was told when the filter was killed | DOING. Watchdog notes it, dashboard alert after 3 in 5 minutes, 5 tests. Not yet seen on a PC |
+| A11 | Killing the agent opened every address known to a program until it ran again | DONE. PROOF Run J: a blocked site opened by address 57 of 57 times before and 0 of 57 after |
+| A12 | Nobody was told when the filter was killed | DONE. Watchdog notes it, dashboard alert after 3 in 5 minutes, 5 tests, seen in PROOF Run J |
 | A10 | Installer is one 1,523-line main.rs | DOING. Activation, Windows features, health check and browser policies have their own files. The rest is still in main.rs |
 
 ## Extension
@@ -124,4 +124,11 @@ Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and
 | V19 | Second look at the fixes: planted files, old settings before a new activation, a faked status, other products' proxy policies, setup run twice, ports taken at the start | DOING. A unit test for each that fails before. VM |
 | V20 | Not checked who owns DNS port 53 during an update; setup closed in its very last step can leave the tray entry or extension missing | TODO |
 | V18 | Checked and not a fault: the list of banks loads (it is in the signed release, and without it no page is read); a website cannot point its own name at this PC, because such answers are refused and tested; a new key for each block page certificate costs little and nothing is kept | WON'T |
+| V21 | Setup, which runs with full rights, could be made to delete files outside the data folder by swapping a planted folder for a link while it cleaned up | DONE, 1 test. The old way of cleaning up fails it. Never released. VM |
+| V22 | Default lists blocked Google Tag Manager, DoubleClick and Google Analytics | DONE for the lists, which are published with 0.5.0. 1 test, and a check before publishing |
+| V23 | If the agent is broken there is no internet, so the uninstall code cannot be checked | DOING |
+| V24 | Names that only an office's own DNS server knows do not open | DOING |
+| V25 | Page mirrors (translate.goog, web.archive.org) show blocked sites; three search engines have no safe search | DOING |
+| V26 | An allowed site on the same address as a blocked one opens that address | DOING. Looking at reading the site name from the connection, without a driver |
+| V27 | The watchdog trusts the agent file it finds when it starts. Changing it needs an administrator or another boot disk | TODO, low |
 | V12 | 60: one record per release | TODO with the 0.5.0 release |

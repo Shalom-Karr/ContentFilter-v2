@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use content_filter_agent::config::FilterCategory::*;
-use content_filter_agent::dns::blocklist::{category_filename, download_public_blocklists};
+use content_filter_agent::dns::blocklist::{category_filename, download_public_blocklists, wrongly_blocked};
 use content_filter_agent::inspect::{BANKS, BANKS_URL};
 
 /// A source that failed or was emptied must not reach PCs as a short list.
@@ -30,6 +30,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{name}: {count} sites");
         if count < FEWEST {
             return Err(format!("{name} is too short, do not publish these lists").into());
+        }
+        let wrong = if name == BANKS { Vec::new() } else { wrongly_blocked(&folder.join(name))? };
+        if !wrong.is_empty() {
+            return Err(format!("{name} blocks {}, do not publish these lists", wrong.join(", ")).into());
         }
         let _ = std::fs::remove_file(folder.join(name).with_extension("downloaded"));
     }

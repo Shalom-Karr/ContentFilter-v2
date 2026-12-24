@@ -127,7 +127,7 @@ pub(crate) fn create_and_write_dword(hive: HKEY, subkey: &str, value_name: &str,
 /// The text or number of a value. None if there is none, or it is of another type.
 pub(crate) fn read_string(hive: HKEY, subkey: &str, value_name: &str) -> Option<String> {
     let bytes = read(hive, subkey, value_name, RRF_RT_REG_SZ)?;
-    let text: Vec<u16> = bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let text: Vec<u16> = bytes.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect();
     Some(String::from_utf16_lossy(&text).trim_end_matches('\0').to_string())
 }
 

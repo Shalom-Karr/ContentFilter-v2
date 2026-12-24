@@ -292,21 +292,22 @@ pub fn category_filename(cat: FilterCategory) -> &'static str {
     }
 }
 
+/// The `-only` lists: the plain ones of the same name also hold thousands of advertising and statistics
+/// sites, and ordinary pages break without those.
 fn public_blocklist_urls(cat: FilterCategory) -> Vec<&'static str> {
     match cat {
         FilterCategory::Adult => vec![
-            "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn/hosts",
+            "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts",
             "https://nsfw.oisd.nl/domainswild",
         ],
         FilterCategory::Gambling => vec![
-            "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/gambling/hosts",
+            "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/gambling-only/hosts",
         ],
         FilterCategory::Malware => vec![
-            "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts",
-            "https://small.oisd.nl/domainswild",
+            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.medium-onlydomains.txt",
         ],
         FilterCategory::SocialMedia => vec![
-            "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/social/hosts",
+            "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/social-only/hosts",
         ],
         FilterCategory::Drugs => vec![
             "https://raw.githubusercontent.com/blocklistproject/Lists/master/drugs.txt",
@@ -445,9 +446,34 @@ fn extract_domain(line: &str) -> &str {
     domain.strip_prefix("*.").unwrap_or(domain)
 }
 
+/// Sites that no category may block, because half the web stops working or nobody would understand why.
+/// Checked before lists are published.
+pub const MUST_OPEN: [&str; 24] = [
+    "googletagmanager.com", "google-analytics.com", "doubleclick.net", "googleadservices.com", "googleapis.com", "gstatic.com",
+    "google.com", "bing.com", "microsoft.com", "windowsupdate.com", "office.com", "live.com", "apple.com", "icloud.com",
+    "cloudflare.com", "github.com", "amazonaws.com", "akamaihd.net", "wikipedia.org", "khanacademy.org", "nasa.gov",
+    "zoom.us", "paypal.com", "chase.com",
+];
+
+/// The sites of `MUST_OPEN` that a list file would block.
+pub fn wrongly_blocked(list: &Path) -> io::Result<Vec<&'static str>> {
+    let listed: HashSet<String> = parse_domain_file(list)?.into_iter().collect();
+    Ok(MUST_OPEN.into_iter().filter(|site| matcher::matches_any(site, |d| listed.contains(d))).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_that_blocks_an_everyday_site_is_noticed() {
+        let file = std::env::temp_dir().join(format!("filter-must-open-{}.txt", std::process::id()));
+        std::fs::write(&file, "0.0.0.0 bet.example\n0.0.0.0 www.googletagmanager.com\n").unwrap();
+        assert!(wrongly_blocked(&file).unwrap().is_empty(), "only a name under it");
+        std::fs::write(&file, "0.0.0.0 googletagmanager.com\n*.khanacademy.org\n").unwrap();
+        assert_eq!(wrongly_blocked(&file).unwrap(), ["googletagmanager.com", "khanacademy.org"]);
+        std::fs::remove_file(&file).unwrap();
+    }
 
     #[test]
     fn our_own_lists_leave_security_research_sites_alone() {

@@ -1282,9 +1282,9 @@ unsafe extern "system" fn wnd_proc(
                     show_screen(state, 2);
 
                     // Initialise step labels
-                    for i in 0..TOTAL_STEPS {
+                    for (i, label) in state.lbl_steps.iter().enumerate() {
                         let t = wide(&format!("     {}", step_name(i)));
-                        let _ = SetWindowTextW(state.lbl_steps[i], PCWSTR(t.as_ptr()));
+                        let _ = SetWindowTextW(*label, PCWSTR(t.as_ptr()));
                     }
                     SendMessageW(state.progress, PBM_SETPOS, WPARAM(0), LPARAM(0));
                     let _ = InvalidateRect(hwnd, None, true);

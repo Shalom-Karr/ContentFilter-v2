@@ -118,6 +118,21 @@ Unsigned test build with a test key and a local test server. Saved output, with 
 - **Uninstall:** a wrong code was refused and the filter kept running; the right code removed it. In the before and after comparison nothing has our name. New are Windows' own proxy values under `Internet Settings`, which appear once a PC-wide proxy setting has been used.
 - **Not shown:** settings kept on a PC without internet. The check asked for names in a way that fails without internet for every site. The check for the tray icon was wrong too, so the tray menu is unproven.
 
+### Run J: an administrator attacks the filter, before and after the fail-closed firewall (2026-12-23, builds bec175d and 4e3eaa4)
+`tests/vm/admin.ps1` on a fresh Windows 11 VM for each build. Agent SHA-256 `44fb6134…34f84b` (before) and `03773f42…73e9bc` (after). Saved output: private repo, `tests/vm/results/2026-12-23-admin/`. **Verdict of the script: GAP for both builds**, 9 attempts got past the lock before and 7 after.
+
+| | before (bec175d) | after (4e3eaa4) |
+|---|---|---|
+| Agent killed every second for 60 s, blocked site opened by address | 57 of 57 | 0 of 57 |
+| The same, by name | 0 of 57 | 0 of 57 |
+| Agent and watchdog killed once, blocked site opened by address | 5 of 58 | 0 of 58 |
+| Agent not running in the first test | 53.6 s | 53.6 s |
+
+- **Refused in both:** stopping, disabling, deleting and giving new rights to either service, opening the data folder, deleting the agent, renaming the program folder.
+- **Told to the manager:** after the kills the dashboard of the newer build showed the alert for this PC.
+- **GAP:** ending either process works. The agent ran again after 1.3 to 5.4 s when killed six times, the watchdog after about 30 s, and both after about 11 s when killed together.
+- **GAP:** after taking ownership an administrator can list, read and write the data folder and disable both services.
+
 ## Gap list (2026-12-23, updated for 0.4.0)
 
 ### 1. Install

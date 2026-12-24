@@ -124,6 +124,9 @@ fn running(name: &str) -> Option<ServiceStatus> {
     service(name).ok().flatten().filter(|status| status.current_state == ServiceState::Running)
 }
 
+/// Numbers in one row of the table below.
+const ROW: usize = size_of::<MIB_TCPROW_OWNER_PID>() / 4;
+
 /// Process numbers of the programs that wait for connections on this address of this PC.
 fn listeners(address: (Ipv4Addr, u16)) -> Vec<u32> {
     let mut size = 0;
@@ -135,9 +138,9 @@ fn listeners(address: (Ipv4Addr, u16)) -> Vec<u32> {
             continue;
         }
         let Some((count, rows)) = table.split_first() else { break };
-        let rows = rows.chunks_exact(size_of::<MIB_TCPROW_OWNER_PID>() / 4).take(*count as usize);
+        let rows = rows.as_chunks::<ROW>().0.iter().take(*count as usize);
         // State, address and port here, address and port there, process.
-        let here = |row: &&[u32]| (Ipv4Addr::from(row[1].to_ne_bytes()), u16::from_be(row[2] as u16)) == address;
+        let here = |row: &&[u32; ROW]| (Ipv4Addr::from(row[1].to_ne_bytes()), u16::from_be(row[2] as u16)) == address;
         return rows.filter(here).map(|row| row[5]).collect();
     }
     Vec::new()
