@@ -70,8 +70,9 @@ fn apply(folder: &Path, version: &str) -> Result<(), String> {
     }
 
     let result = swap(folder).and_then(|()| {
-        start();
+        // Before the start, because Windows can take a minute to give up on a program that hangs.
         let begun = Instant::now();
+        start();
         while begun.elapsed() < HEALTHY_WITHIN {
             thread::sleep(Duration::from_secs(3));
             if is_healthy(version) {
