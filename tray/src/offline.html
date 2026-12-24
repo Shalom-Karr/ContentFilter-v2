@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ShalomKarr Filter</title>
+<style>
+  :root { color-scheme:light dark; --bg:#fff; --text:#565e64; --bad:#b91c1c; --bad-bg:#fef2f2; --accent:#1d4ed8; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#1e293b; --text:#94a3b8; --bad:#fca5a5; --bad-bg:#3b1717; --accent:#93c5fd; } }
+  * { margin:0; box-sizing:border-box; }
+  body { font:14px/1.45 'Segoe UI', sans-serif; background:var(--bg); color:var(--text); }
+  main { display:flex; gap:12px; padding:16px 20px; background:var(--bad-bg); }
+  svg { flex:none; width:36px; height:36px; fill:none; stroke:var(--bad); stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round; }
+  h1 { font-size:20px; line-height:1.3; color:var(--bad); }
+  a { display:inline-block; margin-top:8px; padding:12px 0; font-weight:600; color:var(--accent); }
+</style>
+</head>
+<body>
+<main role="alert">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 4 5.5v6c0 4.9 3.4 8.7 8 10 4.6-1.3 8-5.1 8-10v-6zM12 7.5v5M12 15.8v.1"/></svg>
+  <div>{message}</div>
+</main>
+</body>
+</html>

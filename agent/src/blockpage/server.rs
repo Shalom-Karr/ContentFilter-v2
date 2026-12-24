@@ -1,6 +1,8 @@
-use std::sync::Arc;
-use std::time::Duration;
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::watch;
@@ -13,12 +15,16 @@ use crate::pause::PauseManager;
 use crate::report;
 use crate::shared_config::SharedConfig;
 use crate::sync::http_client;
+use crate::update;
 
 const BLOCK_PAGE_HTML: &str = include_str!("page.html");
 const STATUS_PAGE_HTML: &str = include_str!("status.html");
 
 const MAX_REQUEST: usize = 64 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// Someone waits for the answer.
+const UPDATE_LOOK_TIMEOUT: Duration = Duration::from_secs(15);
+const UPDATE_LOOK_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 pub async fn run(
     shared: Arc<SharedConfig>,
@@ -112,6 +118,12 @@ async fn respond(
         ("POST", "/api/verify-pin") => handle_verify_pin(request, config),
         ("POST", "/api/pause") => handle_pause(request, config, pause).await,
         ("GET", "/api/pause-status") => handle_pause_status(raw_path, shared, pause).await,
+        // By address only: a site that makes its own name lead to this PC could read the answer under that name.
+        ("GET", "/api/status") if is_this_pc(request) => {
+            let server_answered = *super::SERVER_ANSWERED.lock().unwrap();
+            json_response(200, &status_facts(shared, pause, server_answered).await.to_string())
+        }
+        ("POST", "/api/check-update") if is_this_pc(request) => handle_check_update().await,
         // Turning the filter back on needs no PIN.
         ("POST", "/api/resume") => {
             pause.cancel_pause().await;
@@ -247,16 +259,81 @@ async fn handle_pause(request: &str, config: &FilterConfig, pause: &PauseManager
 }
 
 async fn handle_pause_status(path: &str, shared: &SharedConfig, pause: &PauseManager) -> String {
+    json_response(200, &pause_facts(path, shared, pause).await.to_string())
+}
+
+/// For the status page. Settings are described, and no site, program, token or PIN is named: everyone who uses the
+/// PC can open that page.
+async fn status_facts(shared: &SharedConfig, pause: &PauseManager, server_answered: Option<DateTime<Utc>>) -> serde_json::Value {
+    let config = &*shared.current();
+    let mut facts = pause_facts("", shared, pause).await;
+    let more = serde_json::json!({
+        "linked": !config.device_token.is_empty(),
+        "paused_until": pause.paused_until().await,
+        "server_answered": server_answered,
+        "categories": config.categories,
+        "whitelist_only": config.whitelist_only,
+        "safe_search": config.safe_search,
+        "schedules": config.schedules,
+        "utc_offset_minutes": config.utc_offset_minutes,
+        "off_hours": config.is_off_hours(Utc::now()),
+    });
+    if let (Some(facts), serde_json::Value::Object(more)) = (facts.as_object_mut(), more) {
+        facts.extend(more);
+    }
+    facts
+}
+
+async fn handle_check_update() -> String {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    if !may_look_again(&mut LAST.lock().unwrap(), Instant::now()) {
+        return json_response(200, r#"{"result":"wait"}"#);
+    }
+    let client = crate::dns::download_client(UPDATE_LOOK_TIMEOUT);
+    let newest = async { update::fetch_release(&client).await.ok().map(|release| release.version) };
+    let result = look_for_update(newest, UPDATE_LOOK_TIMEOUT, update::failed_recently, update::is_unfinished).await;
+    if result == "installing" {
+        super::UPDATE_ASKED.notify_one();
+    }
+    json_response(200, &serde_json::json!({ "result": result }).to_string())
+}
+
+fn may_look_again(last: &mut Option<Instant>, now: Instant) -> bool {
+    let may = last.is_none_or(|last| now.duration_since(last) >= UPDATE_LOOK_INTERVAL);
+    if may {
+        *last = Some(now);
+    }
+    may
+}
+
+/// Says "installing" only when `update` will take the version too.
+async fn look_for_update(
+    newest: impl Future<Output = Option<String>>,
+    limit: Duration,
+    undone: impl Fn(&str) -> bool,
+    unfinished: impl Fn() -> bool,
+) -> &'static str {
+    match tokio::time::timeout(limit, newest).await {
+        Ok(Some(version)) if !filter_release::is_newer(&version, filter_release::VERSION) => "newest",
+        Ok(Some(_)) if unfinished() => "unfinished",
+        Ok(Some(version)) if undone(&version) => "undone",
+        Ok(Some(_)) => "installing",
+        Ok(None) | Err(_) => "failed",
+    }
+}
+
+async fn pause_facts(path: &str, shared: &SharedConfig, pause: &PauseManager) -> serde_json::Value {
     let config = &*shared.current();
     let active = pause.is_paused().await;
     // Any program can look a site up, so the answer tells nothing new. Null when it is not known.
     let site = path.split_once("?site=").map(|(_, site)| report::site_name(site)).filter(|site| !site.is_empty());
     let blocked = site.and_then(|site| shared.is_blocked(&site)).map(|blocked| blocked && !active);
     let remaining = pause.remaining_seconds().await;
-    let resp = serde_json::json!({
+    serde_json::json!({
         "paused": active,
         "remaining_seconds": remaining,
         "watch_only": config.watch_only,
+        "ready": shared.is_blocked("example.com").is_some(),
         "inspecting": crate::inspect::is_active(),
         "device_id": config.device_id,
         "version": filter_release::VERSION,
@@ -269,8 +346,7 @@ async fn handle_pause_status(path: &str, shared: &SharedConfig, pause: &PauseMan
         } else {
             0
         },
-    });
-    json_response(200, &resp.to_string())
+    })
 }
 
 /// Saved here first, so it also works without internet. The log upload sends it.
@@ -301,9 +377,15 @@ async fn handle_request_unblock(request: &str, config: &FilterConfig) -> String 
         Err(_) => return json_response(400, r#"{"error":"invalid request"}"#),
     };
 
+    // People paste whole addresses, and the rest of one can say who someone is.
+    let domain = report::site_name(&req.domain);
+    if domain.is_empty() {
+        return json_response(400, r#"{"error":"not a site"}"#);
+    }
+
     let url = format!("{}/api/devices/unblock-request", config.api_endpoint);
     let payload = serde_json::json!({
-        "domain": req.domain,
+        "domain": domain,
         "reason": req.reason,
     });
 
@@ -489,6 +571,101 @@ mod tests {
         lists.set_watch_only(false);
         pause.activate_pause(5).await.unwrap();
         assert_eq!(ask("?site=bet.example").await, Some(false));
+    }
+
+    #[tokio::test]
+    async fn the_status_page_gets_facts_but_no_secrets_and_a_website_gets_neither() {
+        let config = FilterConfig {
+            device_token: "token-for-tests".into(),
+            pin_hash: Some("hash-for-tests".into()),
+            account_id: "account-for-tests".into(),
+            blacklisted_domains: vec!["bet.example".into()],
+            whitelisted_domains: vec!["school.example".into()],
+            blocked_apps: vec!["game.exe".into()],
+            schedules: vec![crate::config::Schedule { days: (0..7).collect(), start: 0, end: 1440 }],
+            ..FilterConfig::safe_defaults()
+        };
+        let (shared, pause, cache) = (SharedConfig::new(config), PauseManager::new(), BlockedDomainCache::new());
+        cache.record("bet.example", FilterCategory::Gambling);
+        let get = |host: &str| format!("GET /api/status HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        let reply = respond(&get("127.0.0.1"), &shared, &pause, &cache).await;
+        for secret in ["for-tests", "bet.example", "school.example", "game.exe"] {
+            assert!(!reply.contains(secret), "{secret}: {reply}");
+        }
+        assert!(!reply.to_ascii_lowercase().contains("access-control"), "{reply}");
+        let facts: serde_json::Value = serde_json::from_str(extract_body(&reply)).unwrap();
+        assert_eq!((&facts["linked"], &facts["ready"], &facts["off_hours"]), (&true.into(), &false.into(), &true.into()));
+        assert!(facts["paused_until"].is_null() && facts["categories"].to_string().contains("Gambling"));
+        shared.set_lists(Arc::new(crate::dns::Manager::new()));
+        pause.activate_pause(5).await.unwrap();
+        let facts = status_facts(&shared, &pause, Some(Utc::now())).await;
+        assert!(facts["ready"] == true && facts["paused_until"].is_string() && facts["server_answered"].is_string());
+
+        assert!(respond(&get("evil.example"), &shared, &pause, &cache).await.contains("Access Blocked"));
+    }
+
+    #[tokio::test]
+    async fn a_website_cannot_start_an_update_check() {
+        let (shared, pause, cache) = (SharedConfig::new(FilterConfig::safe_defaults()), PauseManager::new(), BlockedDomainCache::new());
+        for (host, origin) in [("127.0.0.1", "https://evil.example"), ("evil.example", "http://evil.example"), ("127.0.0.1", "null")] {
+            let request = format!(
+                "POST /api/check-update HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\n\r\n{{}}"
+            );
+            let reply = respond(&request, &shared, &pause, &cache).await;
+            assert!(!reply.contains(r#""result""#), "{host} {origin}: {reply}");
+        }
+    }
+
+    #[test]
+    fn the_page_says_who_to_ask_before_it_offers_a_pin_field() {
+        let at = |text: &str| STATUS_PAGE_HTML.find(text).expect(text);
+        assert!(at("Pausing needs a PIN. Ask the person who manages this PC.") < at(r#"id="have-pin""#));
+        assert!(at(r#"id="have-pin""#) < at(r#"<form id="pause" hidden>"#));
+    }
+
+    #[test]
+    fn updates_are_looked_for_at_most_every_ten_minutes() {
+        let (mut last, start) = (None, Instant::now());
+        let minutes = |m: u64| start + Duration::from_secs(m * 60);
+        assert!(may_look_again(&mut last, start));
+        assert!(!may_look_again(&mut last, minutes(9)));
+        assert!(may_look_again(&mut last, minutes(10)), "a refused try must not start the time again");
+        assert!(!may_look_again(&mut last, minutes(19)));
+    }
+
+    #[tokio::test]
+    async fn an_update_is_only_promised_when_it_will_be_installed() {
+        let look = |version: Option<&'static str>, undone: bool, unfinished: bool| {
+            look_for_update(async move { version.map(String::from) }, Duration::from_secs(5), move |_| undone, move || unfinished)
+        };
+        assert_eq!(look(Some(filter_release::VERSION), false, false).await, "newest");
+        assert_eq!(look(Some("0.0.1"), false, false).await, "newest");
+        assert_eq!(look(Some("99.0.0"), false, false).await, "installing");
+        assert_eq!(look(Some("99.0.0"), true, false).await, "undone");
+        assert_eq!(look(Some("99.0.0"), false, true).await, "unfinished");
+        assert_eq!(look(None, false, false).await, "failed");
+        let hangs = look_for_update(std::future::pending(), Duration::from_millis(20), |_| false, || false);
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), hangs).await, Ok("failed"));
+    }
+
+    #[tokio::test]
+    async fn only_the_name_of_a_site_is_asked_for() {
+        let config = FilterConfig { api_endpoint: "http://127.0.0.1:9".into(), ..FilterConfig::safe_defaults() };
+        let ask = |domain: &str| format!("POST / HTTP/1.1\r\n\r\n{{\"domain\":\"{domain}\"}}");
+        assert!(handle_request_unblock(&ask("my homework"), &config).await.contains("not a site"));
+        assert!(handle_request_unblock(&ask("https://news.example/avery?id=1"), &config).await.contains("backend unreachable"));
+
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = FilterConfig { api_endpoint: format!("http://{}", server.local_addr().unwrap()), ..config };
+        let request = ask("https://news.example/avery?id=1");
+        let answer = async {
+            let (mut stream, _) = server.accept().await.unwrap();
+            let sent = read_request(&mut stream).await.unwrap();
+            stream.write_all(json_response(200, "{}").as_bytes()).await.unwrap();
+            sent
+        };
+        let (reply, sent) = tokio::join!(handle_request_unblock(&request, &config), answer);
+        assert!(reply.contains("submitted") && sent.contains(r#""domain":"news.example""#) && !sent.contains("avery"), "{sent}");
     }
 
     #[tokio::test]

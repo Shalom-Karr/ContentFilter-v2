@@ -9,7 +9,7 @@ Windows content filter. Rust programs run on the PC. A Cloudflare Worker and a d
 | `agent/` | Main service: DNS, firewall (WFP), page checking, sync, updates |
 | `watchdog/` | Second service, restarts the agent |
 | `installer/` | Win32 setup and uninstaller. Also applies updates and rolls them back |
-| `tray/` | Tray icon |
+| `tray/` | Tray icon and desktop window (WebView2) |
 | `release/` | Signed release format, the `release-sign` tool, the public key |
 | `workers/` | API: TypeScript on Workers and D1. Migrations in `workers/migrations/` |
 | `dashboard/` | Static pages, vanilla JS, no build step |
@@ -54,7 +54,7 @@ npx --prefix workers wrangler dev
 
 - **Rust flags:** `.cargo/config.toml` sets `crt-static`. Setting `RUSTFLAGS` replaces it, so repeat the flag.
 - **Names inside programs:** release builds contain source paths. Build with `CARGO_HOME` and the target folder in a neutral place, then search the programs for your user name before publishing.
-- **Test builds** set `FILTER_SERVER`, `FILTER_DOWNLOADS` and `FILTER_UPDATE_KEY` at compile time. A release build must have none of them set.
+- **Test builds** set `FILTER_SERVER`, `FILTER_DOWNLOADS`, `FILTER_PAGE` and `FILTER_UPDATE_KEY` at compile time. A release build must have none of them set.
 - **The agent's own downloads** must not go through the filter's rules, or "Allowed sites only" stops updates for good.
 - **Every GitHub release** needs the four programs, `update.json`, `lists.json`, both `.sig` files and all list `.txt` files. PCs read from the latest release.
 - **Pushing does not deploy.** Back up the live database, apply migrations, then run `npx --prefix workers wrangler deploy` from the repo root.

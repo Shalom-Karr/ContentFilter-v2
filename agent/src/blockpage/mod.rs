@@ -4,12 +4,25 @@ pub mod tls;
 
 pub use server::run;
 
+use std::sync::Mutex;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tracing::{error, info};
 
 const BIND_RETRY: Duration = Duration::from_secs(5);
+
+/// Someone pressed "Check for updates" on the status page, and there is one to install.
+pub static UPDATE_ASKED: Notify = Notify::const_new();
+
+static SERVER_ANSWERED: Mutex<Option<DateTime<Utc>>> = Mutex::new(None);
+
+/// Called when the dashboard's server answered, so the status page can say when that was.
+pub fn server_answered() {
+    *SERVER_ANSWERED.lock().unwrap() = Some(Utc::now());
+}
 
 /// Waits for as long as another program has the port, and says so once.
 async fn listen(address: &str, retry: Duration) -> TcpListener {

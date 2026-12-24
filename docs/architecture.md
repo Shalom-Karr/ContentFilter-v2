@@ -16,7 +16,7 @@ It was built from scratch in Rust and TypeScript, so its Windows programs need n
 |-----------|----------|------|
 | `content-filter-agent.exe` | Rust (async, tokio) | Main filtering engine — DNS, WFP, process monitor, block page (HTTP + TLS), config hot-reload, logging |
 | `content-filter-watchdog.exe` | Rust (std threads) | Starts the agent when it stops, replaces it when it hangs, and puts back a changed agent file or hosts file |
-| `ShalomKarrFilterTray.exe` | Rust (Win32) | System tray app — status display, dashboard shortcut, uninstall |
+| `ShalomKarrFilterTray.exe` | Rust (Win32, WebView2) | Tray icon and desktop window: status, requests, dashboard, uninstall |
 | Cloudflare Worker | TypeScript | Remote API + dashboard at `filter.shalomkarr.com` — device management, config sync, blocklists, admin/account pages |
 | `ShalomKarrFilterSetup.exe` | Rust (Win32 GUI) | Installer/uninstaller — activation key, service install, Add/Remove Programs, blocklist seeding |
 | Browser Extension | JavaScript (MV3) | Filter status and unblock requests in Chromium browsers and Firefox. Does not install by itself on a home PC yet |
@@ -341,7 +341,7 @@ Most work goes through the Windows API. These places still start a Windows progr
 | `reg` | Setup: uninstall entry, tray start, browser policies | Can only be tested by changing a PC's registry, and would gain nothing |
 | `dism` | Setup: Windows features | The API is a separate library that is loaded at run time, for no gain |
 | `taskkill` | Setup: the tray, and a service that does not stop by itself | Only used after a normal stop failed, or for the tray |
-| `cmd` | Setup: deletes the install folder after setup has closed. Tray: opens a web page | A program cannot delete itself. Opening a page has no risk |
+| `cmd` | Setup: deletes the install folder after setup has closed | A program cannot delete itself |
 | `icacls` | `release-sign`: the private key file | Runs only on the PC where releases are signed |
 
 ---
@@ -979,11 +979,13 @@ Keep the private key off GitHub and in more than one safe place. Without it, ins
 
 ## System Tray App
 
-`ShalomKarrFilterTray.exe` is a lightweight Win32 app (no runtime) that sits in the system tray:
+`ShalomKarrFilterTray.exe` is a small Win32 app. It asks `/api/pause-status` every 5 seconds and shows the state in its icon and menu.
 
-- **Context menu:** status, a line when web pages are checked, Status and pause, Report a problem, Open Dashboard, Uninstall, Exit
-- **Status and pause:** Opens `http://127.0.0.1/`. If the agent does not answer, shows whether the two services run
-- **Dashboard shortcut:** Opens `filter.shalomkarr.com/admin` in default browser
+- **Status window:** a left click opens `http://127.0.0.1/` in WebView2, which is part of Windows 11. The page gets no way into the program: no host objects, messages, downloads or developer tools, and no other site opens in it. If the filter does not answer, the window says so and tries again. Without WebView2 the page opens in the default browser
+- **Pausing:** the page says first that it needs a PIN from the person who manages the PC. The PIN field is the second step
+- **Manage this PC:** the dashboard in a second window with its own private profile. The sign-in is gone when the window closes. Someone who uses the same Windows account could still record what the manager types
+- **`GET /api/status`:** for that page. Adds categories, no-internet hours and the last contact with the server to the state, never sites, programs, tokens or the PIN hash. `POST /api/check-update` looks at most once in 10 minutes, waits 15 seconds, and does not promise a version that was undone in the last day. Both answer only to `127.0.0.1` and `localhost`, so a website cannot read or start them
+- **Left behind by uninstall:** `%LOCALAPPDATA%\ShalomKarr Filter`, with the window's place on the screen and WebView2's own files
 - **Auto-start:** Registered in `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` by installer
 
 ---
@@ -1088,6 +1090,6 @@ Each line can be checked in the code. Other filters were not measured, so there 
 | **Settings file** | In a folder only SYSTEM can open, and encrypted by Windows | `agent/src/secret.rs`, `agent/src/lockdown.rs` |
 | **Block page** | On the PC itself, with dark mode and pausing by PIN | `agent/src/blockpage/` |
 | **Server** | Cloudflare Workers and D1. The source is in this repository | `workers/` |
-| **Size** | Agent 11.3 MB, watchdog 0.6 MB, tray 0.3 MB, setup 5.5 MB (build of 2026-12-23) | |
+| **Size** | Agent 11.3 MB, watchdog 0.6 MB, tray 0.5 MB, setup 5.5 MB (build of 2026-12-23) | |
 
 Memory use has not been measured.

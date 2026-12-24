@@ -35,7 +35,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Web Page Checking** — Optional and off by default. Opens HTTPS pages in managed browsers so single pages and file types (video, audio, pictures, programs) can be blocked. Banking, government and other private sites are not read, and page content is not saved
 - **Signed Updates** — Checks every 6 hours by itself, or at once for one, several or all PCs from the dashboard; installs only releases signed with our key, and puts the old version back if the new one does not block, or does not reach our server
 - **Status Page on the PC** — `http://127.0.0.1/`, also in the Start Menu and tray: filter status, device ID, whether web pages are checked, and pausing with the PIN
-- **System Tray App** — Shows filter status and opens the status page, dashboard or uninstaller; starts at login
+- **Desktop Window and Tray Icon** — Click the icon to see whether the filter is on, ask for a site to be opened, report a problem, or pause with the PIN. The icon shows on, paused, partly working and not protected. "Manage this PC" opens the dashboard and forgets the sign-in when it closes
 - **Browser Extension** — Shows whether the filter on this PC is on or paused, and asks for a blocked site to be opened. **It does not install by itself on a home PC yet:** Chrome, Edge and Firefox refuse it until it is in their stores or signed by Mozilla. The filter works without it. See [Browser Extension](docs/architecture.md#browser-extension)
 - **Admin Dashboard** — Web UI at filter.shalomkarr.com/admin with device management, PIN config, activity logs, unblock request review. It shows what each PC itself reported: settings applied, paused, or a problem. A removed PC keeps its history and can still be uninstalled with a code
 - **Role-Based Access** — Super Admin + IT Partners (manually approved sub-admins who manage their own devices)
@@ -104,7 +104,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 | **workers** | TypeScript (Cloudflare Workers + D1) | REST API, device management, PIN/pause, IT partner approval, uninstall codes |
 | **dashboard** | HTML/CSS/JS | Admin UI — device config, partner management, activity logs, unblock requests |
 | **block page** | HTML/CSS/JS | Embedded in agent binary; served on 127.0.0.1:80 |
-| **tray** | Rust (Win32) | System tray app — status display, dashboard link, uninstall |
+| **tray** | Rust (Win32, WebView2) | Tray icon and desktop window: status, requests, dashboard, uninstall |
 | **installer** | Rust (Win32) | Setup, update and uninstall program |
 | **release** | Rust | Signs releases and category lists; checks the signatures |
 | **extension** | JavaScript (MV3) | Browser extension for Chromium browsers and Firefox — filter status, unblock requests |
@@ -171,7 +171,10 @@ ContentFilter-v2/
 ├── tray/
 │   ├── Cargo.toml                      # System tray binary crate
 │   └── src/
-│       └── main.rs                     # Win32 Shell_NotifyIcon tray app
+│       ├── main.rs                     # Tray icon and its menu
+│       ├── window.rs                   # The two windows (WebView2)
+│       ├── icon.rs                     # Draws the icon for each state
+│       └── offline.html                # Shown when the filter does not answer
 ├── extension/
 │   ├── manifest.json                   # Chrome/Edge MV3 manifest
 │   ├── background.js                   # Badge, updated once a minute

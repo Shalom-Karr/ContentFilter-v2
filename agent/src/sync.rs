@@ -235,7 +235,7 @@ pub async fn run(
         tokio::select! {
             result = sync_once(&client, &shared, &pause, &blocked, &mut last_pause, &mut console_until) => {
                 match result {
-                    Ok(()) => answered = Instant::now(),
+                    Ok(()) => { answered = Instant::now(); crate::blockpage::server_answered(); }
                     Err(e) => {
                         warn!("Policy sync failed, keeping last known policy: {e}");
                         if let Some(config) = without_server(&shared.current(), answered.elapsed()) {

@@ -22,6 +22,7 @@
 
 - **Watch-only mode.** One switch per PC. It blocks nothing and lists what would have been blocked, for finding wrong blocks on a new PC. Only the manager can turn it on, in the dashboard. The dashboard, the PC's status page and the tray say the PC is not protected.
 - **Report a problem** on the block page, the status page and the tray. Reports wait on the PC while there is no internet. The manager sees them under Problem Reports.
+- **A desktop window.** The tray icon opens it. It shows whether the filter is on and what is blocked, and has buttons to ask for a site, report a problem, pause and look for updates. Pausing says first that it needs a PIN from the person who manages the PC. "Manage this PC" opens the dashboard and forgets the sign-in when it closes. Tested against a stand-in for the filter, not yet in a VM.
 - **Work tools** and **Block unknown calls**: two switches per PC, both off at first. The first allows SSH and work VPNs, the second also blocks programs that connect without looking up a name.
 - **Ended by force.** The manager sees when someone ends the filter on a PC, and gets an alert on the dashboard after three times within five minutes.
 - **Presets** for a child, teen, adult or work PC, when adding a PC or later. They fill in the categories, safe search, allowed sites and no-internet hours, and show every setting before it is saved. The child preset opens only a list of learning sites, which you can change.

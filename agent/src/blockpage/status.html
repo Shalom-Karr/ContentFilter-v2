@@ -5,164 +5,345 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ShalomKarr Filter</title>
 <style>
-  :root { --bg:#f8f9fa; --card:#fff; --text:#1a1a2e; --muted:#565e64; --accent:#1d4ed8; --on:#fff; --good:#166534; --good-bg:#f0fdf4; --warn:#92400e; --warn-bg:#fffbeb; --bad:#b91c1c; --bad-bg:#fef2f2; --border:#d1d5db; }
+  :root { color-scheme:light dark; --bg:#f8f9fa; --card:#fff; --text:#1a1a2e; --muted:#565e64; --accent:#1d4ed8; --tint:#eff6ff; --on:#fff; --good:#166534; --good-bg:#f0fdf4; --warn:#92400e; --warn-bg:#fffbeb; --bad:#b91c1c; --bad-bg:#fef2f2; --border:#d1d5db; }
   @media (prefers-color-scheme: dark) {
-    :root { --bg:#0f172a; --card:#1e293b; --text:#f1f5f9; --muted:#94a3b8; --accent:#93c5fd; --on:#0f172a; --good:#86efac; --good-bg:#14291f; --warn:#fcd34d; --warn-bg:#2b2413; --bad:#fca5a5; --bad-bg:#3b1717; --border:#334155; }
+    :root { --bg:#0f172a; --card:#1e293b; --text:#f1f5f9; --muted:#94a3b8; --accent:#93c5fd; --tint:#24344d; --on:#0f172a; --good:#86efac; --good-bg:#14291f; --warn:#fcd34d; --warn-bg:#2b2413; --bad:#fca5a5; --bad-bg:#3b1717; --border:#334155; }
   }
   * { margin:0; padding:0; box-sizing:border-box; }
-  body { font-family:'Segoe UI', system-ui, sans-serif; background:var(--bg); color:var(--text); min-height:100vh; display:flex; align-items:center; justify-content:center; padding:16px; }
+  body { font:14px/1.45 'Segoe UI', system-ui, sans-serif; background:var(--bg); color:var(--text); min-height:100vh; display:flex; align-items:center; justify-content:center; padding:16px; }
   main { width:100%; max-width:480px; background:var(--card); border:1px solid var(--border); border-radius:16px; overflow:hidden; }
-  header { padding:24px; background:var(--good-bg); }
-  header.paused { background:var(--warn-bg); }
-  h1 { font-size:20px; color:var(--good); }
-  .paused h1 { color:var(--warn); }
-  header p, .hint { color:var(--muted); font-size:14px; margin-top:4px; }
-  section { padding:16px 24px 24px; }
-  dl { font-size:14px; }
-  dl div { display:flex; justify-content:space-between; gap:16px; padding:12px 0; border-bottom:1px solid var(--border); }
-  dt { color:var(--muted); }
-  dd { font-weight:600; text-align:right; overflow-wrap:anywhere; }
-  h2 { font-size:16px; margin:24px 0 12px; }
+  svg { width:20px; height:20px; flex:none; fill:none; stroke:currentColor; stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round; }
+  header { padding:16px 20px; background:var(--good-bg); --tone:var(--good); }
+  header.warn { background:var(--warn-bg); --tone:var(--warn); }
+  header.bad { background:var(--bad-bg); --tone:var(--bad); }
+  .state { display:flex; gap:12px; }
+  .state svg { width:36px; height:36px; color:var(--tone); }
+  h1 { font-size:20px; line-height:1.3; color:var(--tone); }
+  header p, header li, .hint, small { color:var(--muted); }
+  header ul { margin:8px 0 0 48px; padding-left:16px; }
+  section { padding:8px 20px 16px; }
+  .action { display:flex; align-items:center; gap:12px; min-height:52px; margin:0 -8px; padding:6px 8px; width:calc(100% + 16px); font:inherit; text-align:left; text-decoration:none; color:inherit; background:none; border:0; border-radius:8px; cursor:pointer; }
+  .action:hover, .action[aria-expanded=true] { background:var(--tint); }
+  .action svg { color:var(--accent); }
+  .action strong, .action small { display:block; }
+  .action strong { font-weight:600; }
+  small { font-size:12px; }
+  .panel { padding:4px 0 12px 32px; }
   .fields { display:flex; gap:12px; }
-  label { flex:1; min-width:0; font-size:14px; }
-  input, select { display:block; width:100%; height:44px; margin-top:4px; padding:0 12px; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--border); border-radius:8px; }
-  button { width:100%; min-height:44px; margin-top:12px; font:inherit; font-weight:600; color:var(--on); background:var(--accent); border:0; border-radius:8px; cursor:pointer; }
-  button:disabled { opacity:.6; }
-  #message { min-height:20px; margin-top:8px; font-size:14px; color:var(--bad); }
-  textarea { display:block; width:100%; margin-top:4px; padding:8px 12px; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--border); border-radius:8px; resize:vertical; }
-  #report label { display:block; margin-bottom:12px; }
-  #report-done { margin-top:8px; font-size:14px; overflow-wrap:anywhere; }
-  .second { color:var(--accent); background:none; border:1px solid var(--accent); }
-  header.off { background:var(--bad-bg); }
-  .off h1 { color:var(--bad); }
+  label { display:block; flex:1; min-width:0; margin-bottom:12px; }
+  input, select, textarea { display:block; width:100%; height:44px; margin-top:4px; padding:0 12px; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--border); border-radius:8px; }
+  textarea { height:auto; padding:8px 12px; resize:vertical; }
+  .main { width:100%; min-height:44px; font:inherit; font-weight:600; color:var(--on); background:var(--accent); border:0; border-radius:8px; cursor:pointer; }
+  header .main { margin-top:12px; }
+  .panel .hint + .main { margin-top:12px; }
+  button:disabled { opacity:.6; cursor:default; }
+  .link { min-height:44px; padding:0; font:inherit; font-weight:600; color:var(--accent); background:none; border:0; cursor:pointer; }
+  dd .link { margin:-12px 0; padding-left:12px; }
+  #pause { margin-top:8px; }
+  #needs-pin:focus { outline:none; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .said { overflow-wrap:anywhere; }
+  .said:not(:empty) { margin-top:8px; }
+  .wrong { color:var(--bad); }
+  dl { margin-top:8px; border-top:1px solid var(--border); font-size:13px; }
+  dl div { display:flex; justify-content:space-between; gap:16px; padding:8px 0; border-bottom:1px solid var(--border); }
+  dt { flex:none; color:var(--muted); }
+  dd { font-weight:600; text-align:right; overflow-wrap:anywhere; }
+  dd span { display:block; }
+  #device { font-weight:400; }
   [hidden] { display:none !important; }
+  @media (max-width: 520px) {
+    body { padding:0; align-items:flex-start; background:var(--card); }
+    main { max-width:none; border:0; border-radius:0; }
+  }
 </style>
 </head>
 <body>
 <main>
-  <header id="top"><h1 id="state">Checking the filter</h1><p id="detail"></p></header>
-  <section>
-    <dl>
-      <div><dt>Device ID</dt><dd id="device">-</dd></div>
-      <div><dt>Version</dt><dd id="version">-</dd></div>
-      <div><dt>Web page checking</dt><dd id="inspecting">-</dd></div>
-    </dl>
-    <p class="hint" id="inspect-note" hidden>Pages you open in your browser are checked for blocked pages and files. Banking, government and other private sites are not read. Page content is not saved.</p>
-    <form id="pause" hidden>
-      <h2>Pause the filter</h2>
-      <div class="fields">
-        <label>PIN<input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8" required></label>
-        <label>For<select id="minutes"></select></label>
-      </div>
-      <button>Pause filter</button>
-    </form>
-    <button id="resume" type="button" hidden>Turn filter back on</button>
-    <p class="hint" id="no-pause" hidden>To pause the filter on this PC, ask the person who manages it.</p>
-    <p id="message" role="alert"></p>
-    <button id="report-open" class="second" type="button">Report a problem</button>
-    <form id="report" hidden>
-      <h2>Report a problem</h2>
-      <label>What is wrong<select id="report-kind"><option value="should_open">This site should open</option><option value="should_block">A site opens that should be blocked</option><option value="other">Something else</option></select></label>
-      <label>Site, if it is about one<input id="report-site" autocomplete="off" autocapitalize="none" placeholder="example.com"></label>
-      <label>Tell us more<textarea id="report-text" rows="3" maxlength="1000"></textarea></label>
-      <p class="hint">Do not write names. Email and street addresses, phone numbers and names used on this PC are removed before sending.</p>
-      <button>Send report</button>
-    </form>
-    <p id="report-done" role="status"></p>
+  <header id="top">
+    <div class="state">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5 4 5.5v6c0 4.9 3.4 8.7 8 10 4.6-1.3 8-5.1 8-10v-6z"/><path id="sign"/></svg>
+      <div role="status"><h1 id="state">Checking the filter</h1><p id="detail"></p></div>
+    </div>
+    <ul id="problems" hidden></ul>
+    <button id="resume" class="main" type="button" hidden>Turn filter back on</button>
+    <p id="resume-said" class="said wrong" role="alert"></p>
+  </header>
+  <section id="rest" hidden>
+    <button class="action" id="ask-open" type="button" aria-controls="ask-panel" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 7.6-1.7"/></svg>
+      <span><strong>Ask to open a site</strong><small>Sends its name to the person who manages this PC.</small></span>
+    </button>
+    <div class="panel" id="ask-panel" hidden>
+      <form id="ask">
+        <label>Site<input id="ask-site" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="example.com" required></label>
+        <button class="main">Send request</button>
+      </form>
+      <p id="ask-said" class="said" role="status"></p>
+    </div>
+
+    <button class="action" id="report-open" type="button" aria-controls="report-panel" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4H4v13h4v4l5-4h7z"/><path d="M12 7.5v3.5M12 13.8v.1"/></svg>
+      <span><strong>Report a problem</strong><small>Tells us what does not work as it should.</small></span>
+    </button>
+    <div class="panel" id="report-panel" hidden>
+      <form id="report">
+        <label>What is wrong<select id="report-kind"><option value="should_open">This site should open</option><option value="should_block">A site opens that should be blocked</option><option value="other">Something else</option></select></label>
+        <label>Site, if it is about one<input id="report-site" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="example.com"></label>
+        <label>Tell us more<textarea id="report-text" rows="3" maxlength="1000"></textarea></label>
+        <p class="hint">Do not write names. Email and street addresses, phone numbers and names used on this PC are removed before sending.</p>
+        <button class="main">Send report</button>
+      </form>
+      <p id="report-said" class="said" role="status"></p>
+    </div>
     <div id="refused" role="status"></div>
+
+    <button class="action" id="pause-open" type="button" aria-controls="pause-panel" aria-expanded="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg>
+      <span><strong>Pause the filter</strong><small>Opens every site for a short time. Needs a PIN.</small></span>
+    </button>
+    <div class="panel" id="pause-panel" hidden>
+      <p id="needs-pin" tabindex="-1">Pausing needs a PIN. Ask the person who manages this PC.</p>
+      <button id="have-pin" class="link" type="button">I have the PIN</button>
+      <form id="pause" hidden>
+        <div class="fields">
+          <label>PIN<input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8" required></label>
+          <label>For<select id="minutes"></select></label>
+        </div>
+        <button class="main">Pause filter</button>
+        <p id="pause-said" class="said wrong" role="alert"></p>
+      </form>
+    </div>
+
+    <a class="action" href="https://filter.shalomkarr.com/admin/" target="_blank" rel="noopener">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+      <span><strong>Manage this PC</strong><small>For its manager. Opens the dashboard sign-in.</small></span>
+    </a>
+
+    <dl>
+      <div><dt>Blocked</dt><dd id="blocked">-</dd></div>
+      <div id="hours-row" hidden><dt>No-internet hours</dt><dd id="hours"></dd></div>
+      <div><dt>Web page checking</dt><dd id="inspecting">-</dd></div>
+      <div><dt>Last talked to the dashboard</dt><dd id="contact">-</dd></div>
+      <div><dt>Version</dt><dd><span id="version" style="display:inline">-</span><button class="link" id="update" type="button">Check for updates</button><span id="update-said" role="status"></span></dd></div>
+      <div><dt>Device ID</dt><dd id="device">-</dd></div>
+    </dl>
+    <p class="hint said" id="inspect-note" hidden>Pages you open in your browser are checked for blocked pages and files. Banking, government and other private sites are not read. Page content is not saved.</p>
   </section>
 </main>
 <script>
 (function() {
   var get = function(id) { return document.getElementById(id); };
   var show = function(id, on) { get(id).hidden = !on; };
-  var post = function(path, body) {
-    return fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  // Only when it changed, or a screen reader reads it out again every few seconds.
+  var say = function(id, text) { if (get(id).textContent !== text) get(id).textContent = text; };
+  var lines = function(id, tag, texts) {
+    if (get(id).dataset.shown === JSON.stringify(texts)) return;
+    get(id).dataset.shown = JSON.stringify(texts);
+    get(id).replaceChildren.apply(get(id), texts.map(function(text) {
+      var line = document.createElement(tag);
+      line.textContent = text;
+      return line;
+    }));
   };
+  var post = function(path, body) {
+    return fetch(path, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  };
+  var clock = function(date) { return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); };
+
+  var SIGNS = { good: 'm8.5 12 2.5 2.5 4.5-5', warn: 'M10 8.5v6M14 8.5v6', bad: 'M12 7.5v5M12 15.8v.1' };
+  var PROBLEMS = {
+    firewall: 'The firewall rules are not in place, so some programs may get around the filter. The filter keeps trying.',
+    lists: 'Some lists of blocked sites are missing. The filter downloads them again by itself.',
+    pages: 'Web pages are not checked, only the names of sites.',
+    settings_not_saved: 'The newest settings are in use, but could not be saved. The filter keeps trying.'
+  };
+  // The same words as in dashboard/presets.js. The other names already read well.
+  var NAMES = { SocialMedia: 'Social media', AlcoholTobacco: 'Alcohol and tobacco', Proxy: 'VPNs and proxies', RemoteControl: 'Remote control programs', Piracy: 'Illegal downloads',
+    Forums: 'Forums and blogs', Ai: 'AI chat and pictures', Gaming: 'Games', Comics: 'Comics and manga', Gossip: 'Celebrities', Money: 'Banking and money',
+    Webmail: 'Web mail', FileSharing: 'File sharing', ShortLinks: 'Short links', Ads: 'Ads and trackers' };
+  var DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+  function hoursText(s, zone) {
+    var days = DAYS.filter(function(_, i) { return s.days.indexOf(i) >= 0; });
+    var first = DAYS.indexOf(days[0]), last = DAYS.indexOf(days[days.length - 1]);
+    var when = days.length === 7 ? 'Every day' : days.length > 2 && last - first === days.length - 1 ? days[0] + ' to ' + days[days.length - 1] : days.join(', ');
+    var at = function(minutes) { return clock(new Date(2026, 0, 1, 0, minutes)); };
+    return when + ', ' + at(s.start) + ' to ' + at(s.end) + zone;
+  }
+  function agoText(at) {
+    if (!at) return 'Not since the filter started';
+    var date = new Date(at), minutes = Math.floor((Date.now() - date) / 60000);
+    if (minutes < 2) return 'Just now';
+    if (minutes < 60) return minutes + ' minutes ago';
+    return date.toDateString() === new Date().toDateString() ? 'Today, ' + clock(date) : date.toLocaleDateString() + ', ' + clock(date);
+  }
+  function head(kind, title, detail, sign) {
+    get('top').className = kind;
+    get('sign').setAttribute('d', SIGNS[sign || kind]);
+    say('state', title);
+    say('detail', detail);
+  }
+
+  var latest = {};
   function render(s) {
-    var watching = s.watch_only;
-    get('top').className = watching ? 'off' : s.paused ? 'paused' : '';
-    get('state').textContent = watching ? 'This PC is not protected' : s.paused ? 'Filter is paused' : 'Filter is on';
-    get('detail').textContent = watching
-      ? 'Watch-only mode is on. Nothing is blocked. The person who manages this PC sees what would have been blocked.' : s.paused
-      ? 'It turns itself back on in ' + Math.max(1, Math.ceil(s.remaining_seconds / 60)) + ' min.' : 'This PC is protected.';
-    get('device').textContent = s.device_id || 'Not set';
-    get('version').textContent = s.version || '-';
-    get('inspecting').textContent = s.inspecting ? 'On' : 'Off';
-    show('inspect-note', s.inspecting);
-    var canPause = s.max_pause_minutes > 0;
-    show('pause', canPause && !s.paused && !watching);
-    show('no-pause', !canPause && !s.paused && !watching);
-    show('resume', s.paused);
-    var refused = (s.refused_reports || []).map(function(r) {
-      return 'Your report from ' + new Date(r.created_at).toLocaleString() + ' did not arrive. The server refused it: ' + r.reason + '. Write it again.';
-    });
-    if (get('refused').textContent !== refused.join('')) {
-      get('refused').replaceChildren.apply(get('refused'), refused.map(function(text) {
-        var line = document.createElement('p');
-        line.className = 'hint';
-        line.textContent = text;
-        return line;
-      }));
-    }
+    latest = s;
+    var problems = s.problems || [], partly = problems.some(function(p) { return p !== 'settings_not_saved'; });
+    if (s.watch_only) head('bad', 'Watch-only: this PC is NOT protected', 'Nothing is blocked. The person who manages this PC sees what would have been blocked.');
+    else if (s.paused) head('warn', 'Paused until ' + clock(new Date(s.paused_until || Date.now() + s.remaining_seconds * 1000)), 'Every site opens. The filter then turns itself back on.');
+    else if (!s.ready) head('warn', 'The filter is starting', 'Sites open in a moment.', 'bad');
+    else if (partly) head('warn', 'The filter is on, but not all of it works', '', 'bad');
+    else head('good', 'The filter is on', s.off_hours ? 'It is a no-internet hour now, so sites do not open.' : 'This PC is protected.');
+    lines('problems', 'li', problems.map(function(p) { return PROBLEMS[p] || p; }));
+    show('problems', problems.length);
+    show('resume', s.paused && !s.watch_only);
+    show('rest', true);
+
+    var mayPause = s.max_pause_minutes > 0, canPauseNow = !s.paused && !s.watch_only;
+    show('pause-open', canPauseNow);
+    if (!canPauseNow) close('pause');
+    show('have-pin', mayPause && get('pause').hidden);
+    if (!mayPause) show('pause', false);
     if (get('minutes').dataset.max !== String(s.max_pause_minutes)) {
       var choices = [5, 15, 30, 60, 120].filter(function(m) { return m < s.max_pause_minutes; }).concat(s.max_pause_minutes);
-      get('minutes').replaceChildren.apply(get('minutes'), choices.map(function(m) { return new Option(m + ' min', m); }));
+      get('minutes').replaceChildren.apply(get('minutes'), choices.map(function(m) { return new Option(m + ' minutes', m); }));
       get('minutes').dataset.max = s.max_pause_minutes;
     }
+
+    var blocked = s.whitelist_only ? ['Every site that is not on the allowed list']
+      : (s.categories || []).map(function(c) { return NAMES[c] || c; });
+    if (s.safe_search) blocked.push('explicit search results');
+    say('blocked', s.watch_only ? 'Nothing' : blocked.join(', ') || 'Only sites the manager chose');
+    var zone = s.utc_offset_minutes === -new Date().getTimezoneOffset() ? '' : ' (manager\'s time)';
+    lines('hours', 'span', (s.schedules || []).map(function(h) { return hoursText(h, zone); }));
+    show('hours-row', (s.schedules || []).length);
+    say('inspecting', s.inspecting ? 'On' : 'Off');
+    show('inspect-note', s.inspecting);
+    say('contact', s.linked ? agoText(s.server_answered) : 'This PC is not linked to a dashboard');
+    say('version', s.version || '-');
+    say('device', s.device_id || 'Not set');
+    lines('refused', 'p', (s.refused_reports || []).map(function(r) {
+      return 'Your report from ' + new Date(r.created_at).toLocaleString() + ' did not arrive. The server refused it: ' + r.reason + '. Write it again.';
+    }));
   }
   function refresh() {
-    return fetch('/api/pause-status').then(function(r) { return r.json(); }).then(render).catch(function() {
-      get('top').className = 'paused';
-      get('state').textContent = 'The filter is not answering';
-      get('detail').textContent = 'It restarts by itself. If this stays, restart the PC.';
+    return fetch('/api/status').then(function(r) { return r.json(); }).then(render).catch(function() {
+      head('bad', 'The filter is not running', 'There is no internet on this PC until it runs again. It starts again by itself, and this page keeps checking. If this stays, restart the PC.');
+      show('problems', false);
+      show('resume', false);
+      show('rest', false);
     });
   }
-  function act(button, path, body, failed) {
+
+  // One form at a time.
+  var PANELS = { pause: 'needs-pin', ask: 'ask-site', report: 'report-kind' };
+  function close(name) {
+    show(name + '-panel', false);
+    if (name === 'pause') { show('pause', false); show('have-pin', latest.max_pause_minutes > 0); }
+    get(name + '-open').setAttribute('aria-expanded', 'false');
+  }
+  function open(name) {
+    Object.keys(PANELS).forEach(close);
+    if (get(name + '-open').hidden) return;
+    show(name + '-panel', true);
+    say(name + '-said', '');
+    get(name + '-open').setAttribute('aria-expanded', 'true');
+    get(PANELS[name]).focus();
+    get(name + '-panel').scrollIntoView({ block: 'nearest' });
+  }
+  Object.keys(PANELS).forEach(function(name) {
+    get(name + '-open').onclick = function() { if (get(name + '-panel').hidden) open(name); else close(name); };
+  });
+  get('have-pin').onclick = function() {
+    show('have-pin', false);
+    show('pause', true);
+    get('pin').focus();
+  };
+  document.onkeydown = function(event) {
+    if (event.key !== 'Escape') return;
+    Object.keys(PANELS).forEach(function(name) {
+      if (get(name + '-panel').hidden) return;
+      close(name);
+      get(name + '-open').focus();
+    });
+  };
+
+  function busy(button, work) {
     button.disabled = true;
-    get('message').textContent = '';
-    post(path, body).then(function(r) { if (!r.ok) throw new Error(); }).catch(function() {
-      get('message').textContent = failed;
-    }).then(refresh).then(function() { button.disabled = false; get('pin').value = ''; });
+    return work.then(function() { button.disabled = false; });
   }
   get('pause').onsubmit = function(event) {
     event.preventDefault();
-    act(event.submitter || this.querySelector('button'), '/api/pause', { pin: get('pin').value, duration: Number(get('minutes').value) },
-      'That PIN did not work. After 5 wrong tries, PINs are refused for a while.');
-  };
-  get('resume').onclick = function() { act(this, '/api/resume', {}, 'Could not turn the filter back on. Try again.'); };
-  var reportForm = document.getElementById('report'), reportDone = document.getElementById('report-done');
-  function openReport() {
-    reportForm.hidden = false;
-    reportDone.textContent = '';
-    document.getElementById('report-open').hidden = true;
-    document.getElementById('report-kind').focus();
-  }
-  document.getElementById('report-open').onclick = openReport;
-  reportForm.onsubmit = function(event) {
-    event.preventDefault();
-    var button = reportForm.querySelector('button'), text = document.getElementById('report-text');
-    button.disabled = true;
-    fetch('/api/report', {
-      method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind: document.getElementById('report-kind').value, domain: document.getElementById('report-site').value, message: text.value })
-    }).then(function(r) {
-      if (r.status === 400) { reportDone.textContent = 'Write what is wrong first.'; return; }
+    say('pause-said', '');
+    busy(this.querySelector('button'), post('/api/pause', { pin: get('pin').value, duration: Number(get('minutes').value) }).then(function(r) {
       if (!r.ok) throw new Error();
-      return r.json().then(function(saved) {
-        var said = [saved.domain, saved.message].filter(Boolean).join(': ');
-        reportDone.textContent = 'Report saved. It is sent within a minute, or when the internet is back. Your report: ' + said;
-        text.value = '';
-        reportForm.hidden = true;
-        document.getElementById('report-open').hidden = false;
+    }).catch(function() {
+      say('pause-said', 'That PIN did not work. After 5 wrong tries, PINs are refused for a while.');
+    }).then(function() { get('pin').value = ''; return refresh(); }));
+  };
+  get('resume').onclick = function() {
+    say('resume-said', '');
+    busy(this, post('/api/resume', {}).then(function(r) { if (!r.ok) throw new Error(); }).catch(function() {
+      say('resume-said', 'The filter could not be turned back on. Try again.');
+    }).then(refresh));
+  };
+  get('ask').onsubmit = function(event) {
+    event.preventDefault();
+    var site = get('ask-site').value.trim();
+    say('ask-said', '');
+    // Nobody can answer a request for a site that is open. During a pause it is not known.
+    var check = latest.paused || latest.watch_only ? Promise.resolve({})
+      : fetch('/api/pause-status?site=' + encodeURIComponent(site)).then(function(r) { return r.json(); });
+    busy(this.querySelector('button'), check.then(function(s) {
+      if (s.blocked === false) return 'The filter does not block this site. If it does not open or looks wrong, use "Report a problem".';
+      return post('/api/request-unblock', { domain: site, reason: 'Asked for in the filter window' }).then(function(r) {
+        if (r.status === 400) return 'Write the name of a site, such as example.com.';
+        if (!r.ok) throw new Error();
+        get('ask-site').value = '';
+        return 'Request sent. The site opens once the person who manages this PC says yes.';
       });
     }).catch(function() {
-      reportDone.textContent = 'The report was not saved. Try again later.';
-    }).then(function() { button.disabled = false; });
+      return 'The request could not be sent. Check the internet connection and try again later.';
+    }).then(function(said) { say('ask-said', said); }));
   };
-  if (location.hash === '#report') openReport();
-  window.onhashchange = function() { if (location.hash === '#report') openReport(); };
-  refresh();
+  get('report').onsubmit = function(event) {
+    event.preventDefault();
+    say('report-said', '');
+    busy(this.querySelector('button'), post('/api/report', {
+      kind: get('report-kind').value, domain: get('report-site').value, message: get('report-text').value
+    }).then(function(r) {
+      if (r.status === 400) return 'Write what is wrong first.';
+      if (!r.ok) throw new Error();
+      return r.json().then(function(saved) {
+        get('report-site').value = get('report-text').value = '';
+        return 'Report saved. It is sent within a minute, or when the internet is back. Your report: ' + [saved.domain, saved.message].filter(Boolean).join(': ');
+      });
+    }).catch(function() {
+      return 'The report was not saved. Try again later.';
+    }).then(function(said) { say('report-said', said); }));
+  };
+  var UPDATES = {
+    newest: 'You have the newest version.',
+    installing: 'An update is being installed. It takes a few minutes, and the internet stops for a moment.',
+    undone: 'The newest version did not work on this PC and was undone. It is tried again within a day.',
+    unfinished: 'The last update is not finished. Restart the PC.',
+    wait: 'This was checked in the last 10 minutes. Try again later.'
+  };
+  get('update').onclick = function() {
+    say('update-said', 'Checking');
+    busy(this, post('/api/check-update', {}).then(function(r) { return r.json(); }).then(function(r) { return UPDATES[r.result]; }).catch(function() {})
+      .then(function(said) { say('update-said', said || 'Could not check. Try again in 10 minutes.'); }));
+  };
+
+  // The tray opens the page at a form. The name is taken away again, so that the same one works a second time.
+  function follow() {
+    var name = location.hash.slice(1);
+    if (!PANELS[name]) return;
+    history.replaceState(null, '', location.pathname);
+    open(name);
+  }
+  window.onhashchange = follow;
+  refresh().then(follow);
   setInterval(refresh, 5000);
 })();
 </script>

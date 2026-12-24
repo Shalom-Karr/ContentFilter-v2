@@ -51,7 +51,7 @@ impl Outcome {
     }
 }
 
-enum Problem {
+pub(crate) enum Problem {
     /// Not ours, or changed on the way.
     Refused(String),
     Failed(String),
@@ -74,7 +74,7 @@ fn last_outcome() -> Option<Outcome> {
     serde_json::from_slice(&std::fs::read(RESULT_FILE).ok()?).ok()
 }
 
-fn is_unfinished() -> bool {
+pub(crate) fn is_unfinished() -> bool {
     Path::new(JOURNAL_FILE).exists()
 }
 
@@ -98,7 +98,7 @@ fn report_last_outcome() {
 }
 
 /// A version that was rolled back is left alone for a day, unless someone asks for it.
-fn failed_recently(version: &str) -> bool {
+pub(crate) fn failed_recently(version: &str) -> bool {
     let age = std::fs::metadata(RESULT_FILE).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok());
     age.is_some_and(|age| age < RETRY_FAILED_AFTER)
         && last_outcome().is_some_and(|o| o.error.is_some() && o.version == version)
@@ -109,7 +109,7 @@ pub(crate) async fn download(client: &reqwest::Client, name: &str) -> Result<Vec
     fetch.await.map(|b| b.to_vec()).map_err(|e| format!("{name}: {e}"))
 }
 
-async fn fetch_release(client: &reqwest::Client) -> Result<Manifest, Problem> {
+pub(crate) async fn fetch_release(client: &reqwest::Client) -> Result<Manifest, Problem> {
     let manifest = download(client, MANIFEST).await?;
     let signature = download(client, SIGNATURE).await?;
     filter_release::verify(&manifest, &signature).map_err(Problem::Refused)
@@ -179,6 +179,7 @@ async fn follow(shared: &SharedConfig) {
     loop {
         let asked = tokio::select! {
             _ = tokio::time::sleep_until(next) => false,
+            _ = crate::blockpage::UPDATE_ASKED.notified() => false,
             changed = config_rx.changed() => {
                 if changed.is_err() {
                     return;
