@@ -33,6 +33,7 @@
 - With "Allowed sites only" on, no-internet hours now close the allowed sites too. Without it, allowed sites stay open during those hours, as before.
 - A website that gives its own name this PC's address is refused.
 - Sites the manager blocked are reported as blocked by the manager, not as malware. A site on several lists always shows the same category.
+- The key of the filter's own certificate is encrypted by Windows too.
 - The settings file is encrypted by Windows for the SYSTEM account. The old key was made from serial numbers that any program can read.
 - Known encrypted DNS servers are blocked by IPv6 address too, and the IPv4 list was checked and corrected.
 - The filter's own certificate now has a period of 10 years and can only sign websites. PCs that have the old one get a new one with the same key.

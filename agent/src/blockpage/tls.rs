@@ -20,6 +20,9 @@ use crate::pause::PauseManager;
 use crate::shared_config::SharedConfig;
 
 const DATA_DIR: &str = r"C:\ProgramData\ContentFilter";
+const KEY_FILE: &str = "ca-key.dat";
+/// From versions before 0.5.0, not encrypted.
+const OLD_KEY_FILE: &str = "ca.key";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const CA_CN: &str = "ShalomKarr Filter CA";
 /// Certificates are good from the start of this year. A PC whose clock is behind must not make one that
@@ -80,6 +83,10 @@ impl CaAuthority {
         build_tls_config(cert, key, &self.cert_der).map_err(|e| format!("TLS config failed: {e}").into())
     }
 
+    fn save_key(&self, path: &Path) -> std::io::Result<()> {
+        crate::secret::write(path, self.key_pair.serialize_pem().as_bytes())
+    }
+
     /// Whether this is a certificate for our key that will last. Those made before 0.5.0 start in 1975.
     fn can_keep(&self, der: &[u8]) -> bool {
         let first = chrono::NaiveDate::from_ymd_opt(FIRST_YEAR, 1, 1).unwrap_or_default().and_time(Default::default()).and_utc();
@@ -91,13 +98,20 @@ impl CaAuthority {
 }
 
 fn load_or_create_ca(dir: &Path) -> Result<CaAuthority, Box<dyn std::error::Error>> {
-    let (cert_path, key_path) = (dir.join("ca.crt"), dir.join("ca.key"));
-    let mut ca = if key_path.exists() {
-        CaAuthority::from_key(KeyPair::from_pem(&std::fs::read_to_string(key_path)?)?)?
+    let (cert_path, key_path, old_key_path) = (dir.join("ca.crt"), dir.join(KEY_FILE), dir.join(OLD_KEY_FILE));
+    let mut ca = if old_key_path.exists() {
+        // First, because after an undone update the previous version may have made a new one.
+        let ca = CaAuthority::from_key(KeyPair::from_pem(&std::fs::read_to_string(old_key_path)?)?)?;
+        if let Err(e) = ca.save_key(&key_path) {
+            warn!("Using the old key file, the new one failed: {e}");
+        }
+        ca
+    } else if key_path.exists() {
+        CaAuthority::from_key(KeyPair::from_pem(std::str::from_utf8(&crate::secret::read(&key_path)?)?)?)?
     } else {
         info!("Generating new CA certificate");
         let ca = CaAuthority::generate()?;
-        std::fs::write(key_path, ca.key_pair.serialize_pem())?;
+        ca.save_key(&key_path)?;
         ca
     };
     match CertificateDer::from_pem_file(&cert_path) {
@@ -111,6 +125,20 @@ fn load_or_create_ca(dir: &Path) -> Result<CaAuthority, Box<dyn std::error::Erro
         }
     }
     Ok(ca)
+}
+
+/// Call once this version will not be replaced by the previous one, which can only read the old file.
+pub fn remove_old_key() {
+    remove_old_key_in(Path::new(DATA_DIR));
+}
+
+fn remove_old_key_in(dir: &Path) {
+    let old = dir.join(OLD_KEY_FILE);
+    if old.exists() && crate::secret::read(&dir.join(KEY_FILE)).is_ok() {
+        if let Err(e) = std::fs::remove_file(old) {
+            warn!("Could not remove the old key file: {e}");
+        }
+    }
 }
 
 /// This PC's own authority. The block page and the inspection proxy share it.
@@ -311,13 +339,17 @@ mod tests {
         params.distinguished_name = ca_params().distinguished_name;
         let old = params.self_signed(&key).unwrap();
         std::fs::write(dir.join("ca.crt"), old.pem()).unwrap();
-        std::fs::write(dir.join("ca.key"), key.serialize_pem()).unwrap();
+        std::fs::write(dir.join(OLD_KEY_FILE), key.serialize_pem()).unwrap();
 
         let ca = load_or_create_ca(&dir).unwrap();
         assert_ne!(ca.cert_der, old.der().to_vec());
         for trusted in [old.der().to_vec(), ca.cert_der.clone()] {
             assert!(block_page(&ca, &trusted).await.is_ok());
         }
+        assert!(dir.join(OLD_KEY_FILE).exists(), "the previous version needs it if the update is undone");
+        remove_old_key_in(&dir);
+        assert!(!dir.join(OLD_KEY_FILE).exists());
+        assert!(!String::from_utf8_lossy(&std::fs::read(dir.join(KEY_FILE)).unwrap()).contains("PRIVATE KEY"));
         assert_eq!(load_or_create_ca(&dir).unwrap().cert_der, ca.cert_der, "kept from then on");
 
         // A certificate that is cut short, or belongs to another key, is not used.

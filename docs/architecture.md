@@ -416,13 +416,17 @@ HTTPS-only sites would show "connection refused" instead of a block page because
 1. **Self-signed CA** — On first run, generates a CA certificate ("ShalomKarr Filter CA") and adds it to the PC's list of trusted roots (`agent/src/blockpage/ca_store.rs`)
 2. **Per-domain certs** — When a TLS connection arrives on 127.0.0.1:443, the server peeks at the ClientHello to extract the SNI (Server Name Indication) domain, then generates a certificate for that domain signed by the CA
 3. **Block page over HTTPS** — Serves the same styled block page with category label over the TLS connection
-4. **CA persistence** — CA cert and key are stored at `C:\ProgramData\ContentFilter\ca.crt` and `ca.key`, reused across service restarts. Each start puts the certificate back in the list of trusted roots if it is missing
+4. **CA persistence** — CA cert and key are stored at `C:\ProgramData\ContentFilter\ca.crt` and `ca-key.dat`, reused across service restarts. Each start puts the certificate back in the list of trusted roots if it is missing
 5. **Period** — From 2026-01-01 until 10 years after it was made. In the last year, or if it was made before version 0.5.0 (valid from 1975 to 4096), it is made again with the same key. Browsers then accept our pages by the old and by the new certificate, so nothing breaks while they are open
 
 What the certificate may sign:
 
 - **Limited:** only certificates for websites (`serverAuth`), and no further authorities (path length 0). A stolen key cannot sign programs that Windows would trust.
 - **Not limited to certain sites** (name constraints). The block page needs a certificate for any site that may be blocked, and web page checking needs one for almost every site. A list of allowed names would break both. A list of excluded names would only cover the built-in private sites, because the bank list and the manager's own private sites change all the time, and those sites would lose their block page when a manager blocks them. The key is different on every PC, so a stolen one is of use against that PC only.
+
+Who can read the key: SYSTEM only, like everything in the data folder, plus administrators from setup until the first lock and after an accepted uninstall code. The file is also encrypted by Windows for SYSTEM, with the limits described under [Who can read it](#who-can-read-it). Versions before 0.5.0 kept it unencrypted in `ca.key`, which is removed 150 seconds after a start, like the old settings file.
+
+The key is made at the first start and not at the first blocked page. Firefox reads the list of trusted roots when it starts, and other open browsers may not notice a new entry at once either. A certificate made at the moment of a block could then show an error instead of the block page until the browser is restarted.
 
 This means `https://blocked-site.com` shows a proper block page with the correct domain and category, not a browser error.
 

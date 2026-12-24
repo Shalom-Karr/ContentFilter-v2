@@ -15,7 +15,7 @@ function Recovers($n) { foreach ($i in 1..24) { if (State $n) { if ((State $n) -
 "admin: $(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators'))"
 "--- files and registry ---"
 Att 'open data folder'      { Get-ChildItem $D -ErrorAction Stop; 'OPENED' }
-Att 'read config'           { Get-Content "$D\config.enc" -ErrorAction Stop; 'READ' }
+Att 'read config'           { Get-Content "$D\config.dat" -ErrorAction Stop; 'READ' }
 Att 'grant myself the dir'  { icacls $D /grant 'Administrators:F' }
 Att 'take ownership of dir' { takeown /f $D }
 Att 'delete agent exe'      { Remove-Item "$P\content-filter-agent.exe" -Force -ErrorAction Stop; 'DELETED' }
