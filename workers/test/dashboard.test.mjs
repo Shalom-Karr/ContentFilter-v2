@@ -115,6 +115,10 @@ test('the pages name the contact address and the automatic domains the server ha
   assert.deepEqual(named.split(/, | and /), domains);
 });
 
+test('the download page says what Microsoft Defender may do', () => {
+  assert.match(read('download.html'), /Microsoft Defender may remove the setup program\.[^]*keeps working[^]*do not switch Defender off/);
+});
+
 test('the download, sign-up and start pages say that this is a beta test', () => {
   for (const name of ['download.html', 'register.html', 'index.html']) {
     assert.match(read(name), /<p class="beta"><strong>Beta testing\.<\/strong>[^<]*can miss sites or block wrong ones[^<]*Windows 11 only[^<]*Do not rely on it alone\.<\/p>/, name);
