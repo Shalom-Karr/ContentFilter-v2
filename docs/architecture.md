@@ -809,7 +809,19 @@ It can be started from Windows Settings, the Start Menu or the tray menu.
 
 ### Admin-set device PIN
 
-The admin sets a PIN of 4 to 8 digits for each device via the dashboard. The PIN hash (PBKDF2-SHA512, 100K iterations) is stored in the device config (synced from backend). Five wrong tries lock PIN entry for a minute.
+The admin sets a PIN of 6 to 8 digits for each device via the dashboard. PINs of 4 or 5 digits from before 0.5.1 keep working until they are changed. The PIN hash (PBKDF2-SHA512, 100K iterations) is stored in the device config (synced from backend).
+
+**Why the hash is on the PC.** The PIN has to work without internet, so the PC must be able to check it alone. Whoever has the hash can therefore try PINs without the limit on wrong tries:
+
+| Who tries | 4 digits | 6 digits | 8 digits |
+|---|---|---|---|
+| At the PC, with the lock after five wrong tries (5 tries every 64 minutes) | 89 days for all | 24 years | 2,400 years |
+| With the hash, one processor core (measured: 30 ms a try) | 5 minutes | 8 hours | 35 days |
+| With the hash, one fast graphics card (estimate: 10,000 tries a second) | 1 second | 2 minutes | 3 hours |
+
+So the longer PIN helps at the PC. It does not make the hash safe to give away. The hash is in the same places as the device token: the settings file only SYSTEM can read, the answer to a sync, and the server's database. Who can read that file can already stop the filter. A stolen device token alone also gets the hash, but the PIN only works at the PC itself, and gives a pause no longer than the manager allows.
+
+Leaving the hash out of the sync would not help: a token could still ask for it, and versions 0.4.0 and 0.5.0 need it there.
 
 ### What the PIN can do
 
@@ -847,7 +859,7 @@ Without a code, administrators cannot stop or delete the services either (see [S
 
 ### Recovery code
 
-For a PC without internet, or where the agent does not run. The manager chooses **Show recovery code** on the page of the PC and types it in the uninstaller in place of the uninstall code. The PC has only a PBKDF2 hash, in `HKLM\SYSTEM\CurrentControlSet\Services\ContentFilterAgent\Recovery`, which only SYSTEM can change. Setup starts itself as the service `ContentFilterRecovery`; it checks the code as SYSTEM, and only the right one stops and unlocks the filter. A wrong code costs three seconds. The code is replaced after use, or an hour after it was first shown, at the next sync. The page says so when that is about to happen. The old one stays valid until the PC confirms the new one. It does not work in Safe Mode. A PC that never synced has no code.
+For a PC without internet, or where the agent does not run. The manager chooses **Show recovery code** on the page of the PC and types it in the uninstaller in place of the uninstall code. The PC has only a PBKDF2 hash, in `HKLM\SYSTEM\CurrentControlSet\Services\ContentFilterAgent\Recovery`, which only SYSTEM can change. Setup starts itself as the service `ContentFilterRecovery`; it checks the code as SYSTEM, and only the right one stops and unlocks the filter. A wrong code costs three seconds. The code is replaced after use, or an hour after it was first shown, at the next sync. The page says so when that is about to happen. The old one stays valid until the PC confirms the new one. It does not work in Safe Mode. A PC that never synced has no code. The code has 100 random bits, so nobody can find it from the hash. The server keeps the code encrypted (see [Codes in the database](#codes-in-the-database)).
 
 ---
 
@@ -858,7 +870,8 @@ For a PC without internet, or where the agent does not run. The manager chooses 
 - **Runtime:** Cloudflare Workers (TypeScript)
 - **Database:** Cloudflare D1 (SQLite at the edge)
 - **Auth for managers:** a random session token, kept 24 hours in an `HttpOnly`, `Secure`, `SameSite=Strict` cookie. Page scripts cannot read it. The database keeps only its hash, so signing out, changing or resetting the password, and suspending an account take effect at once. Requests that change something also need the header `X-Filter-Dashboard: 1` and, when the browser sends one, our own `Origin`
-- **Auth for PCs:** a secret token for each device
+- **Auth for PCs:** a secret token of 256 random bits for each device. The database keeps only its hash
+- **Secrets of the Worker:** `JWT_SECRET` protects the codes in the database (see [Codes in the database](#codes-in-the-database)), `RESEND_API_KEY` sends mail, `RESEND_READ_KEY` reads the support mail
 - **Passwords:** six chained PBKDF2-SHA-256 calls of 100,000 rounds each, 600,000 in all. Each call uses the result of the one before as its salt, because Cloudflare allows 100,000 rounds in one call. The work for an attacker is the same as 600,000 rounds, but it is our own construction, not one standard 600,000-round PBKDF2. Older hashes had one call and are replaced at the next sign-in
 - **Page headers:** every answer carries a content security policy that allows no inline script. No other website may read the API (no CORS headers)
 - **Email:** Resend API (free tier) for codes and notifications. Mail that anyone can ask for without a password stops at 50 a day for the whole server, so sign-in codes still go out. Family accounts are counted apart (see [Rate limiting](#rate-limiting)). The cost: once 50 sign-ups or password resets were asked for in a day, by anyone, nobody can sign up or reset a password until the count falls again
@@ -1005,6 +1018,26 @@ Also: 15 MB of events for all family accounts together (not for the second line 
 
 A forgotten password is replaced with an 8-digit code from an email. Someone who can read a manager's mailbox can therefore still take over the account.
 
+### Codes in the database
+
+`workers/src/codes.ts`. Someone who gets a copy of the database, for example a backup, cannot use the codes in it. The keys are made from the Worker's secret `JWT_SECRET` (HKDF-SHA-256, another key for each use), which is not in the database. The name is from an earlier way of signing in.
+
+| Code | What is stored |
+|---|---|
+| From emails (sign-up, sign-in, password reset) and for uninstalling | HMAC-SHA-256 of purpose, row id and code. A plain hash of 6 or 8 digits is found at once by trying all. Emptied when used, those from emails also by the hourly clean-up when they have ended |
+| Recovery code | Encrypted with AES-256-GCM for this one PC, because the dashboard shows it again |
+| Activation key | As it is, because the dashboard shows it until it is used. 128 random bits, works once, deleted when used. **It does not end by itself.** Whoever reads it can set up their own PC in place of the one it is for |
+| Tokens of PCs and sessions | SHA-256. They are 256 random bits, so that is enough |
+| PIN | The hash that the PC needs. A short PIN can be found from it (see [PIN System](#pin-system)) |
+
+This does not protect against someone who can write to the database, or who has the Cloudflare account: they can make a session for themselves.
+
+- **Rows from the server before 0.5.1** hold the codes as they are, and work. A recovery code is encrypted when it is shown, all others by the hourly clean-up, 30 PCs at a time.
+- **When `JWT_SECRET` is changed:** open codes stop working, and people ask for new ones. A recovery code can no longer be read. The dashboard says so when someone asks for it, and the PC gets a new one with its next sync. For a PC without internet there is no way to read its code, unless the old secret comes back. So change it only when it leaked.
+- **Without `JWT_SECRET`** nobody can sign in, and no uninstall code can be made. PCs still get their settings.
+- **A code cannot be looked up in the database** when the mail does not arrive. Repair the mail first.
+- **Going back to the server before:** see [RELEASE.md](../RELEASE.md).
+
 ### Support mail
 
 `workers/src/mail.ts` reads mail live from [Resend's API](https://resend.com/docs/api-reference/emails/list-received-emails) when a super admin opens the page. Nothing is stored in D1, so what Resend deletes after 30 days is gone here too.
@@ -1093,7 +1126,7 @@ History has no end date. The owner decided this, and `/privacy` says so.
 
 - **Until the PC is deleted for good:** activity, pauses, site requests, problem reports and console commands. Deleting the PC deletes them all at once. Commands older than 30 days are also deleted when the next one is added
 - **No end:** the audit log. It stays when a PC is deleted, and names the PC, who changed what, the sites allowed or refused on request, and the commands
-- **Hourly clean-up** (`cleanupExpiredEntries` in `workers/src/ratelimit.ts`, started by the cron trigger in `wrangler.jsonc`): sessions and uninstall codes that have ended, codes from emails after 2 days because the daily mail limit counts them, and counts of wrong tries after an hour or when the lock ends
+- **Hourly clean-up** (`cleanupExpiredEntries` in `workers/src/ratelimit.ts`, started by the cron trigger in `wrangler.jsonc`): sessions and uninstall codes that have ended, codes from emails after 2 days because the daily mail limit counts them (the code in the row is emptied as soon as it has ended), and counts of wrong tries after an hour or when the lock ends
 - An event gets the time it arrived when its own time cannot be read or is more than a day ahead
 
 **Access on the PC**

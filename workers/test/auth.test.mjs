@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { pbkdf2Sync } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { build } from 'esbuild';
+import { codesFor, mailbox } from './mailbox.mjs';
 import { Miniflare } from 'miniflare';
 
 const root = new URL('..', import.meta.url);
@@ -27,8 +28,7 @@ async function person(status = 'approved') {
   return { id, email, challenge: made.body.challenge };
 }
 
-const codes = async (table, id, purpose) => (await db.prepare(
-  `SELECT code FROM ${table} WHERE account_id = ?${purpose ? ` AND purpose = '${purpose}'` : ''} ORDER BY rowid DESC`).bind(id).all()).results.map(r => r.code);
+const codes = async (table, id, purpose = 'reset') => codesFor(await db.prepare('SELECT email FROM accounts WHERE id = ?').bind(id).first('email'), purpose);
 const other = code => String((Number(code) + 1) % 10 ** code.length).padStart(code.length, '0');
 
 before(async () => {
@@ -39,7 +39,7 @@ before(async () => {
   worker = out.outputFiles[0].text;
   mf = new Miniflare({
     modules: true, script: worker, compatibilityDate: '2024-09-23',
-    bindings: { BOOTSTRAP_SECRET: 'set at deploy time' }, d1Databases: ['DB'],
+    ...mailbox, bindings: { ...mailbox.bindings, BOOTSTRAP_SECRET: 'set at deploy time' }, d1Databases: ['DB'],
   });
   db = await mf.getD1Database('DB');
   for (const file of ['schema.sql', ...readdirSync(new URL('migrations/', root)).sort().map(f => `migrations/${f}`)]) {

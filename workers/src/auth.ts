@@ -5,6 +5,7 @@ import { sendEmail, passwordResetEmail } from './email';
 import { checkRateLimit, recordFailedAttempt, clearRateLimit, withinLimit } from './ratelimit';
 import { logAudit, getClientIp } from './audit';
 import { lockedCategories } from './policy';
+import { codeFits, codeHash, sameText } from './codes';
 
 const encoder = new TextEncoder();
 // Cloudflare allows 100,000 rounds in one call, so each call starts from the result of the one before.
@@ -33,13 +34,6 @@ const hashCalls = (stored: string) => (stored.split(':').length === 3 ? Number(s
 async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const [salt, hash] = stored.split(':').slice(-2);
   return sameText(await slowHash(password, Uint8Array.from(atob(salt), c => c.charCodeAt(0)), hashCalls(stored)), hash);
-}
-
-/** Takes the same time wherever the difference is. */
-function sameText(a: string, b: string): boolean {
-  let diff = a.length ^ b.length;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
 }
 
 const MAX_GUESSES = 5;
@@ -79,7 +73,7 @@ const approvedByAddress = (email: string) =>
   /^[a-z0-9._-]+@[a-z0-9.-]+$/.test(email) && AUTO_PARTNER_DOMAINS.includes(email.slice(email.lastIndexOf('@') + 1));
 
 type CodeTable = 'email_otps' | 'password_resets';
-interface Code { id: string; code: string; expires_at: string; used: number; challenge_hash?: string | null }
+interface Code { id: string; code: string; expires_at: string; used: number; purpose?: 'verify_email' | 'login'; challenge_hash?: string | null }
 
 /** Only the newest code counts, so a new one cancels the older ones. */
 async function openCode(env: Env, table: CodeTable, accountId: string, purpose?: string): Promise<Code | null> {
@@ -105,8 +99,8 @@ const clearPasswordCount = (env: Env, accountId: string) =>
 async function useCode(env: Env, table: CodeTable, latest: Code | null, code: string): Promise<boolean> {
   if (!latest) return false;
   // Counted before comparing, so guesses sent at the same moment all count.
-  if (!await withinLimit(env, `code:${latest.id}`, MAX_GUESSES) || !sameText(String(code), latest.code)) return false;
-  const used = await env.DB.prepare(`UPDATE ${table} SET used = 1 WHERE id = ? AND used = 0`).bind(latest.id).run();
+  if (!await withinLimit(env, `code:${latest.id}`, MAX_GUESSES) || !await codeFits(env, latest.purpose ?? 'reset', latest, String(code))) return false;
+  const used = await env.DB.prepare(`UPDATE ${table} SET used = 1, code = '' WHERE id = ? AND used = 0`).bind(latest.id).run();
   return used.meta.changes === 1;
 }
 
@@ -416,7 +410,7 @@ export async function resendOtp(request: Request, env: Env): Promise<Response> {
   return jsonResponse({ success: true });
 }
 
-async function sendOtp(env: Env, { id: accountId, email, name, role, status }: Pick<Account, 'id' | 'email' | 'name' | 'role' | 'status'>, purpose: string, challengeHash: string | null = null): Promise<Mail> {
+async function sendOtp(env: Env, { id: accountId, email, name, role, status }: Pick<Account, 'id' | 'email' | 'name' | 'role' | 'status'>, purpose: 'verify_email' | 'login', challengeHash: string | null = null): Promise<Mail> {
   if (await tooManyCodes(env, 'email_otps', accountId, purpose)) return 'hour';
   const toConfirm = purpose === 'verify_email';
   const perDay = toConfirm ? Infinity : role === 'super_admin' ? MAX_LOGIN_CODES_PER_DAY_OWNER : MAX_LOGIN_CODES_PER_DAY;
@@ -427,10 +421,11 @@ async function sendOtp(env: Env, { id: accountId, email, name, role, status }: P
   const code = randomCode(toConfirm && role === 'it_partner' && approvedByAddress(email) ? 8 : 6);
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
+  const id = generateId();
   const counted = await execute(env.DB,
     `INSERT INTO email_otps (id, account_id, code, purpose, expires_at, challenge_hash) SELECT ?, ?, ?, ?, ?, ? WHERE ${room.sql}
        AND (SELECT COUNT(*) FROM email_otps WHERE account_id = ? AND purpose = ? AND created_at > datetime('now', '-1 hour')) < ${MAX_CODES_PER_HOUR}`,
-    [generateId(), accountId, code, purpose, expiresAt, challengeHash, ...room.params, accountId, purpose]
+    [id, accountId, await codeHash(env, purpose, id, code), purpose, expiresAt, challengeHash, ...room.params, accountId, purpose]
   );
   if (!counted.meta.changes) return 'day';
 
@@ -476,9 +471,10 @@ export async function forgotPassword(request: Request, env: Env): Promise<Respon
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
   const room = mailRoom(account.role, true);
+  const id = generateId();
   const counted = await execute(env.DB,
     `INSERT INTO password_resets (id, account_id, code, expires_at) SELECT ?, ?, ?, ? WHERE ${room.sql}`,
-    [generateId(), account.id, code, expiresAt, ...room.params]
+    [id, account.id, await codeHash(env, 'reset', id, code), expiresAt, ...room.params]
   );
   if (!counted.meta.changes) return jsonResponse({ success: true });
 

@@ -248,13 +248,13 @@ All endpoints enforce row-level security: partners and families see only their o
 ```
 PUT /api/devices/:id/pin
 {
-  "pin": "4829",
+  "pin": "482915",
   "max_pause_minutes": 60,
   "pin_permissions": ["pause"]
 }
 ```
 
-A PIN has 4 to 8 digits. The longest pause is 0 to 1440 minutes, and 0 means that the PIN cannot pause.
+A PIN has 6 to 8 digits. Shorter ones from before 0.5.1 keep working until they are changed. The longest pause is 0 to 1440 minutes, and 0 means that the PIN cannot pause.
 
 ### Device user enters the PIN
 

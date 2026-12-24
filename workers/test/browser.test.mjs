@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { build } from 'esbuild';
+import { codesFor, mailbox } from './mailbox.mjs';
 import { Miniflare, Response } from 'miniflare';
 import { chromium } from 'playwright-core';
 
@@ -18,7 +19,7 @@ before(async () => {
     bundle: true, format: 'esm', write: false, target: 'es2022',
   });
   mf = new Miniflare({
-    modules: true, script: out.outputFiles[0].text, compatibilityDate: '2024-09-23', d1Databases: ['DB'], port: 0,
+    modules: true, script: out.outputFiles[0].text, compatibilityDate: '2024-09-23', ...mailbox, d1Databases: ['DB'], port: 0,
     serviceBindings: {
       ASSETS: request => {
         const name = new URL(request.url).pathname.slice(1);
@@ -511,10 +512,10 @@ test('a mistake or a lost answer in setup does not add a second PC', async () =>
   await page.fill('#device-name', 'Study Laptop');
   await page.fill('#device-pin', '12');
   await page.click('#register-btn');
-  await page.locator('.toast-error', { hasText: '4 to 8 digits' }).waitFor();
+  await page.locator('.toast-error', { hasText: '6 to 8 digits' }).waitFor();
   assert.deepEqual(await rows(), []);
 
-  await page.fill('#device-pin', '1234');
+  await page.fill('#device-pin', '123456');
   await page.fill('#max-pause', '0');
   let lost = true;
   await page.route(url => url.pathname === '/api/devices', async route => {
@@ -1112,10 +1113,10 @@ test('a family signs up, enters the code and is on its own dashboard', async () 
   await page.fill('#password', 'first password');
   await page.click('#submit-btn');
   await page.locator('#step-code').waitFor();
-  const account = await db.prepare("SELECT id, role FROM accounts WHERE email = 'family@example.test'").first();
+  const account = await db.prepare("SELECT email, role FROM accounts WHERE email = 'family@example.test'").first();
   assert.equal(account.role, 'user');
   // The cookie is only for https, which the browser grants to localhost alone.
-  await page.fill('#code', await db.prepare('SELECT code FROM email_otps WHERE account_id = ?').bind(account.id).first('code'));
+  await page.fill('#code', codesFor(account.email, 'verify_email')[0]);
   await page.click('#step-code [type=submit]');
   await page.waitForURL('**/admin/index.html');
   await until(() => document.querySelector('.user-role').textContent === 'Family');
@@ -1136,7 +1137,7 @@ test('a partner chooses that at sign-up, and waits as before', async () => {
   await page.locator('#step-code').waitFor();
   const { id, role, organization } = await db.prepare("SELECT id, role, organization FROM accounts WHERE email = 'helper@example.test'").first();
   assert.deepEqual([role, organization], ['it_partner', 'Example School']);
-  await page.fill('#code', await db.prepare('SELECT code FROM email_otps WHERE account_id = ?').bind(id).first('code'));
+  await page.fill('#code', codesFor(await db.prepare('SELECT email FROM accounts WHERE id = ?').bind(id).first('email'), 'verify_email')[0]);
   await page.click('#step-code [type=submit]');
   await page.waitForURL('**/admin/awaiting.html');
 });
@@ -1290,7 +1291,7 @@ test('a partner at tag.org signs up with a code of 8 digits', async () => {
   for (const [id, value] of [['name', 'Blake Rivera'], ['email', 'blake.rivera@tag.org'], ['password', 'first password'], ['org', 'Example School'], ['reason', 'Office PCs']]) await page.fill(`#${id}`, value);
   await page.click('#submit-btn');
   await page.locator('#step-code').waitFor();
-  const code = await db.prepare("SELECT code FROM email_otps WHERE account_id = (SELECT id FROM accounts WHERE email = 'blake.rivera@tag.org')").first('code');
+  const code = codesFor('blake.rivera@tag.org', 'verify_email')[0];
   assert.equal(code.length, 8);
   await page.fill('#code', code);
   await page.click('#step-code [type=submit]');

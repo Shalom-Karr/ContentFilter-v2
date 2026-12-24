@@ -3,6 +3,7 @@ import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { build } from 'esbuild';
+import { codesFor, mailbox } from './mailbox.mjs';
 import { Miniflare } from 'miniflare';
 
 const root = new URL('..', import.meta.url);
@@ -14,7 +15,7 @@ before(async () => {
     entryPoints: [new URL('src/index.ts', root).pathname.replace(/^\/([A-Za-z]:)/, '$1')],
     bundle: true, format: 'esm', write: false, target: 'es2022',
   });
-  mf = new Miniflare({ modules: true, script: out.outputFiles[0].text, compatibilityDate: '2024-09-23', bindings: { BOOTSTRAP_SECRET: 'set at deploy time' }, d1Databases: ['DB'] });
+  mf = new Miniflare({ modules: true, script: out.outputFiles[0].text, compatibilityDate: '2024-09-23', ...mailbox, bindings: { ...mailbox.bindings, BOOTSTRAP_SECRET: 'set at deploy time' }, d1Databases: ['DB'] });
   db = await mf.getD1Database('DB');
   for (const file of ['schema.sql', ...readdirSync(new URL('migrations/', root)).sort().map(f => `migrations/${f}`)]) {
     const sql = readFileSync(new URL(file, root), 'utf8').replace(/^--.*$/gm, '');
@@ -34,7 +35,7 @@ async function call(method, path, body, who) {
 }
 const signUp = (more = {}, email = `person${++people}@example.test`) => call('POST', '/auth/register', { email, password: PASSWORD, name: 'Avery Lane', ...more });
 const account = id => db.prepare('SELECT * FROM accounts WHERE id = ?').bind(id).first();
-const lastCode = (id, purpose) => db.prepare('SELECT code FROM email_otps WHERE account_id = ? AND purpose = ? ORDER BY rowid DESC').bind(id, purpose).first('code');
+const lastCode = async (id, purpose) => codesFor((await account(id)).email, purpose)[0];
 
 /** Signs up and enters the code. */
 async function confirmed(more) {
@@ -108,7 +109,7 @@ test('a family reaches only its own PCs and what they sent', async () => {
   assert.deepEqual((await see(boss)).filter((_, i) => i !== 4), [1, 2, 1, 1, 1, 1, 1]);
   for (const other of [blake, partner]) {
     assert.deepEqual((await see(other)).map(n => n || 0), Array(8).fill(0));
-    for (const [method, path, body] of [['GET', ''], ['PUT', '', { name: 'Taken' }], ['DELETE', ''], ['POST', '/restore'], ['PUT', '/pin', { pin: '1234' }], ['POST', '/pause', { minutes: 5 }], ['DELETE', '/pause'],
+    for (const [method, path, body] of [['GET', ''], ['PUT', '', { name: 'Taken' }], ['DELETE', ''], ['POST', '/restore'], ['PUT', '/pin', { pin: '123456' }], ['POST', '/pause', { minutes: 5 }], ['DELETE', '/pause'],
       ['POST', '/uninstall-code'], ['POST', '/recovery-code'], ['GET', '/commands'], ['POST', '/commands', { line: 'status' }], ['GET', '/logs'], ['GET', '/unblock-requests']]) {
       assert.equal((await call(method, `/devices/${mine.id}${path}`, body, other)).status, 403, `${method} ${path}`);
     }
@@ -197,12 +198,12 @@ test('a family cannot set or change a PIN, its rights or the longest pause, but 
   const [avery, boss] = [await family(), await owner()];
   const mine = await pc(avery);
   const pin = () => db.prepare('SELECT pin_hash, pin_permissions, max_pause_minutes FROM devices WHERE id = ?').bind(mine.id).first();
-  assert.equal((await call('PUT', `/devices/${mine.id}/pin`, { pin: '4321', pin_permissions: ['pause'], max_pause_minutes: 30 }, boss)).status, 200);
+  assert.equal((await call('PUT', `/devices/${mine.id}/pin`, { pin: '432100', pin_permissions: ['pause'], max_pause_minutes: 30 }, boss)).status, 200);
   const before = await pin();
   assert.match(before.pin_hash, /^sha512:/);
 
   const { settings_revision } = (await call('GET', `/devices/${mine.id}`, undefined, avery)).body;
-  for (const field of [{ pin: '1234' }, { pin_permissions: ['pause'] }, { max_pause_minutes: 1440 }, { pin_hash: 'x' }]) {
+  for (const field of [{ pin: '123456' }, { pin_permissions: ['pause'] }, { max_pause_minutes: 1440 }, { pin_hash: 'x' }]) {
     for (const [method, path, body] of [['PUT', `/devices/${mine.id}/pin`, field], ['PUT', `/devices/${mine.id}`, { name: 'Study PC', ...field }],
       ['PUT', `/devices/${mine.id}`, { settings: field, settings_revision }], ['POST', '/devices', { name: 'Office PC', ...field }], ['POST', '/devices', { name: 'Office PC', settings: field }]]) {
       const refused = await call(method, path, body, avery);

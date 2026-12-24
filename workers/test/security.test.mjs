@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import net from 'node:net';
 import { build } from 'esbuild';
+import { codesFor } from './mailbox.mjs';
 import { Miniflare, Response } from 'miniflare';
 
 const root = new URL('..', import.meta.url);
@@ -35,7 +36,7 @@ before(async () => {
   });
   mf = new Miniflare({
     modules: true, script: out.outputFiles[0].text, compatibilityDate: '2024-09-23', d1Databases: ['DB'], port: 0, host: '127.0.0.1',
-    bindings: { RESEND_API_KEY: 'made up', RESEND_READ_KEY: 'made up' },
+    bindings: { JWT_SECRET: 'only for these tests', RESEND_API_KEY: 'made up', RESEND_READ_KEY: 'made up' },
     outboundService: async request => {
       if (request.method === 'POST') mails.push(await request.json());
       return new Response(JSON.stringify(request.method === 'POST' ? {} : received));
@@ -87,7 +88,7 @@ async function signUp(email, more = {}) {
   if (answer.body.challenge) challenges[email] = answer.body.challenge;
   return answer;
 }
-const codeOf = async email => (await one('SELECT code FROM email_otps WHERE account_id = (SELECT id FROM accounts WHERE email = ?) ORDER BY rowid DESC', email))?.code;
+const codeOf = async email => codesFor(email, 'verify_email', mails)[0];
 const confirm = async (email, more) => call('POST', '/auth/verify-email', { email, code: await codeOf(email), challenge: challenges[email], ...more });
 const login = email => call('POST', '/auth/login', { email, password: PASSWORD });
 
@@ -110,7 +111,7 @@ test('F1: a request held open does nothing after a take-over or a suspension', a
   for (const end of [d => link('casey', d), () => call('PUT', '/partners/blake/suspend', undefined, 'boss')]) {
     const d = await pc('blake');
     const asked = [held('POST', `/devices/${d.id}/pause`, 'blake', { minutes: 60 }), held('PUT', `/devices/${d.id}`, 'blake', { watch_only: true }), held('POST', `/devices/${d.id}/commands`, 'blake', { line: 'restart-pc' }),
-      held('PUT', `/devices/${d.id}/pin`, 'blake', { pin: '1234' }), held('DELETE', `/devices/${d.id}`, 'blake', {})];
+      held('PUT', `/devices/${d.id}/pin`, 'blake', { pin: '123456' }), held('DELETE', `/devices/${d.id}`, 'blake', {})];
     await new Promise(resolve => setTimeout(resolve, 500));
     assert.equal((await end(d)).status, 200);
     const answers = [];
@@ -125,7 +126,7 @@ test('F1: a request held open does nothing after a take-over or a suspension', a
 const MINE = 'AS mine', SESSION = 'JOIN sessions';
 const GAPS = { 'someone else takes charge': "UPDATE devices SET managed_by = 'casey'", 'the owner suspends the account': "UPDATE accounts SET status = 'suspended' WHERE id = 'blake'" };
 for (const [method, path, body, after = MINE] of [
-  ['PUT', '/devices/ID', { name: 'Taken' }], ['PUT', '/devices/ID', { watch_only: true }], ['PUT', '/devices/ID/pin', { pin: '1234' }], ['DELETE', '/devices/ID/pin'],
+  ['PUT', '/devices/ID', { name: 'Taken' }], ['PUT', '/devices/ID', { watch_only: true }], ['PUT', '/devices/ID/pin', { pin: '123456' }], ['DELETE', '/devices/ID/pin'],
   ['POST', '/devices/ID/pause', { minutes: 60 }], ['DELETE', '/devices/ID/pause'], ['POST', '/devices/ID/uninstall-code'], ['POST', '/devices/ID/recovery-code'],
   ['POST', '/devices/ID/commands', { line: 'restart-pc' }], ['DELETE', '/devices/ID'], ['DELETE', '/devices/ID', { forever: true, name: 'Study PC' }], ['POST', '/devices/ID/restore'],
   ['PUT', '/unblock-requests/REQUEST', { status: 'approved' }, 'SELECT * FROM devices WHERE id = ? AND id IN'], ['PUT', '/unblock-requests/REQUEST', { status: 'denied' }, 'SELECT * FROM devices WHERE id = ? AND id IN'],
@@ -654,7 +655,7 @@ test('N3: wrong passwords of strangers do not keep out a browser that was signed
   assert.equal((await browse('/auth/login', known, { email: 'blake@tag.org', password: PASSWORD })).status, 429);
 
   await call('POST', '/auth/forgot-password', { email });
-  const { code } = await one('SELECT code FROM password_resets ORDER BY rowid DESC');
+  const [code] = codesFor(email, 'reset', mails);
   const reset = await browse('/auth/reset-password', '', { email, code, ...PASS });
   assert.equal((await login(email)).status, 401);
   assert.equal((await browse('/auth/login', '', { email, ...PASS })).status, 200, 'the count starts again');

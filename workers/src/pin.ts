@@ -8,9 +8,9 @@ export const pinPermissions = (value: unknown) => (Array.isArray(value) && value
 
 const encoder = new TextEncoder();
 
-/** What is wrong with a PIN or longest pause, in words for the manager. The PC's own field takes 4 to 8 digits. */
+/** What is wrong with a PIN or longest pause, in words for the manager. The PC's own field takes 8 digits at most. PINs of 4 and 5 digits from before 0.5.1 go on working. */
 export function pinProblem({ pin, max_pause_minutes: longest }: { pin?: unknown; max_pause_minutes?: unknown }): string | null {
-  if (pin && !/^\d{4,8}$/.test(String(pin))) return 'The PIN must be 4 to 8 digits';
+  if (pin && !/^\d{6,8}$/.test(String(pin))) return 'The PIN must be 6 to 8 digits';
   if (longest !== undefined && !(Number.isInteger(longest) && (longest as number) >= 0 && (longest as number) <= 1440)) {
     return 'The longest pause must be 0 to 1440 minutes';
   }

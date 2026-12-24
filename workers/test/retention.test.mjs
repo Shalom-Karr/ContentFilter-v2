@@ -15,7 +15,7 @@ before(async () => {
     entryPoints: [new URL('src/index.ts', root).pathname.replace(/^\/([A-Za-z]:)/, '$1')],
     bundle: true, format: 'esm', write: false, target: 'es2022',
   });
-  mf = new Miniflare({ modules: true, script: out.outputFiles[0].text, compatibilityDate: '2024-09-23', d1Databases: ['DB'] });
+  mf = new Miniflare({ modules: true, script: out.outputFiles[0].text, compatibilityDate: '2024-09-23', bindings: { JWT_SECRET: 'only for these tests' }, d1Databases: ['DB'] });
   db = await mf.getD1Database('DB');
   for (const file of ['schema.sql', ...readdirSync(new URL('migrations/', root)).sort().map(f => `migrations/${f}`)]) {
     const sql = readFileSync(new URL(file, root), 'utf8').replace(/^--.*$/gm, '');

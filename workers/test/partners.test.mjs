@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { build } from 'esbuild';
+import { codesFor, mailbox } from './mailbox.mjs';
 import { Miniflare } from 'miniflare';
 
 const root = new URL('..', import.meta.url);
@@ -16,7 +17,7 @@ before(async () => {
     entryPoints: [new URL('src/index.ts', root).pathname.replace(/^\/([A-Za-z]:)/, '$1')],
     bundle: true, format: 'esm', write: false, target: 'es2022',
   });
-  mf = new Miniflare({ modules: true, script: out.outputFiles[0].text, compatibilityDate: '2024-09-23', d1Databases: ['DB'] });
+  mf = new Miniflare({ modules: true, script: out.outputFiles[0].text, compatibilityDate: '2024-09-23', ...mailbox, d1Databases: ['DB'] });
   db = await mf.getD1Database('DB');
   for (const file of ['schema.sql', ...readdirSync(new URL('migrations/', root)).sort().map(f => `migrations/${f}`)]) {
     const sql = readFileSync(new URL(file, root), 'utf8').replace(/^--.*$/gm, '');
@@ -59,7 +60,7 @@ const notices = async who => (await call('GET', '/notices', undefined, who)).bod
 async function confirm(email, more = {}) {
   const made = await call('POST', '/auth/register', { email, password: PASSWORD, name: 'Avery Lane', ...more });
   if (made.status !== 201) return { made };
-  const code = await db.prepare('SELECT code FROM email_otps WHERE account_id = ?').bind(made.body.id).first('code');
+  const code = codesFor(email.toLowerCase(), 'verify_email')[0];
   const answer = await call('POST', '/auth/verify-email', { email, code, challenge: made.body.challenge });
   return { made, answer, account: await db.prepare('SELECT * FROM accounts WHERE id = ?').bind(made.body.id).first() };
 }
@@ -97,7 +98,7 @@ test('an address at tag.org changes nothing for a family or for someone the owne
   assert.deepEqual([account.role, account.status, account.reviewed_at], ['user', 'approved', null]);
 
   const { body } = await call('POST', '/auth/register', { email: 'no@tag.org', password: PASSWORD, name: 'Blake Rivera' });
-  const code = await db.prepare('SELECT code FROM email_otps WHERE account_id = ?').bind(body.id).first('code');
+  const code = codesFor('no@tag.org', 'verify_email')[0];
   assert.equal((await call('PUT', `/partners/${body.id}/deny`, undefined, 'boss')).status, 200);
   assert.equal((await call('POST', '/auth/verify-email', { email: 'no@tag.org', code })).status, 400);
   // Even if the account were waiting for a code again.
@@ -135,7 +136,7 @@ async function sees(who, d) {
   ];
 }
 /** Every address about one PC that a manager can use. */
-const ACTIONS = [['GET', ''], ['PUT', '', { name: 'Taken' }], ['PUT', '/pin', { pin: '1234' }], ['DELETE', '/pin'], ['POST', '/pause', { minutes: 5 }], ['DELETE', '/pause'], ['POST', '/uninstall-code'],
+const ACTIONS = [['GET', ''], ['PUT', '', { name: 'Taken' }], ['PUT', '/pin', { pin: '123456' }], ['DELETE', '/pin'], ['POST', '/pause', { minutes: 5 }], ['DELETE', '/pause'], ['POST', '/uninstall-code'],
   ['POST', '/recovery-code'], ['GET', '/commands'], ['POST', '/commands', { line: 'status' }], ['GET', '/logs'], ['GET', '/unblock-requests'], ['DELETE', ''], ['POST', '/restore'], ['DELETE', '/partner']];
 
 /** A PC with one blocked site, one request and one report. */
@@ -167,7 +168,7 @@ test('the family and the partner in charge see a linked PC everywhere, and nobod
 test('the partner in charge can do what a partner does, but not take the PC from the family\'s list', async () => {
   const mine = await busyPc('family');
   await link('blake', mine.device_id);
-  for (const [method, path, body, status = 200] of [['PUT', '/pin', { pin: '4321', pin_permissions: ['pause'], max_pause_minutes: 30 }], ['PUT', '', { watch_only: true }], ['PUT', '', { watch_only: false }],
+  for (const [method, path, body, status = 200] of [['PUT', '/pin', { pin: '432100', pin_permissions: ['pause'], max_pause_minutes: 30 }], ['PUT', '', { watch_only: true }], ['PUT', '', { watch_only: false }],
     ['POST', '/pause', { minutes: 5 }, 201], ['DELETE', '/pause'], ['POST', '/uninstall-code', undefined, 201], ['POST', '/recovery-code'], ['POST', '/commands', { line: 'status' }, 201],
     ['DELETE', '', undefined, 403], ['DELETE', '', { forever: true, name: 'Study PC' }, 403], ['POST', '/restore', undefined, 403]]) {
     assert.equal((await call(method, `/devices/${mine.id}${path}`, body, 'blake')).status, status, `${method} ${path}`);
@@ -216,7 +217,7 @@ test('a family cannot link a PC, and a suspended partner loses linked PCs at onc
 
 /** Leaves behind everything a partner can: a PIN, a pause, codes and a waiting command. */
 async function leave(who, d) {
-  await call('PUT', `/devices/${d.id}/pin`, { pin: '4321', pin_permissions: ['pause'], max_pause_minutes: 30 }, who);
+  await call('PUT', `/devices/${d.id}/pin`, { pin: '432100', pin_permissions: ['pause'], max_pause_minutes: 30 }, who);
   await call('POST', `/devices/${d.id}/pause`, { minutes: 60 }, who);
   await call('POST', `/devices/${d.id}/commands`, { line: 'restart-pc' }, who);
   const has = (await call('POST', '/devices/sync', { version: '0.5.1' }, d)).body.recovery_hash;
@@ -253,7 +254,7 @@ test('ending a link stops everything the partner left, and keeps settings and al
 
 test('a PIN and a pause from the owner stay when a link ends', async () => {
   const mine = await pc('family');
-  await call('PUT', `/devices/${mine.id}/pin`, { pin: '4321', pin_permissions: ['pause'], max_pause_minutes: 30 }, 'boss');
+  await call('PUT', `/devices/${mine.id}/pin`, { pin: '432100', pin_permissions: ['pause'], max_pause_minutes: 30 }, 'boss');
   await link('blake', mine.device_id);
   await call('POST', `/devices/${mine.id}/pause`, { minutes: 60 }, 'boss');
   await call('DELETE', `/devices/${mine.id}/partner`, undefined, 'blake');

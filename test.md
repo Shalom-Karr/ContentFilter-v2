@@ -50,7 +50,7 @@ Name every screenshot as shown at each step (for example `01a-register-form.png`
 
 **Expected**: Login completes, dashboard shows with stats cards and sidebar nav (stats may all be 0).
 
-> **Note on OTP delivery**: If OTP emails don't arrive, the Resend API key may be expired. Workaround: read the code from D1 directly via `npx wrangler d1 execute shalomkarr-filter --command "SELECT code FROM otp_codes ORDER BY created_at DESC LIMIT 1"`. If this keeps happening, regenerate the key: `npx wrangler secret put RESEND_API_KEY`.
+> **Note on OTP delivery**: If OTP emails don't arrive, the Resend API key may be expired. Make a new one and set it: `npx wrangler secret put RESEND_API_KEY`. The code cannot be read from the database, which keeps only a keyed hash of it.
 
 ---
 

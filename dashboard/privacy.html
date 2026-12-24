@@ -131,12 +131,12 @@ a { color: var(--accent); }
       <tbody>
         <tr><td>Activity and pauses of a PC, requests to open a site, and problem reports</td><td>Until the PC is deleted for good</td></tr>
         <tr><td>Commands from the dashboard, and the PC's answers</td><td>Until the PC is deleted for good. Those older than 30 days are deleted when the next command is sent</td></tr>
-        <tr><td>A PC: its name, settings, PIN (as a hash), recovery code, latest state, and which IT partners were sent away from it</td><td>Until the PC is deleted for good</td></tr>
+        <tr><td>A PC: its name, settings, PIN (as a hash), recovery code (encrypted), latest state, and which IT partners were sent away from it</td><td>Until the PC is deleted for good</td></tr>
         <tr><td>Audit log: sign-ins, wrong passwords, emails sent, and what managers changed, with email address and internet address (IP)</td><td>No end. It stays when a PC is deleted</td></tr>
         <tr><td>An account: name, email address, password (as a hash), and for IT partners the organization and the reason for applying</td><td>Until the owner of this server deletes it</td></tr>
-        <tr><td>Codes sent by email</td><td>2 days. They stop working after 10 or 15 minutes</td></tr>
+        <tr><td>Codes sent by email (as a hash)</td><td>They stop working after 10 or 15 minutes and are then deleted. That one was sent is kept for 2 days</td></tr>
         <tr><td>A cookie that shows that this browser was signed in before. It is only in your browser</td><td>180 days, or until the password changes</td></tr>
-        <tr><td>Uninstall codes and sign-ins</td><td>Until they end: 1 hour and 24 hours</td></tr>
+        <tr><td>Uninstall codes and sign-ins (as a hash)</td><td>Until they end: 1 hour and 24 hours</td></tr>
         <tr><td>Counts of wrong tries, with the internet address</td><td>About an hour</td></tr>
         <tr><td>Counts of what an account and its PCs stored</td><td>About a day</td></tr>
       </tbody>

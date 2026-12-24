@@ -6,6 +6,7 @@ import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 
 const root = new URL('..', import.meta.url);
+const SECRET = 'only for these tests';
 let mf, db;
 
 /** The cookie of an account that signed in before the tests started. */
@@ -52,7 +53,7 @@ before(async () => {
   });
   mf = new Miniflare({
     modules: true, script: out.outputFiles[0].text, compatibilityDate: '2024-09-23',
-    d1Databases: ['DB'],
+    bindings: { JWT_SECRET: SECRET }, d1Databases: ['DB'],
   });
   db = await mf.getD1Database('DB');
   const migrations = readdirSync(new URL('migrations/', root)).sort().map(f => `migrations/${f}`);
@@ -264,11 +265,11 @@ test('pause and resume reach the device as distinct commands', async () => {
 
 test('a dashboard PIN reaches the device in the format the agent verifies', async () => {
   const d = await newDevice('pin');
-  assert.equal((await call('PUT', `/devices/${d.id}/pin`, as('owner'), { pin: '1234', pin_permissions: ['pause'] })).status, 200);
+  assert.equal((await call('PUT', `/devices/${d.id}/pin`, as('owner'), { pin: '123456', pin_permissions: ['pause'] })).status, 200);
   const { policy } = (await sync(d.token)).body;
   const [scheme, salt, hash] = policy.pin_hash.split(':');
   assert.equal(scheme, 'sha512');
-  assert.equal(hash, pbkdf2Sync('1234', Buffer.from(salt, 'base64'), 100000, 64, 'sha512').toString('base64'));
+  assert.equal(hash, pbkdf2Sync('123456', Buffer.from(salt, 'base64'), 100000, 64, 'sha512').toString('base64'));
   assert.deepEqual(policy.pin_permissions, ['pause']);
 });
 
@@ -276,7 +277,7 @@ test('another partner cannot control the device', async () => {
   const d = await newDevice('ownership');
   assert.equal((await call('POST', `/devices/${d.id}/pause`, as('stranger'), { minutes: 15 })).status, 403);
   assert.equal((await call('DELETE', `/devices/${d.id}/pause`, as('stranger'))).status, 403);
-  assert.equal((await call('PUT', `/devices/${d.id}/pin`, as('stranger'), { pin: '1234' })).status, 403);
+  assert.equal((await call('PUT', `/devices/${d.id}/pin`, as('stranger'), { pin: '123456' })).status, 403);
 });
 
 test('an approved unblock request becomes an allowed domain', async () => {
@@ -764,7 +765,7 @@ test('log pages are counted and filtered on the server, with sane limits', async
 
 test('a PIN can only pause, and the work and call switches reach the PC', async () => {
   const d = await newDevice('switches');
-  await call('PUT', `/devices/${d.id}/pin`, as('owner'), { pin: '1234', pin_permissions: ['pause', 'uninstall', 'whitelist'] });
+  await call('PUT', `/devices/${d.id}/pin`, as('owner'), { pin: '123456', pin_permissions: ['pause', 'uninstall', 'whitelist'] });
   const before = (await sync(d.token)).body.policy;
   assert.deepEqual([before.pin_permissions, before.allow_work_tools, before.strict_udp], [['pause'], false, false]);
   await save(d.id, { settings: { allow_work_tools: true, strict_udp: true } });
@@ -811,7 +812,7 @@ test('PINs and longest pauses follow one rule everywhere', async () => {
   const d = await newDevice('pin-rule');
   const set = async body => (await call('PUT', `/devices/${d.id}/pin`, as('owner'), body)).status;
   const add = async body => (await call('POST', '/devices', as('owner'), { name: 'pin-rule-2', ...body })).status;
-  for (const [pin, good] of [['123', 0], ['1234', 1], ['12345678', 1], ['123456789', 0], ['12a4', 0]]) {
+  for (const [pin, good] of [['123', 0], ['1234', 0], ['12345', 0], ['123456', 1], ['12345678', 1], ['123456789', 0], ['12a4', 0]]) {
     assert.deepEqual([await set({ pin }), await add({ pin })], good ? [200, 201] : [400, 400], pin);
   }
   for (const [max_pause_minutes, good] of [[-1, 0], [0, 1], [1, 1], [120, 1], [121, 1], [1440, 1], [1441, 0], [1.5, 0]]) {
@@ -836,7 +837,7 @@ test('the audit log says who changed what on a PC, without secrets', async () =>
   const d = await newDevice('audited');
   await sync(d.token);
   await save(d.id, { settings: { blacklisted_domains: ['x.example'] } });
-  await call('PUT', `/devices/${d.id}/pin`, as('owner'), { pin: '4821' });
+  await call('PUT', `/devices/${d.id}/pin`, as('owner'), { pin: '482100' });
   const { code } = (await call('POST', `/devices/${d.id}/uninstall-code`, as('owner'))).body;
   await call('DELETE', `/devices/${d.id}`, as('owner'));
   await call('POST', `/devices/${d.id}/restore`, as('owner'));
@@ -845,7 +846,7 @@ test('the audit log says who changed what on a PC, without secrets', async () =>
   const change = JSON.parse(rows[1].details);
   assert.deepEqual([change.name, change.changed], ['audited', ['blacklisted_domains']]);
   assert.match(change.revision, /^[0-9a-f]{12}$/);
-  assert.doesNotMatch(JSON.stringify(rows), new RegExp(`4821|${code}`));
+  assert.doesNotMatch(JSON.stringify(rows), new RegExp(`482100|${code}`));
 });
 
 test('removing a PC keeps it linked, and only its manager can delete it for good', async () => {

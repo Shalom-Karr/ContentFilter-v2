@@ -239,7 +239,8 @@ ContentFilter-v2/
 │       ├── mail.ts                     # Support mail, read live from Resend
 │       ├── partners.ts                 # IT partner approval, family accounts
 │       ├── pin.ts                      # PIN, pause and resume
-│       ├── uninstall.ts                # One-time uninstall codes
+│       ├── uninstall.ts                # One-time uninstall codes, recovery codes
+│       ├── codes.ts                    # How codes are kept in the database
 │       ├── blocklists.ts               # Unblock requests
 │       ├── audit.ts, email.ts, ratelimit.ts
 │       ├── middleware.ts               # Sign-in and device checks, role guards
@@ -290,7 +291,14 @@ npx wrangler d1 migrations apply shalomkarr-filter --remote            # Before 
 npx wrangler deploy                                                    # API and dashboard together
 ```
 
-On a new installation, make the owner's account once. Set a long random secret, then use it:
+On a new installation, set a long random secret that protects the codes in the database, and keep it (see [Codes in the database](docs/architecture.md#codes-in-the-database)):
+
+```bash
+openssl rand -hex 32
+npx wrangler secret put JWT_SECRET
+```
+
+Make the owner's account once. Set a long random secret, then use it:
 
 ```bash
 npx wrangler secret put BOOTSTRAP_SECRET

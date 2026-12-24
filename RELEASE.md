@@ -24,6 +24,8 @@ Write what was seen, and what was not tested, in `PROOF.md`.
 
 Skip this if nothing changed in `workers/` or `dashboard/`. The new server must keep working with the last released version, because PCs update later than the server.
 
+First `npx --prefix workers wrangler secret list`: `JWT_SECRET` must be there, or nobody can sign in. It protects the codes in the database, so it must be long and random.
+
 From the root of the repo, on the commit you release. Put the backup outside the repo; it holds personal data.
 
 ```bash
@@ -35,6 +37,12 @@ npx --prefix workers wrangler deploy
 Then sign in at https://filter.shalomkarr.com/admin/ and check that a PC still shows as online.
 
 To go back: `npx --prefix workers wrangler rollback`. That brings back the old server, not the old database.
+
+**Back to a server from before 0.5.1**, which cannot read encrypted recovery codes: run this right after the rollback. Each PC then gets a new recovery code with its next sync. A PC without internet has none until then. Codes from emails and uninstall codes that are still open stop working; make new ones.
+
+```bash
+npx --prefix workers wrangler d1 execute shalomkarr-filter --remote --command "UPDATE devices SET recovery_next_code = NULL, recovery_next_hash = NULL WHERE recovery_next_code LIKE 'v1:%'; UPDATE devices SET recovery_code = NULL, recovery_hash = NULL, recovery_shown_at = NULL WHERE recovery_code LIKE 'v1:%'"
+```
 
 ## 4. Build and sign
 

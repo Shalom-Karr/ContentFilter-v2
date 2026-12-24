@@ -3,6 +3,8 @@ export interface Env {
   /** Needed once, to create the owner's account on a new server. */
   BOOTSTRAP_SECRET?: string;
   RESEND_API_KEY: string;
+  /** Protects the codes in the database, see codes.ts. With another value, open codes end and recovery codes are made again. */
+  JWT_SECRET: string;
   /** Reads the support mail. A key of its own, because the sending key should only be able to send. */
   RESEND_READ_KEY?: string;
   ASSETS?: { fetch: (request: Request) => Promise<Response> };

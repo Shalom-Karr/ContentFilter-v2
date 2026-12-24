@@ -1,6 +1,7 @@
 import { Env, Account, Device } from './types';
 import { queryAll, queryOne, execute } from './db';
 import { jsonResponse } from './middleware';
+import { sealOldRecovery } from './codes';
 
 const MAX_ATTEMPTS = 5;
 const WINDOW_SECONDS = 900; // 15 min
@@ -191,4 +192,11 @@ export async function cleanupExpiredEntries(env: Env): Promise<void> {
   // Kept for two days, because the daily mail limit counts them.
   await execute(env.DB, "DELETE FROM email_otps WHERE created_at < datetime('now', '-2 days')");
   await execute(env.DB, "DELETE FROM password_resets WHERE created_at < datetime('now', '-2 days')");
+  // Their codes are not needed for that.
+  for (const table of ['email_otps', 'password_resets']) {
+    await execute(env.DB, `UPDATE ${table} SET code = '' WHERE code != '' AND (used = 1 OR datetime(expires_at) < datetime('now'))`);
+  }
+  // A few each hour: Cloudflare's free plan allows 50 queries in one run.
+  await sealOldRecovery(env, await queryAll<Device>(env.DB,
+    "SELECT id, recovery_code, recovery_next_code FROM devices WHERE recovery_code NOT LIKE 'v1:%' OR recovery_next_code NOT LIKE 'v1:%' LIMIT 30"));
 }
