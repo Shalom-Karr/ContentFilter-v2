@@ -656,8 +656,7 @@ Without a code, administrators cannot stop or delete the services either (see [S
 | `POST` | `/api/auth/login` | None | Login → password check → sends OTP email |
 | `POST` | `/api/auth/verify-email` | None | Verify email with 6-digit code → status becomes `pending` (admin approval) |
 | `POST` | `/api/auth/verify-login-otp` | None | Complete login with email OTP → JWT |
-| `POST` | `/api/auth/send-login-otp` | None | Re-send login OTP |
-| `POST` | `/api/auth/resend-otp` | None | Resend verification code |
+| `POST` | `/api/auth/resend-otp` | None | Resend the code that confirms a new account's email. A new login code comes from `/api/auth/login` |
 | `POST` | `/api/auth/forgot-password` | None | Send password reset code |
 | `POST` | `/api/auth/reset-password` | None | Reset password with code |
 | `GET` | `/api/account/profile` | JWT | Get user profile |

@@ -191,6 +191,18 @@
           <div id="forgot-msg" style="margin-bottom:.75rem;display:none;font-size:.8125rem"></div>
           <button type="submit" class="btn btn-primary" style="width:100%">Send Reset Code</button>
         </form>
+        <form id="reset-form" style="display:none;margin-top:1rem">
+          <div class="form-group">
+            <label for="reset-code">Code from the email</label>
+            <input type="text" id="reset-code" class="form-input" required placeholder="8 digits" maxlength="8" pattern="[0-9]{8}" inputmode="numeric" autocomplete="one-time-code">
+          </div>
+          <div class="form-group">
+            <label for="reset-password">New password</label>
+            <input type="password" id="reset-password" class="form-input" required minlength="8" autocomplete="new-password">
+          </div>
+          <div id="reset-error" class="form-error" style="margin-bottom:.75rem;display:none"></div>
+          <button type="submit" class="btn btn-primary" style="width:100%">Save New Password</button>
+        </form>
         <div style="text-align:center;margin-top:1rem">
           <a href="#" onclick="showLogin();return false" style="font-size:.8125rem">Back to sign in</a>
         </div>
@@ -615,11 +627,13 @@ async function handleResendOtp() {
   const link = document.getElementById('resend-link');
   link.textContent = 'Sending...';
   try {
-    await fetch(API + '/auth/resend-otp', {
+    const login = otpPurpose === 'login';
+    const res = await fetch(API + (login ? '/auth/login' : '/auth/resend-otp'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: pendingEmail, purpose: otpPurpose })
+      body: JSON.stringify({ email: pendingEmail, ...(login ? { password: document.getElementById('login-password').value } : { purpose: otpPurpose }) })
     });
+    if (!res.ok) throw new Error();
     link.textContent = 'Code sent!';
     setTimeout(() => link.textContent = 'Resend code', 3000);
   } catch {
@@ -639,11 +653,39 @@ document.getElementById('forgot-form').addEventListener('submit', async (e) => {
     });
     msg.style.display = 'block';
     msg.style.color = 'var(--success)';
-    msg.textContent = 'If that email exists, a reset code has been sent.';
+    msg.textContent = 'If that email has an account, a code is on its way.';
+    document.getElementById('reset-form').style.display = 'block';
+    document.getElementById('reset-code').focus();
   } catch {
     msg.style.display = 'block';
     msg.style.color = 'var(--danger)';
     msg.textContent = 'Failed to send reset code.';
+  }
+});
+
+document.getElementById('reset-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const err = document.getElementById('reset-error');
+  err.style.display = 'none';
+  try {
+    const res = await fetch(API + '/auth/reset-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: document.getElementById('forgot-email').value,
+        code: document.getElementById('reset-code').value,
+        password: document.getElementById('reset-password').value
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'The password was not changed');
+    e.target.reset();
+    e.target.style.display = 'none';
+    showLogin();
+    toast('Password changed. Sign in with the new one.', 'success');
+  } catch (ex) {
+    err.textContent = ex.message;
+    err.style.display = 'block';
   }
 });
 

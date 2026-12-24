@@ -111,9 +111,8 @@ See `workers/schema.sql`, the later changes in `workers/migrations/`, and the ov
 POST   /api/auth/register              — Create account (pending_verification)
 POST   /api/auth/login                 — Password check → sends OTP
 POST   /api/auth/verify-email          — Verify the email code → waits for approval
-POST   /api/auth/send-login-otp        — Resend login OTP
 POST   /api/auth/verify-login-otp      — Verify login OTP → JWT
-POST   /api/auth/resend-otp            — Resend any OTP
+POST   /api/auth/resend-otp            — Resend the code for a new account
 POST   /api/auth/forgot-password       — Send password reset code
 POST   /api/auth/reset-password        — Reset password with code
 ```

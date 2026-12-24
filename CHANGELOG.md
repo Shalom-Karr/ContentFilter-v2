@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0 (not released yet)
+
+### Security (server, live since 2026-12-23)
+- Password reset codes could be guessed without limit. A code now has 8 digits, works once, and stops after 5 wrong tries from any address.
+- A login code could be requested without the password, and confirming an email could sign in to an account already in use. Both are closed.
+- Only the newest code works, and an account gets at most 5 codes an hour.
+- The dashboard now has the form for entering a reset code, which was missing.
+- Server errors no longer show internal details.
+
 ## 0.4.0 (2026-12-23)
 
 ### Read first

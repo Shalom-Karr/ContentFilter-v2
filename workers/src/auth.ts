@@ -45,6 +45,40 @@ async function verifyPassword(password: string, stored: string): Promise<boolean
   return computedB64 === hashB64;
 }
 
+const MAX_GUESSES = 5;
+const MAX_CODES_PER_HOUR = 5;
+
+/** Only the newest code counts, for five guesses from anywhere, and it works once. */
+async function useCode(env: Env, table: 'email_otps' | 'password_resets', accountId: string, purpose: string | null, code: string): Promise<boolean> {
+  const latest = await queryOne<{ id: string; code: string; expires_at: string; used: number }>(
+    env.DB,
+    `SELECT * FROM ${table} WHERE account_id = ?${purpose ? ' AND purpose = ?' : ''} ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    purpose ? [accountId, purpose] : [accountId]
+  );
+  if (!latest || latest.used || new Date(latest.expires_at) < new Date()) return false;
+  // Counted before comparing, so guesses sent at the same moment all count.
+  const guess = await queryOne<{ attempts: number }>(
+    env.DB,
+    'INSERT INTO rate_limits (key) VALUES (?) ON CONFLICT(key) DO UPDATE SET attempts = attempts + 1 RETURNING attempts',
+    [`code:${latest.id}`]
+  );
+  if (!guess || guess.attempts > MAX_GUESSES || latest.code !== String(code)) return false;
+  const used = await env.DB.prepare(`UPDATE ${table} SET used = 1 WHERE id = ? AND used = 0`).bind(latest.id).run();
+  return used.meta.changes === 1;
+}
+
+/** Limited per account, because every new code brings new guesses. */
+async function tooManyCodes(env: Env, table: 'email_otps' | 'password_resets', accountId: string, purpose?: string): Promise<boolean> {
+  const sent = await queryOne<{ n: number }>(
+    env.DB,
+    `SELECT COUNT(*) AS n FROM ${table} WHERE account_id = ?${purpose ? ' AND purpose = ?' : ''} AND created_at > datetime('now', '-1 hour')`,
+    purpose ? [accountId, purpose] : [accountId]
+  );
+  return (sent?.n ?? 0) >= MAX_CODES_PER_HOUR;
+}
+
+const codesUsedUp = () => jsonResponse({ error: 'Too many codes were sent. Try again in an hour.' }, 429);
+
 export async function login(request: Request, env: Env): Promise<Response> {
   const body = await request.json<{ email: string; password: string }>();
   if (!body.email || !body.password) {
@@ -74,7 +108,7 @@ export async function login(request: Request, env: Env): Promise<Response> {
   }
 
   if (account.status === 'pending_verification') {
-    await sendOtp(env, account.id, account.email, account.name, 'verify_email');
+    if (!(await sendOtp(env, account.id, account.email, account.name, 'verify_email'))) return codesUsedUp();
     await logAudit(env, 'login_pending_verification', { accountId: account.id, ip });
     return jsonResponse({ requires_verification: true, email: account.email }, 200);
   }
@@ -85,7 +119,7 @@ export async function login(request: Request, env: Env): Promise<Response> {
   }
 
   await clearRateLimit(request, env, 'login', email);
-  await sendOtp(env, account.id, account.email, account.name, 'login');
+  if (!(await sendOtp(env, account.id, account.email, account.name, 'login'))) return codesUsedUp();
   await logAudit(env, 'otp_sent', { accountId: account.id, details: 'login OTP', ip });
 
   return jsonResponse({ requires_otp: true, email: account.email });
@@ -165,17 +199,11 @@ export async function verifyEmail(request: Request, env: Env): Promise<Response>
     return jsonResponse({ error: 'Invalid verification code' }, 400);
   }
 
-  const otp = await queryOne<{ id: string; code: string; expires_at: string }>(
-    env.DB,
-    `SELECT * FROM email_otps WHERE account_id = ? AND purpose = 'verify_email' AND code = ? AND used = 0 ORDER BY created_at DESC LIMIT 1`,
-    [account.id, body.code]
-  );
-  if (!otp || new Date(otp.expires_at) < new Date()) {
+  if (account.status !== 'pending_verification' || !(await useCode(env, 'email_otps', account.id, 'verify_email', body.code))) {
     await recordFailedAttempt(request, env, 'verify_email');
     return jsonResponse({ error: 'Invalid or expired verification code' }, 400);
   }
 
-  await execute(env.DB, 'UPDATE email_otps SET used = 1 WHERE id = ?', [otp.id]);
   const newStatus = account.role === 'super_admin' ? 'approved' : 'pending';
   await execute(env.DB, 'UPDATE accounts SET status = ? WHERE id = ?', [newStatus, account.id]);
   await clearRateLimit(request, env, 'verify_email');
@@ -198,40 +226,6 @@ export async function verifyEmail(request: Request, env: Env): Promise<Response>
   });
 }
 
-export async function sendLoginOtp(request: Request, env: Env): Promise<Response> {
-  const rateLimited = await checkRateLimit(request, env, 'login_otp');
-  if (rateLimited) return rateLimited;
-
-  const body = await request.json<{ email: string; password: string }>();
-  if (!body.email || !body.password) {
-    return jsonResponse({ error: 'Email and password required' }, 400);
-  }
-
-  const email = body.email.toLowerCase();
-  const account = await queryOne<Account>(
-    env.DB, 'SELECT * FROM accounts WHERE email = ?', [email]
-  );
-  if (!account) {
-    await recordFailedAttempt(request, env, 'login_otp', email);
-    return jsonResponse({ error: 'Invalid credentials' }, 401);
-  }
-
-  const valid = await verifyPassword(body.password, account.password_hash);
-  if (!valid) {
-    await recordFailedAttempt(request, env, 'login_otp', email);
-    return jsonResponse({ error: 'Invalid credentials' }, 401);
-  }
-
-  if (account.status !== 'approved') {
-    return jsonResponse({ error: 'Account not active' }, 403);
-  }
-
-  await sendOtp(env, account.id, account.email, account.name, 'login');
-  await clearRateLimit(request, env, 'login_otp', email);
-
-  return jsonResponse({ success: true, message: 'Verification code sent to your email' });
-}
-
 export async function verifyLoginOtp(request: Request, env: Env): Promise<Response> {
   const rateLimited = await checkRateLimit(request, env, 'verify_login');
   if (rateLimited) return rateLimited;
@@ -250,17 +244,11 @@ export async function verifyLoginOtp(request: Request, env: Env): Promise<Respon
     return jsonResponse({ error: 'Invalid code' }, 401);
   }
 
-  const otp = await queryOne<{ id: string; code: string; expires_at: string }>(
-    env.DB,
-    `SELECT * FROM email_otps WHERE account_id = ? AND purpose = 'login' AND code = ? AND used = 0 ORDER BY created_at DESC LIMIT 1`,
-    [account.id, body.code]
-  );
-  if (!otp || new Date(otp.expires_at) < new Date()) {
+  if (['denied', 'suspended'].includes(account.status) || !(await useCode(env, 'email_otps', account.id, 'login', body.code))) {
     await recordFailedAttempt(request, env, 'verify_login');
     return jsonResponse({ error: 'Invalid or expired code' }, 401);
   }
 
-  await execute(env.DB, 'UPDATE email_otps SET used = 1 WHERE id = ?', [otp.id]);
   await clearRateLimit(request, env, 'verify_login');
   await logAudit(env, 'login_success', { accountId: account.id, ip: getClientIp(request) });
 
@@ -285,24 +273,26 @@ export async function resendOtp(request: Request, env: Env): Promise<Response> {
   const rateLimited = await checkRateLimit(request, env, 'resend_otp');
   if (rateLimited) return rateLimited;
 
+  // A new login code needs the password, so it comes from /auth/login.
   const body = await request.json<{ email: string; purpose: string }>();
-  if (!body.email || !body.purpose) {
-    return jsonResponse({ error: 'Email and purpose required' }, 400);
+  if (!body.email || body.purpose !== 'verify_email') {
+    return jsonResponse({ error: 'Sign in again to get a new code' }, 400);
   }
 
   const email = body.email.toLowerCase();
   const account = await queryOne<Account>(
     env.DB, 'SELECT * FROM accounts WHERE email = ?', [email]
   );
-  if (!account) return jsonResponse({ success: true });
+  if (account?.status !== 'pending_verification') return jsonResponse({ success: true });
 
-  await sendOtp(env, account.id, account.email, account.name, body.purpose);
+  if (!(await sendOtp(env, account.id, account.email, account.name, 'verify_email'))) return codesUsedUp();
 
   return jsonResponse({ success: true });
 }
 
-async function sendOtp(env: Env, accountId: string, email: string, name: string, purpose: string): Promise<void> {
-  const code = generateOtpCode();
+async function sendOtp(env: Env, accountId: string, email: string, name: string, purpose: string): Promise<boolean> {
+  if (await tooManyCodes(env, 'email_otps', accountId, purpose)) return false;
+  const code = generateCode(6);
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
   await execute(env.DB,
@@ -328,12 +318,12 @@ async function sendOtp(env: Env, accountId: string, email: string, name: string,
         <p style="color:#888; font-size:13px;">If you didn't request this, you can ignore this email. — ShalomKarr Filter</p>
       </div>`,
   });
+  return true;
 }
 
-function generateOtpCode(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(4));
-  const num = new DataView(bytes.buffer).getUint32(0) % 1000000;
-  return num.toString().padStart(6, '0');
+function generateCode(digits: number): string {
+  const [num] = crypto.getRandomValues(new Uint32Array(1));
+  return (num % 10 ** digits).toString().padStart(digits, '0');
 }
 
 export async function forgotPassword(request: Request, env: Env): Promise<Response> {
@@ -346,12 +336,9 @@ export async function forgotPassword(request: Request, env: Env): Promise<Respon
   const account = await queryOne<Account>(
     env.DB, 'SELECT * FROM accounts WHERE email = ?', [body.email.toLowerCase()]
   );
-  if (!account) return jsonResponse({ success: true });
+  if (!account || await tooManyCodes(env, 'password_resets', account.id)) return jsonResponse({ success: true });
 
-  const code = Array.from(crypto.getRandomValues(new Uint8Array(3)))
-    .map(b => (b % 10).toString()).join('') +
-    Array.from(crypto.getRandomValues(new Uint8Array(3)))
-    .map(b => (b % 10).toString()).join('');
+  const code = generateCode(8);
 
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
@@ -367,6 +354,9 @@ export async function forgotPassword(request: Request, env: Env): Promise<Respon
 }
 
 export async function resetPassword(request: Request, env: Env): Promise<Response> {
+  const rateLimited = await checkRateLimit(request, env, 'reset_password');
+  if (rateLimited) return rateLimited;
+
   const body = await request.json<{ email: string; code: string; password: string }>();
   if (!body.email || !body.code || !body.password) {
     return jsonResponse({ error: 'Email, code, and new password required' }, 400);
@@ -378,20 +368,14 @@ export async function resetPassword(request: Request, env: Env): Promise<Respons
   const account = await queryOne<Account>(
     env.DB, 'SELECT * FROM accounts WHERE email = ?', [body.email.toLowerCase()]
   );
-  if (!account) return jsonResponse({ error: 'Invalid reset code' }, 400);
-
-  const reset = await queryOne<{ id: string; code: string; expires_at: string; used: number }>(
-    env.DB,
-    `SELECT * FROM password_resets WHERE account_id = ? AND code = ? AND used = 0 ORDER BY expires_at DESC LIMIT 1`,
-    [account.id, body.code]
-  );
-  if (!reset || new Date(reset.expires_at) < new Date()) {
+  if (!account || !(await useCode(env, 'password_resets', account.id, null, body.code))) {
+    await recordFailedAttempt(request, env, 'reset_password');
     return jsonResponse({ error: 'Invalid or expired reset code' }, 400);
   }
 
   const newHash = await hashPassword(body.password);
   await execute(env.DB, 'UPDATE accounts SET password_hash = ? WHERE id = ?', [newHash, account.id]);
-  await execute(env.DB, 'UPDATE password_resets SET used = 1 WHERE id = ?', [reset.id]);
+  await logAudit(env, 'password_reset', { accountId: account.id, ip: getClientIp(request) });
 
   return jsonResponse({ success: true });
 }

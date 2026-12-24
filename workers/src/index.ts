@@ -1,6 +1,6 @@
 import { Env } from './types';
 import { jsonResponse, corsHeaders, handleCors } from './middleware';
-import { login, register, verifyEmail, sendLoginOtp, verifyLoginOtp, resendOtp, forgotPassword, resetPassword, changePassword, getProfile, updateProfile } from './auth';
+import { login, register, verifyEmail, verifyLoginOtp, resendOtp, forgotPassword, resetPassword, changePassword, getProfile, updateProfile } from './auth';
 import { dashboardStats, listDevices, createDevice, getDevice, updateDevice, deleteDevice, syncConfig, uploadLogs, getDeviceLogs, listAllLogs, activateDevice } from './devices';
 import { listPartners, approvePartner, denyPartner, suspendPartner, activatePartner } from './partners';
 import { setPin, pauseDevice, resumeDevice } from './pin';
@@ -23,7 +23,6 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/api\/auth\/login$/, handler: login },
   { method: 'POST', pattern: /^\/api\/auth\/register$/, handler: register },
   { method: 'POST', pattern: /^\/api\/auth\/verify-email$/, handler: verifyEmail },
-  { method: 'POST', pattern: /^\/api\/auth\/send-login-otp$/, handler: sendLoginOtp },
   { method: 'POST', pattern: /^\/api\/auth\/verify-login-otp$/, handler: verifyLoginOtp },
   { method: 'POST', pattern: /^\/api\/auth\/resend-otp$/, handler: resendOtp },
   { method: 'POST', pattern: /^\/api\/auth\/forgot-password$/, handler: forgotPassword },
@@ -109,8 +108,8 @@ export default {
         }
         return response;
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Internal server error';
-        const response = jsonResponse({ error: message }, 500);
+        console.error(`${request.method} ${path}:`, err);
+        const response = jsonResponse({ error: 'Something went wrong on the server' }, 500);
         const headers = corsHeaders();
         for (const [key, value] of Object.entries(headers)) {
           response.headers.set(key, value);
