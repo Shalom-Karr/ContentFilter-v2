@@ -589,6 +589,7 @@ test('the status names what the PC itself said', async () => {
   await a.report({ problems: [], paused_until: inAnHour });
   assert.match(await shown(), /^Paused until .* \| Paused on the PC with the PIN\.$/);
   await a.report({ problems: [], paused_until: null });
+  assert.match(await shown(), /^Filter on/);
   await page.click('#pause-btn');
   await until(() => document.getElementById('filter-state').textContent === 'Pause not confirmed yet');
   await a.report({ problems: [], paused_until: inAnHour });

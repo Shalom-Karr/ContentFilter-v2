@@ -96,7 +96,8 @@ test('a PC counts as filtering only after it said so, not when its key was used'
 
 test('ending the filter three times within five minutes raises an alert for its manager only', async () => {
   const d = await newDevice('kept-ending');
-  const at = seconds => new Date(Date.now() - seconds * 1000).toISOString().slice(0, 19).replace('T', ' ');
+  const now = Date.now();
+  const at = seconds => new Date(now - seconds * 1000).toISOString().slice(0, 19).replace('T', ' ');
   const report = (type, ...times) => call('POST', '/devices/logs', d.token, {
     logs: times.map(seconds => ({ event_type: 'bypass_attempt', details: JSON.stringify({ type, details: 'exit code 1' }), timestamp: at(seconds) })),
   });
