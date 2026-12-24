@@ -243,6 +243,7 @@ ContentFilter-v2/
 ├── tests/vm/                               # Scripts for the Windows VM tests in PROOF.md
 └── docs/
     ├── architecture.md                 # Full technical deep dive
+    ├── per-person-rules.md             # Proposal, not built: rules per Windows account
     ├── releases.md                     # One record per release: commit, hashes, tests
     ├── roles-and-access.md             # Role hierarchy, approval flow, PIN system
     └── videos/                         # Three short films: user, IT partner, owner

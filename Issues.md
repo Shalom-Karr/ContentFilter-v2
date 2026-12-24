@@ -149,6 +149,8 @@ Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and
 | V46 | After an update the old tray program keeps running until the next sign-in | TODO after 0.5.0 |
 | V47 | After a power cut in the middle of an uninstall, the second try does not put back a browser proxy policy that was there before the filter and had the same value as ours. Seen in the VM with Firefox. Fix: save the collected state in the uninstall key before the clean-up, and read it on a second try | TODO after 0.5.0 |
 | V48 | A PC that ended watch-only mode by itself, because our server could not be reached, blocks again. When watch-only is then switched on anew with the same settings, the dashboard says "confirmed" at once, though the PC still blocks for a moment. Seen in the VM | TODO after 0.5.0 |
+| V49 | A lookup that was allowed can finish just after the rules became stricter, for example when a pause ends, and then still permits its address. Only the end of watch-only mode is checked. Found by reading the code | TODO for 0.5.1 |
+| V50 | One set of rules per PC, not per person | LATER, on the owner's word. What it would take: [docs/per-person-rules.md](docs/per-person-rules.md) |
 | V44 | If the PC loses power while the uninstaller still shows its last window, the program folder stays behind with four unused files, and nothing in Windows Settings removes it. The filter itself is gone. Deleting them at the next start of Windows must not harm a filter that was installed again before it | TODO after 0.5.0 |
 | V33 | Server history and the audit log have no end date | TODO |
 | V34 | The category lists miss many sites and mislabel others. They are a demo for now, and the README says so | LATER, on the owner's word |
