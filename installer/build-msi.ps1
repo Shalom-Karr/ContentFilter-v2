@@ -41,7 +41,6 @@ Copy-Item "$root\target\release\content-filter-watchdog.exe" "$staging\ContentFi
 # Copy blocklists
 Copy-Item "$root\blocklists\adult.txt" "$staging\"
 Copy-Item "$root\blocklists\gambling.txt" "$staging\"
-Copy-Item "$root\blocklists\malware.txt" "$staging\"
 
 Write-Host "Files staged:" -ForegroundColor Green
 Get-ChildItem $staging | ForEach-Object { Write-Host "  $($_.Name) ($([math]::Round($_.Length / 1KB, 1)) KB)" }

@@ -442,6 +442,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn our_own_lists_leave_security_research_sites_alone() {
+        let manager = BlocklistManager::new();
+        let ours = Path::new(env!("CARGO_MANIFEST_DIR")).join("../blocklists");
+        manager.load_directory(&ours, &[FilterCategory::Adult, FilterCategory::Gambling, FilterCategory::Malware]);
+        assert!(manager.is_blocked("bet365.com").is_some());
+        for site in ["urlhaus.abuse.ch", "bazaar.abuse.ch", "any.run", "virusshare.com", "hybrid-analysis.com"] {
+            assert!(manager.is_blocked(site).is_none(), "{site}");
+        }
+    }
+
+    #[test]
     fn test_extract_domain() {
         assert_eq!(extract_domain("example.com"), "example.com");
         assert_eq!(extract_domain("0.0.0.0 example.com"), "example.com");

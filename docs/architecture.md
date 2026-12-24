@@ -208,7 +208,7 @@ The agent takes the lists from our signed channel: `lists.json` (version, and SH
 
 To publish new lists:
 
-1. `cargo run --release -p content-filter-agent --example build_lists <new folder>` collects them from the sources below. It stops if a list is suspiciously short; compare the counts it prints with last time.
+1. `cargo run --release -p content-filter-agent --example build_lists <new folder>` collects them from the sources below and adds our own few sites from `blocklists/`. It stops if a list is suspiciously short; compare the counts it prints with last time.
 2. `release-sign lists <key file> <folder> <year.month.day>`
 3. Upload every `.txt` file, `lists.json` and `lists.json.sig` to the latest GitHub release. Every later release needs them too, because PCs read from the latest one.
 
@@ -635,7 +635,7 @@ The activation key is single-use — once consumed, it's set to NULL in the data
 1. **Create install directory** — `C:\Program Files\ShalomKarr Filter\`
 2. **Write config** — `config.json` with device_id, account_id, device_token, api_endpoint
 3. **Download programs** — agent, watchdog and tray from the latest GitHub release, checked against the signed `update.json`, into the install directory
-4. **Seed blocklists** — Writes curated blocklist files (adult.txt, gambling.txt, malware.txt) from embedded data to `C:\ProgramData\ContentFilter\blocklists\`
+4. **First gambling list** — Writes the 10 sites of `blocklists/gambling.txt` to `C:\ProgramData\ContentFilter\blocklists\`. It matters only until the agent has downloaded the full lists, or while it cannot. The DNS server the agent asks (1.1.1.3) already blocks adult and malware sites, but not gambling
 5. **Install services** — `sc.exe create` for both services as LocalSystem, auto-start
 6. **Start services** — `sc.exe start` for both
 7. **Register uninstaller** — Writes to `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter` for Add/Remove Programs

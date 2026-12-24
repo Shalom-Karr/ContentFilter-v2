@@ -113,9 +113,8 @@ ContentFilter-v2/
 ├── Cargo.toml                          # Workspace root
 ├── README.md
 ├── blocklists/
-│   ├── adult.txt                       # Sample adult content blocklist
-│   ├── gambling.txt                    # Sample gambling blocklist
-│   └── malware.txt                     # Sample malware blocklist
+│   ├── adult.txt                       # Our own additions to the published adult list
+│   └── gambling.txt                    # Same for gambling; setup also installs it until the full list arrives
 ├── agent/
 │   ├── Cargo.toml                      # Agent binary crate
 │   └── src/
