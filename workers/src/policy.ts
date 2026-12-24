@@ -36,6 +36,8 @@ export interface DevicePolicy {
   blocked_apps: string[];
   whitelist_only: boolean;
   watch_only: boolean;
+  full_block: boolean;
+  allowed_programs: string[];
   safe_search: boolean;
   allow_work_tools: boolean;
   strict_udp: boolean;
@@ -90,6 +92,23 @@ function appName(input: string): string {
   return !name || name.endsWith('.exe') ? name : `${name}.exe`;
 }
 
+const MOST_PROGRAMS = 200;
+
+/** Why Full Internet Block cannot be saved like this, or null. Puts the names of the programs in one spelling. */
+export function fullBlockProblem(settings: Record<string, unknown>, watching: boolean): string | null {
+  if (settings.full_block !== undefined && typeof settings.full_block !== 'boolean') return 'Full Internet Block is either on or off.';
+  if (settings.full_block === true && watching) return 'Watch-only mode and Full Internet Block cannot both be on. Turn one off first.';
+  if (settings.allowed_programs === undefined) return null;
+  const names = strings(settings.allowed_programs).map(appName);
+  if (!Array.isArray(settings.allowed_programs) || names.length !== settings.allowed_programs.length || !names.every(isFileName)) {
+    return 'Enter the file name of a program, for example winword.exe.';
+  }
+  settings.allowed_programs = [...new Set(names)];
+  return names.length > MOST_PROGRAMS ? `The list can hold ${MOST_PROGRAMS} programs.` : null;
+}
+
+const isFileName = (name: string): boolean => /^[^\\/:*?"<>|\x00-\x1f]{1,100}\.exe$/.test(name);
+
 export function normalizeDomain(input: string): string {
   return input.trim().toLowerCase()
     .replace(/^[a-z]+:\/\//, '')
@@ -143,7 +162,9 @@ export async function buildPolicy(env: Env, device: Device): Promise<{ revision:
     blocked_apps: [...new Set(strings(settings.blocked_apps).map(appName).filter(Boolean))],
     // For a filter that does not know modes: too strict is better than open.
     whitelist_only: modeOf(settings) !== 'all',
-    watch_only: settings.watch_only === true,
+    watch_only: settings.watch_only === true && settings.full_block !== true,
+    full_block: settings.full_block === true,
+    allowed_programs: [...new Set(strings(settings.allowed_programs).map(appName).filter(isFileName))],
     safe_search: settings.safe_search !== false,
     allow_work_tools: settings.allow_work_tools === true,
     strict_udp: settings.strict_udp === true,

@@ -1,7 +1,7 @@
 import { Env, Account, Device } from './types';
 import { generateId, queryOne, queryAll, execute } from './db';
 import { adminAuth, deviceAuth, jsonResponse, ownDevice, pageOf, sha256Hex } from './middleware';
-import { allowedCategoriesOf, buildPolicy, categoriesOf, DEFAULT_CATEGORIES, lockedCategories, normalizeDomain } from './policy';
+import { allowedCategoriesOf, buildPolicy, categoriesOf, DEFAULT_CATEGORIES, fullBlockProblem, lockedCategories, normalizeDomain } from './policy';
 import { hashPin, pinProblem } from './pin';
 import { takeCommands } from './commands';
 import { UPDATE_EVENTS } from './updates';
@@ -75,9 +75,10 @@ export async function listDevices(request: Request, env: Env): Promise<Response>
     where += ' AND managed_by = ?';
     params.push(account.id);
   }
-  const devices = await queryAll<Device & { watch_only: number }>(
+  const devices = await queryAll<Device & { watch_only: number; full_block: number }>(
     env.DB,
     `SELECT id, device_id, name, managed_by, agent_version, last_heartbeat, update_state, unprotected, removed_at, created_at,
+       json_extract(settings, '$.full_block') = 1 AS full_block,
        json_extract(settings, '$.watch_only') = 1 AS watch_only, json_extract(settings, '$.update_requested') AS update_requested
      FROM devices WHERE ${where} ORDER BY created_at DESC, id LIMIT ? OFFSET ?`,
     [...params, limit, offset]
@@ -87,6 +88,7 @@ export async function listDevices(request: Request, env: Env): Promise<Response>
   return jsonResponse(devices.map(d => ({
     ...d,
     watch_only: d.watch_only === 1,
+    full_block: d.full_block === 1,
     update_state: d.update_state ? JSON.parse(d.update_state) : null,
   })), 200, { 'X-Total-Count': String(total?.n ?? 0) });
 }
@@ -115,6 +117,8 @@ export async function createDevice(request: Request, env: Env): Promise<Response
   if (problem) return jsonResponse({ error: problem }, 400);
   const refusal = lockedOff(account, DEFAULT_CATEGORIES, body.settings ?? {});
   if (refusal) return refusal;
+  const refused = fullBlockProblem(body.settings ?? {}, body.settings?.watch_only === true);
+  if (refused) return jsonResponse({ error: refused }, 400);
 
   const requestId = typeof body.request_id === 'string' ? body.request_id.slice(0, 64) : null;
   const added = await queryOne<Device & { activation_key: string }>(
@@ -260,6 +264,9 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
   if (body.settings !== undefined && body.settings_revision !== await sha256Hex(device.settings)) return changed();
 
   const before = JSON.parse(device.settings || '{}') as Record<string, unknown>;
+  const watching = body.watch_only ?? before.watch_only === true;
+  const refused = fullBlockProblem(body.settings ?? { full_block: before.full_block === true }, watching);
+  if (refused) return jsonResponse({ error: refused }, 400);
   let nowBlocked: string[] = [];
   let changedKeys: string[] = [];
   if (body.settings !== undefined) {
@@ -328,6 +335,9 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
   const watch = body.watch_only;
   if (typeof watch === 'boolean' && watch !== (before.watch_only === true)) {
     await audit(env, request, account, watch ? 'watch_only_on' : 'watch_only_off', device);
+  }
+  if (changedKeys.includes('full_block')) {
+    await audit(env, request, account, body.settings?.full_block === true ? 'full_block_on' : 'full_block_off', device);
   }
 
   return jsonResponse({ success: true, settings: JSON.parse(saved.settings), settings_revision });

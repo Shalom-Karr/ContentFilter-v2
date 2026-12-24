@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -26,6 +27,7 @@ pub struct SharedConfig {
     applied: watch::Sender<String>,
     problems: Mutex<BTreeSet<Problem>>,
     lists: OnceLock<Arc<Manager>>,
+    server_reached: AtomicBool,
 }
 
 impl SharedConfig {
@@ -35,6 +37,7 @@ impl SharedConfig {
             applied: watch::Sender::new(String::new()),
             problems: Mutex::default(),
             lists: OnceLock::new(),
+            server_reached: AtomicBool::new(false),
         }
     }
 
@@ -66,6 +69,15 @@ impl SharedConfig {
             problems.insert(Problem::Pages);
         }
         problems
+    }
+
+    pub fn set_server_reached(&self) {
+        self.server_reached.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether our server answered since the agent started. Setup asks this during Full Internet Block.
+    pub fn server_reached(&self) -> bool {
+        self.server_reached.load(Ordering::Relaxed)
     }
 
     /// Called once by the DNS filter, with the rules it answers from and keeps up to date.

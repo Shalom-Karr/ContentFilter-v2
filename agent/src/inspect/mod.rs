@@ -205,12 +205,14 @@ pub async fn run(shared: Arc<SharedConfig>, pause: Arc<PauseManager>, shutdown_r
 
 async fn follow_settings(shared: &SharedConfig, pause: &PauseManager) {
     let mut config_rx = shared.subscribe();
+    let mut pause_changed = pause.subscribe();
     let mut inspector: Option<Arc<Inspector>> = None;
     loop {
         let config = config_rx.borrow_and_update().clone();
         // First, because the list of banks may have to be downloaded.
         if let Some(inspector) = &inspector {
             inspector.set_watch_only(config.watch_only);
+            inspector.set_closed(config.full_block && !pause.is_paused().await);
         }
         let banks = if config.inspect_https { bank_list().await } else { None };
         match banks {
@@ -224,6 +226,9 @@ async fn follow_settings(shared: &SharedConfig, pause: &PauseManager) {
                     inspector.set_rules(rules);
                 } else {
                     inspector = start(rules).await;
+                    if let Some(inspector) = &inspector {
+                        inspector.set_closed(config.full_block && !pause.is_paused().await);
+                    }
                 }
                 if inspector.is_some() {
                     browsers::use_proxy();
@@ -245,6 +250,7 @@ async fn follow_settings(shared: &SharedConfig, pause: &PauseManager) {
         }
         tokio::select! {
             _ = config_rx.changed() => {}
+            _ = pause_changed.changed() => {}
             _ = tokio::time::sleep(CHECK_INTERVAL) => {}
         }
     }
@@ -268,6 +274,8 @@ pub struct Inspector {
     /// Sites and reasons already recorded in watch-only mode.
     recorded: Mutex<Recent<(String, &'static str), ()>>,
     passing: AtomicBool,
+    /// Full Internet Block. This proxy is part of the filter, which the firewall lets out, so it may serve nobody.
+    closed: watch::Sender<bool>,
 }
 
 #[derive(Clone)]
@@ -286,6 +294,7 @@ impl Inspector {
             site_certs: Mutex::new(Recent::new(REMEMBERED)),
             recorded: Mutex::new(Recent::new(REMEMBERED)),
             passing: AtomicBool::new(false),
+            closed: watch::Sender::new(false),
         }
     }
 
@@ -299,6 +308,11 @@ impl Inspector {
         if rules.watch_only != watch_only {
             *rules = Arc::new(Rules { watch_only, ..(**rules).clone() });
         }
+    }
+
+    /// Also ends the connections that are open.
+    fn set_closed(&self, closed: bool) {
+        self.closed.send_if_modified(|now| std::mem::replace(now, closed) != closed);
     }
 
     fn pass_everything(&self) {
@@ -315,11 +329,15 @@ impl Inspector {
                 Ok((stream, _)) => {
                     let inspector = self.clone();
                     tokio::spawn(async move {
+                        let mut closed = inspector.closed.subscribe();
                         let service = service_fn(move |req| inspector.clone().proxy_request(req));
-                        let served = hyper::server::conn::http1::Builder::new()
+                        let serving = hyper::server::conn::http1::Builder::new()
                             .serve_connection(TokioIo::new(stream), service)
-                            .with_upgrades()
-                            .await;
+                            .with_upgrades();
+                        let served = tokio::select! {
+                            served = serving => served,
+                            _ = closed.changed() => return,
+                        };
                         if let Err(e) = served {
                             debug!("Proxy connection ended: {e}");
                         }
@@ -334,6 +352,10 @@ impl Inspector {
     }
 
     async fn proxy_request(self: Arc<Self>, req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
+        let mut closed = self.closed.subscribe();
+        if *closed.borrow_and_update() {
+            return Ok(message(StatusCode::FORBIDDEN, "Full Internet Block is on."));
+        }
         let is_connect = req.method() == Method::CONNECT;
         let Some(host) = req.uri().host().map(normalize_domain) else {
             return Ok(message(StatusCode::BAD_REQUEST, "This address only works as a proxy."));
@@ -350,7 +372,11 @@ impl Inspector {
         tokio::spawn(async move {
             match hyper::upgrade::on(req).await {
                 Ok(client) => {
-                    if let Err(e) = self.tunnel(TokioIo::new(client), site).await {
+                    let ended = tokio::select! {
+                        ended = self.tunnel(TokioIo::new(client), site) => ended,
+                        _ = closed.changed() => return,
+                    };
+                    if let Err(e) = ended {
                         debug!("Tunnel ended: {e}");
                     }
                 }

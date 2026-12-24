@@ -1,5 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use super::engine::{host, Net, Way};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WfpAction {
     Block,
@@ -10,6 +12,9 @@ pub enum WfpAction {
 pub enum WfpProtocol {
     Tcp,
     Udp,
+    Icmp,
+    Igmp,
+    Icmpv6,
     Any,
 }
 
@@ -18,6 +23,9 @@ impl WfpProtocol {
         match self {
             WfpProtocol::Tcp => Some(6),
             WfpProtocol::Udp => Some(17),
+            WfpProtocol::Icmp => Some(1),
+            WfpProtocol::Igmp => Some(2),
+            WfpProtocol::Icmpv6 => Some(58),
             WfpProtocol::Any => None,
         }
     }
@@ -26,13 +34,15 @@ impl WfpProtocol {
 #[derive(Debug, Clone)]
 pub struct WfpRule {
     pub description: String,
-    /// None means every address, both IPv4 and IPv6.
-    pub ip: Option<IpAddr>,
-    /// How many of the first bits of `ip` count. None means all.
-    pub prefix: Option<u8>,
-    pub port: Option<u16>,
+    pub way: Way,
+    /// Empty means every address, both IPv4 and IPv6.
+    pub nets: Vec<Net>,
+    /// Empty means every port.
+    pub ports: Vec<u16>,
+    pub icmp_types: Vec<u16>,
     pub protocol: WfpProtocol,
-    pub app_path: Option<String>,
+    /// Empty means every program.
+    pub apps: Vec<String>,
     pub action: WfpAction,
     pub weight: u8,
     pub persistent: bool,
@@ -42,30 +52,44 @@ impl WfpRule {
     pub fn block(description: &str) -> Self {
         Self {
             description: description.to_string(),
-            ip: None,
-            prefix: None,
-            port: None,
+            way: Way::Out,
+            nets: Vec::new(),
+            ports: Vec::new(),
+            icmp_types: Vec::new(),
             protocol: WfpProtocol::Any,
-            app_path: None,
+            apps: Vec::new(),
             action: WfpAction::Block,
             weight: 10,
             persistent: true,
         }
     }
 
-    fn port(mut self, port: u16) -> Self {
-        self.port = Some(port);
+    fn way(mut self, way: Way) -> Self {
+        self.way = way;
         self
     }
 
-    fn ip(mut self, ip: impl Into<IpAddr>) -> Self {
-        self.ip = Some(ip.into());
+    fn port(self, port: u16) -> Self {
+        self.ports(&[port])
+    }
+
+    fn ports(mut self, ports: &[u16]) -> Self {
+        self.ports = ports.to_vec();
         self
     }
 
-    fn net(mut self, ip: IpAddr, prefix: u8) -> Self {
-        self.prefix = Some(prefix);
-        self.ip(ip)
+    fn ip(self, ip: impl Into<IpAddr>) -> Self {
+        self.nets(&[host(ip.into())])
+    }
+
+    fn nets(mut self, nets: &[Net]) -> Self {
+        self.nets = nets.to_vec();
+        self
+    }
+
+    fn icmp_types(mut self, types: &[u16]) -> Self {
+        self.icmp_types = types.to_vec();
+        self
     }
 
     fn protocol(mut self, proto: WfpProtocol) -> Self {
@@ -84,9 +108,13 @@ impl WfpRule {
     }
 
     fn app(mut self, path: &str) -> Self {
-        self.app_path = Some(path.to_string());
+        self.apps = vec![path.to_string()];
         self
     }
+}
+
+pub fn own_program() -> String {
+    std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// Public encrypted DNS servers: a name to compare the addresses with, or a note, and the addresses.
@@ -142,7 +170,7 @@ fn address_rules(strict_udp: bool) -> Vec<WfpRule> {
     let local = LOCAL_V4.map(|(ip, prefix)| (IpAddr::from(ip), prefix)).into_iter();
     let local = local.chain(LOCAL_V6.map(|(ip, prefix)| (IpAddr::from(ip), prefix)));
     let mut rules: Vec<_> = local
-        .map(|(ip, prefix)| WfpRule::block("Permit local network").permit().net(ip, prefix).weight(PERMITTED_ADDRESS))
+        .map(|(ip, prefix)| WfpRule::block("Permit local network").permit().nets(&[(ip, prefix)]).weight(PERMITTED_ADDRESS))
         .collect();
     let others = |protocol| WfpRule::block("Block address not from DNS").protocol(protocol).weight(ALL_OTHER_ADDRESSES);
     // All TCP, because Tor and similar programs use any port.
@@ -153,9 +181,7 @@ fn address_rules(strict_udp: bool) -> Vec<WfpRule> {
 }
 
 pub fn default_rules(allow_work_tools: bool, strict_udp: bool) -> Vec<WfpRule> {
-    let self_exe = std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let self_exe = own_program();
 
     let mut rules = address_rules(strict_udp);
 
@@ -281,6 +307,71 @@ pub fn default_rules(allow_work_tools: bool, strict_udp: bool) -> Vec<WfpRule> {
     rules
 }
 
+/// Addresses inside the house or office. Not 100.64.0.0/10, which providers use outside it too.
+const HOUSE: [&str; 6] = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"];
+/// Everyone in the same network: that is how printers are found.
+const EVERYONE_NEAR: [&str; 4] = ["224.0.0.0/24", "239.255.255.250/32", "255.255.255.255/32", "ff02::/16"];
+/// IPP, LPD, raw printing with its neighbours, and Windows' own way (WSD).
+const PRINT_PORTS: [u16; 12] = [631, 515, 9100, 9101, 9102, 9103, 9104, 9105, 9106, 9107, 5357, 5358];
+/// mDNS, WSD, SNMP and LLMNR, all UDP.
+const FIND_PORTS: [u16; 4] = [5353, 3702, 161, 5355];
+/// The parts of Windows that print. A browser is none of them, so a web proxy on a printer port is no way out.
+const PRINT_PROGRAMS: [&str; 4] = ["spoolsv.exe", "spoolsvworker.exe", "PrintIsolationHost.exe", "dasHost.exe"];
+
+fn nets(list: &[&str]) -> Vec<Net> {
+    let net = |text: &&str| {
+        let (ip, prefix) = text.split_once('/').expect("the lists hold only networks");
+        (ip.parse().expect("the lists hold only networks"), prefix.parse().expect("the lists hold only networks"))
+    };
+    list.iter().map(net).collect()
+}
+
+/// Full Internet Block: all that is left is this PC itself, the filter, staying in the network, and printers.
+/// `gate` adds the addresses of our server and downloads, for our program alone.
+pub fn full_block_rules() -> Vec<WfpRule> {
+    let system = |name: &str| format!(r"C:\Windows\System32\{name}");
+    let printing = PRINT_PROGRAMS.map(system).into_iter().filter(|path| std::path::Path::new(path).exists()).collect();
+    full_rules(&own_program(), &system("svchost.exe"), printing)
+}
+
+fn full_rules(us: &str, services: &str, printing: Vec<String>) -> Vec<WfpRule> {
+    use WfpProtocol::{Icmp, Icmpv6, Igmp, Tcp, Udp};
+    let permit = |what: &str| WfpRule::block(&format!("Full block: permit {what}")).permit().weight(PERMITTED_ADDRESS);
+    let everything = |way| WfpRule::block("Full block: everything else").way(way).weight(ALL_OTHER_ADDRESSES);
+    let mut rules: Vec<_> = [Way::Out, Way::In, Way::Through].map(everything).into();
+
+    let house = nets(&HOUSE);
+    let near = [house.clone(), nets(&EVERYONE_NEAR)].concat();
+    for way in [Way::Out, Way::In] {
+        rules.push(permit("this PC").way(way).nets(&nets(&["127.0.0.0/8", "::1/128"])));
+        rules.push(permit("getting an address").way(way).protocol(Udp).ports(&[67, 547]).app(services));
+        rules.push(permit("groups").way(way).protocol(Igmp).nets(&[house.clone(), nets(&["224.0.0.0/4"])].concat()));
+        // Finding the router and other devices over IPv6. Without it there is no IPv6 at all.
+        rules.push(permit("IPv6 neighbours").way(way).protocol(Icmpv6).icmp_types(&[130, 131, 132, 133, 134, 135, 136, 143]));
+    }
+    // Without these, a large packet to our server can get lost for good.
+    rules.push(permit("packet too large").way(Way::In).protocol(Icmp).icmp_types(&[3]));
+    rules.push(permit("packet too large").way(Way::In).protocol(Icmpv6).icmp_types(&[2]));
+    rules.push(permit("our DNS").protocol(Udp).port(53).app(us));
+    // A server given by address, or by a name that only this network knows, never passes `gate`.
+    rules.push(permit("our server in the house").protocol(Tcp).nets(&house).app(us));
+
+    // Other services here can fetch files for any program, so they get no port that takes print data.
+    rules.push(permit("printers (WSD)").protocol(Tcp).ports(&[5357, 5358]).nets(&house).app(services));
+    let mut finding = printing.clone();
+    finding.push(services.to_string());
+    let find = |way, nets: &[Net]| {
+        let rule = permit("finding printers").way(way).protocol(Udp).ports(&FIND_PORTS).nets(nets);
+        WfpRule { apps: finding.clone(), ..rule }
+    };
+    rules.extend([find(Way::Out, &near), find(Way::In, &house)]);
+    // An empty list would mean every program.
+    if !printing.is_empty() {
+        rules.push(WfpRule { apps: printing, ..permit("printing").protocol(Tcp).ports(&PRINT_PORTS).nets(&house) });
+    }
+    rules
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,7 +381,7 @@ mod tests {
         let rules = default_rules(true, false);
         let blocked = |ip: &str| {
             let ip: IpAddr = ip.parse().unwrap();
-            rules.iter().any(|r| r.ip == Some(ip) && r.port == Some(443) && r.action == WfpAction::Block)
+            rules.iter().any(|r| r.nets == [host(ip)] && r.ports == [443] && r.action == WfpAction::Block)
         };
         assert!(blocked("8.8.8.8") && blocked("2001:4860:4860::8888") && blocked("2606:4700:4700::1111"));
         assert!(!blocked("127.0.0.1") && !blocked("::1"));
@@ -303,20 +394,27 @@ mod tests {
 
     /// What Windows does with these rules alone, so while the agent is dead: the heaviest match decides.
     fn opens(strict_udp: bool, ip: &str, port: u16, protocol: WfpProtocol) -> bool {
+        let rules: Vec<_> = default_rules(false, strict_udp);
+        permits(&rules, Way::Out, "", ip, port, protocol)
+    }
+
+    /// `port` is the type of message for ICMP. An empty `program` is any that no rule names.
+    fn permits(rules: &[WfpRule], way: Way, program: &str, ip: &str, port: u16, protocol: WfpProtocol) -> bool {
         let ip: IpAddr = ip.parse().unwrap();
         let bits = |ip: IpAddr| match ip {
             IpAddr::V4(ip) => (u32::from(ip) as u128) << 96,
             IpAddr::V6(ip) => u128::from(ip),
         };
         let covers = |rule: &WfpRule| {
-            let same_net = rule.ip.is_none_or(|net| {
-                let prefix = rule.prefix.unwrap_or(if net.is_ipv4() { 32 } else { 128 });
-                net.is_ipv4() == ip.is_ipv4() && (bits(net) ^ bits(ip)) >> (128 - prefix) == 0
-            });
+            let same_net = rule.nets.is_empty()
+                || rule.nets.iter().any(|&(net, prefix)| {
+                    net.is_ipv4() == ip.is_ipv4() && (bits(net) ^ bits(ip)) >> (128 - prefix) == 0
+                });
+            let same_program = rule.apps.is_empty() || rule.apps.iter().any(|app| app.eq_ignore_ascii_case(program));
+            let ports = if rule.icmp_types.is_empty() { &rule.ports } else { &rule.icmp_types };
             let same_protocol = rule.protocol == WfpProtocol::Any || rule.protocol == protocol;
-            same_net && same_protocol && rule.port.is_none_or(|p| p == port) && rule.app_path.is_none()
+            rule.way == way && same_net && same_protocol && same_program && (ports.is_empty() || ports.contains(&port))
         };
-        let rules = default_rules(false, strict_udp);
         assert!(rules.iter().all(|rule| rule.persistent), "a rule would go when the agent dies");
         let decides = rules.iter().filter(|rule| covers(rule)).max_by_key(|rule| rule.weight);
         decides.is_none_or(|rule| rule.action == WfpAction::Permit)
@@ -341,8 +439,8 @@ mod tests {
     #[test]
     fn work_tools_open_only_their_own_ports() {
         let blocked = |allow| {
-            let rules = default_rules(allow, false).into_iter().filter(|r| r.weight == 10 && r.ip.is_none());
-            rules.map(|r| (r.port.unwrap(), r.protocol.iana_number())).collect::<Vec<_>>()
+            let rules = default_rules(allow, false).into_iter().filter(|r| r.weight == 10 && r.nets.is_empty());
+            rules.map(|r| (r.ports[0], r.protocol.iana_number())).collect::<Vec<_>>()
         };
         let (all, fewer) = (blocked(false), blocked(true));
         let opened: Vec<_> = all.iter().filter(|rule| !fewer.contains(rule)).copied().collect();
@@ -353,8 +451,83 @@ mod tests {
     #[test]
     fn our_own_dns_server_can_be_reached_over_both_protocols() {
         for ip in ["127.0.0.1", "::1"] {
-            let permits = default_rules(false, false).into_iter().filter(|r| r.ip == Some(ip.parse().unwrap()) && r.port == Some(53));
+            let permits = default_rules(false, false).into_iter().filter(|r| r.nets == [host(ip.parse().unwrap())] && r.ports == [53]);
             assert_eq!(permits.filter(|r| r.action == WfpAction::Permit && r.weight == 15).count(), 2, "{ip}");
         }
+    }
+
+    const US: &str = r"C:\filter\agent.exe";
+    const SERVICES: &str = r"C:\Windows\System32\svchost.exe";
+    const SPOOLER: &str = r"C:\Windows\System32\spoolsv.exe";
+    const BROWSER: &str = r"C:\Program Files\Browser\browser.exe";
+
+    fn full() -> Vec<WfpRule> {
+        full_rules(US, SERVICES, vec![SPOOLER.into()])
+    }
+
+    #[test]
+    fn full_block_leaves_no_way_to_the_internet() {
+        use WfpProtocol::{Icmp, Icmpv6, Igmp, Tcp, Udp};
+        let rules = full();
+        for ip in ["203.0.113.7", "8.8.8.8", "100.64.0.1", "2001:db8::7", "2606:4700:4700::1111", "::ffff:203.0.113.7"] {
+            for program in [BROWSER, SPOOLER, US, SERVICES, ""] {
+                for port in [80, 443, 22, 631, 9100, 5357, 8080, 40000] {
+                    assert!(!permits(&rules, Way::Out, program, ip, port, Tcp), "{program} {ip} {port}");
+                }
+                for port in [443, 123, 3478, 3702, 5353, 40000] {
+                    assert!(!permits(&rules, Way::Out, program, ip, port, Udp), "{program} {ip} {port}");
+                    assert!(!permits(&rules, Way::In, program, ip, port, Udp), "a device outside began it: {program} {ip} {port}");
+                }
+                assert!(!permits(&rules, Way::Out, program, ip, 53, Udp) || program == US, "{program} {ip}");
+                assert!(!permits(&rules, Way::Out, program, ip, 53, Tcp) && !permits(&rules, Way::Through, program, ip, 443, Tcp));
+            }
+            assert!(!permits(&rules, Way::Out, "", ip, 8, Icmp) && !permits(&rules, Way::Out, "", ip, 128, Icmpv6), "ping {ip}");
+            assert!(!permits(&rules, Way::Out, "", ip, 0, Igmp) && !permits(&rules, Way::Out, "", ip, 0, WfpProtocol::Any));
+        }
+    }
+
+    #[test]
+    fn full_block_lets_only_windows_talk_to_printers_and_only_in_the_house() {
+        use WfpProtocol::{Tcp, Udp};
+        let rules = full();
+        for ip in ["192.168.1.20", "10.0.2.2", "172.31.0.9", "169.254.7.7", "fe80::20", "fd12::20"] {
+            for port in PRINT_PORTS {
+                assert!(permits(&rules, Way::Out, SPOOLER, ip, port, Tcp), "{ip} {port}");
+                assert!(!permits(&rules, Way::Out, BROWSER, ip, port, Tcp), "a web proxy on a printer port: {ip} {port}");
+                assert_eq!(permits(&rules, Way::Out, SERVICES, ip, port, Tcp), [5357, 5358].contains(&port), "{ip} {port}");
+            }
+            for port in [80, 443, 445, 3128, 8080, 1080] {
+                assert!(!permits(&rules, Way::Out, SPOOLER, ip, port, Tcp) && !permits(&rules, Way::Out, BROWSER, ip, port, Tcp), "{port}");
+            }
+            for port in FIND_PORTS {
+                assert!(permits(&rules, Way::Out, SERVICES, ip, port, Udp) && permits(&rules, Way::In, SPOOLER, ip, port, Udp));
+                assert!(!permits(&rules, Way::Out, BROWSER, ip, port, Udp) && !permits(&rules, Way::In, BROWSER, ip, port, Udp));
+            }
+            assert!(!permits(&rules, Way::In, BROWSER, ip, 40000, Udp), "a phone in the house began it");
+        }
+        for (ip, port) in [("224.0.0.251", 5353), ("224.0.0.252", 5355), ("239.255.255.250", 3702), ("ff02::c", 3702), ("255.255.255.255", 161)] {
+            assert!(permits(&rules, Way::Out, SERVICES, ip, port, Udp), "{ip}");
+        }
+
+        let none = full_rules(US, SERVICES, Vec::new());
+        assert!(!permits(&none, Way::Out, BROWSER, "192.168.1.20", 9100, Tcp), "no print program must not mean every program");
+    }
+
+    #[test]
+    fn full_block_keeps_the_pc_in_its_network_and_the_filter_reachable() {
+        use WfpProtocol::{Icmp, Icmpv6, Igmp, Tcp, Udp};
+        let rules = full();
+        for way in [Way::Out, Way::In] {
+            assert!(permits(&rules, way, BROWSER, "127.0.0.1", 80, Tcp) && permits(&rules, way, BROWSER, "::1", 53, Udp));
+            assert!(permits(&rules, way, SERVICES, "255.255.255.255", 67, Udp) && permits(&rules, way, SERVICES, "ff02::1:2", 547, Udp));
+            assert!(!permits(&rules, way, BROWSER, "203.0.113.7", 67, Udp), "only the service that asks for an address");
+            assert!(permits(&rules, way, "", "224.0.0.22", 0, Igmp));
+            for kind in [133, 134, 135, 136, 143] {
+                assert!(permits(&rules, way, "", "fe80::1", kind, Icmpv6), "{kind}");
+            }
+        }
+        assert!(permits(&rules, Way::In, "", "203.0.113.7", 3, Icmp) && permits(&rules, Way::In, "", "2001:db8::7", 2, Icmpv6));
+        assert!(permits(&rules, Way::Out, US, "10.0.2.2", 8787, Tcp) && !permits(&rules, Way::Out, SERVICES, "10.0.2.2", 8787, Tcp));
+        assert!(permits(&rules, Way::Out, US, "1.1.1.3", 53, Udp) && !permits(&rules, Way::Out, BROWSER, "1.1.1.3", 53, Udp));
     }
 }

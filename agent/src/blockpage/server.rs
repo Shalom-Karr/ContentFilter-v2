@@ -335,6 +335,8 @@ async fn pause_facts(path: &str, shared: &SharedConfig, pause: &PauseManager) ->
         "remaining_seconds": remaining,
         "watch_only": config.watch_only,
         "ready": shared.is_blocked("example.com").is_some(),
+        "full_block": config.full_block,
+        "server_reached": shared.server_reached(),
         "inspecting": crate::inspect::is_active(),
         "device_id": config.device_id,
         "version": filter_release::VERSION,
@@ -670,6 +672,16 @@ mod tests {
         };
         let (reply, sent) = tokio::join!(handle_request_unblock(&request, &config), answer);
         assert!(reply.contains("submitted") && sent.contains(r#""domain":"news.example""#) && !sent.contains("avery"), "{sent}");
+    }
+
+    #[tokio::test]
+    async fn full_internet_block_is_shown_and_setup_sees_whether_the_filter_is_online() {
+        let shared = SharedConfig::new(FilterConfig { full_block: true, ..FilterConfig::safe_defaults() });
+        let status = || async { handle_pause_status("/api/pause-status", &shared, &PauseManager::new()).await };
+        let reply = status().await;
+        assert!(reply.contains(r#""full_block":true"#) && reply.contains(r#""server_reached":false"#), "{reply}");
+        shared.set_server_reached();
+        assert!(status().await.contains(r#""server_reached":true"#));
     }
 
     #[tokio::test]

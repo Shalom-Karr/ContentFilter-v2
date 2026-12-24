@@ -136,18 +136,20 @@ async fn run_subsystems(shared: Arc<SharedConfig>, beat: Option<Beat>, shutdown_
     // WFP (Windows Filtering Platform) driver
     {
         let sc = shared.clone();
+        let pm = pause_manager.clone();
         let mut rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
-            wfp::run(sc, &mut rx).await;
+            wfp::run(sc, pm, &mut rx).await;
         }));
     }
 
     // Process monitor
     {
         let sc = shared.clone();
+        let pm = pause_manager.clone();
         let mut rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
-            process::run(sc, &mut rx).await;
+            process::run(sc, pm, &mut rx).await;
         }));
     }
 

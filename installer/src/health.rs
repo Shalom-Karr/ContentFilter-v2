@@ -89,6 +89,9 @@ fn judge(
             return Verdict::Bad("it does not block a site that it must block");
         }
     }
+    // The firewall lets only the agent out then, so its word counts and not a try of our own.
+    let full_block = mode == Mode::Blocking && status["full_block"] == true;
+    let connects = || if full_block { status["server_reached"] == true } else { connects() };
     let [server, download] = hosts;
     let mut found = server.is_none() && download.is_none();
     for name in [server, download].into_iter().flatten() {
@@ -322,6 +325,15 @@ mod tests {
         // The manager allowed one of the names.
         let one_allowed = |name: &str| if name == ALWAYS_BLOCKED[0] { open(name) } else { filtering(name) };
         assert_eq!(look(json!({}), one_allowed, true), Verdict::Working(Mode::Blocking));
+    }
+
+    #[test]
+    fn during_full_internet_block_the_agent_says_whether_it_is_online() {
+        let only_server = |name: &str| Some(vec![if name == "server.example" { REAL } else { Ipv4Addr::LOCALHOST }]);
+        let on = |reached: bool, paused: bool| json!({"full_block": true, "server_reached": reached, "paused": paused});
+        assert_eq!(look(on(true, false), only_server, false), Verdict::Working(Mode::Blocking), "a good update would be undone");
+        assert_eq!(look(on(false, false), only_server, true), Verdict::NoInternet(Mode::Blocking));
+        assert_eq!(look(on(true, true), only_server, false), Verdict::NoInternet(Mode::Paused));
     }
 
     #[test]

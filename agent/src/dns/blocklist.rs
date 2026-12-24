@@ -80,6 +80,8 @@ pub struct BlocklistManager {
     /// The sites of every allowed kind.
     allowed: RwLock<HashSet<String>>,
     watch_only: RwLock<bool>,
+    /// Full Internet Block: only our own server has an address.
+    closed: RwLock<bool>,
     /// Our own server, which must stay reachable in every mode.
     server: RwLock<String>,
     off_hours: RwLock<bool>,
@@ -185,6 +187,7 @@ impl BlocklistManager {
         *mode = next.mode.into_inner().unwrap();
         *allowed = next.allowed.into_inner().unwrap();
         *self.watch_only.write().unwrap() = next.watch_only.into_inner().unwrap();
+        *self.closed.write().unwrap() = next.closed.into_inner().unwrap();
         *self.server.write().unwrap() = next.server.into_inner().unwrap();
         *self.off_hours.write().unwrap() = next.off_hours.into_inner().unwrap();
         *self.safe_search.write().unwrap() = next.safe_search.into_inner().unwrap();
@@ -202,6 +205,14 @@ impl BlocklistManager {
     /// Whether blocked sites are only recorded, not blocked.
     pub fn is_watching(&self) -> bool {
         *self.watch_only.read().unwrap()
+    }
+
+    pub fn set_closed(&self, closed: bool) {
+        *self.closed.write().unwrap() = closed;
+    }
+
+    pub fn is_closed(&self) -> bool {
+        *self.closed.read().unwrap()
     }
 
     pub fn set_mode(&self, mode: Mode) {
@@ -267,6 +278,11 @@ impl BlocklistManager {
     /// allowed kind; `Mode::Sites` blocks everything that is not whitelisted. The closer name wins, so
     /// a blocked games.school.example stays blocked under an allowed school.example.
     pub fn is_blocked(&self, domain: &str) -> Option<FilterCategory> {
+        if self.is_closed() {
+            // Exactly this name: a lookup of any other would carry data out of the PC.
+            let ours = matcher::normalize_domain(domain) == *self.server.read().unwrap();
+            return (!ours).then_some(FilterCategory::FullBlock);
+        }
         let whitelist = self.whitelist.read().unwrap();
         let blacklist = self.blacklist.read().unwrap();
         let mut is_whitelisted = false;
@@ -369,7 +385,7 @@ pub fn category_filename(cat: FilterCategory) -> &'static str {
         FilterCategory::Proxy => "proxy.txt",
         FilterCategory::Dating => "dating.txt",
         FilterCategory::Chat => "chat.txt",
-        FilterCategory::OffHours | FilterCategory::NotListed | FilterCategory::BlockedByManager | FilterCategory::Unknown => "",
+        FilterCategory::OffHours | FilterCategory::NotListed | FilterCategory::BlockedByManager | FilterCategory::Unknown | FilterCategory::FullBlock => "",
     }
 }
 
@@ -425,7 +441,7 @@ fn public_blocklist_urls(cat: FilterCategory) -> Vec<&'static str> {
         FilterCategory::Chat => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/chat/domains"],
         // Only our own short list in blocklists/.
         FilterCategory::Weapons | FilterCategory::AlcoholTobacco | FilterCategory::Ai | FilterCategory::Astrology | FilterCategory::Travel | FilterCategory::Food | FilterCategory::Health | FilterCategory::Education | FilterCategory::Religion => vec![],
-        FilterCategory::OffHours | FilterCategory::NotListed | FilterCategory::BlockedByManager | FilterCategory::Unknown => vec![],
+        FilterCategory::OffHours | FilterCategory::NotListed | FilterCategory::BlockedByManager | FilterCategory::Unknown | FilterCategory::FullBlock => vec![],
     }
 }
 
@@ -749,6 +765,26 @@ mod tests {
         lists.set_off_hours(false);
         assert!(lists.is_blocked("school.example").is_none());
         assert_eq!(lists.is_blocked("shop.example"), Some(FilterCategory::NotListed));
+    }
+
+    #[test]
+    fn full_block_leaves_only_our_server() {
+        let live = BlocklistManager::new();
+        let next = BlocklistManager::new();
+        next.set_server("filter.example");
+        next.add_whitelist("filter.example");
+        next.add_whitelist("school.example");
+        next.set_closed(true);
+        live.replace_with(next);
+        for mode in [Mode::Sites, Mode::Kinds, Mode::All] {
+            live.set_mode(mode);
+            assert!(live.is_blocked("Filter.example.").is_none());
+            for site in ["school.example", "data.filter.example", "news.example", "update.microsoft.com", "fonts.gstatic.com"] {
+                assert_eq!(live.is_blocked(site), Some(FilterCategory::FullBlock), "{mode:?} {site}");
+            }
+        }
+        live.replace_with(BlocklistManager::new());
+        assert!(live.is_blocked("news.example").is_none());
     }
 
     #[test]

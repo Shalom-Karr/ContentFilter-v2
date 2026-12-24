@@ -169,6 +169,7 @@ The VM itself stood still twice for minutes, seen from outside: its processor di
 
 ### 6. Product
 - No feature has been proven on Windows 10.
+- Full Internet Block has only unit tests and tests of the dashboard in Chrome. No PC or VM has run it, and no printer was tried.
 - The browser extension has not been seen to install by itself in any browser.
 
 ## Fixed

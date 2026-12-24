@@ -2,6 +2,7 @@
 const EVENT_NAMES = {
   blocked: 'Site blocked', allowed: 'Site allowed', app_blocked: 'Program closed',
   would_block: 'Would be blocked', would_block_app: 'Program would be closed',
+  full_block_on: 'Full Internet Block turned on', full_block_off: 'Full Internet Block turned off',
   watch_only_on: 'Watch-only turned on', watch_only_off: 'Watch-only turned off',
   pause: 'Filter paused', resume: 'Filter resumed', policy_applied: 'Settings received',
   device_activated: 'PC connected', remote_command: 'Command run',
@@ -20,7 +21,7 @@ const EVENT_NAMES = {
 
 // Reasons a PC gives as one word. Others, such as Adult, already read well.
 const REASONS = {
-  BlockedByManager: 'blocked by you', OffHours: 'no-internet hours', NotListed: 'not an allowed site', Unknown: 'a site we do not know', SocialMedia: 'Social media',
+  FullBlock: 'Full Internet Block', BlockedByManager: 'blocked by you', OffHours: 'no-internet hours', NotListed: 'not an allowed site', Unknown: 'a site we do not know', SocialMedia: 'Social media',
   AlcoholTobacco: 'Alcohol and tobacco', RemoteControl: 'Remote control programs', Piracy: 'Illegal downloads', Ai: 'AI chat and pictures',
   Comics: 'Comics and manga', Gossip: 'Celebrities', Forums: 'Forums and blogs', Webmail: 'Web mail', FileSharing: 'File sharing',
   Money: 'Banking and money', ShortLinks: 'Short links', Ads: 'Ads and trackers', Proxy: 'VPNs and proxies', Gaming: 'Games',

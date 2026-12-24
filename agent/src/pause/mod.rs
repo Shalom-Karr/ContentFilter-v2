@@ -3,7 +3,7 @@ pub mod pin;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::{watch, RwLock};
 use tracing::info;
 
 use crate::config::PauseState;
@@ -11,7 +11,7 @@ use crate::config::PauseState;
 #[derive(Default)]
 pub struct PauseManager {
     state: Arc<RwLock<PauseState>>,
-    changed: Notify,
+    changed: watch::Sender<()>,
 }
 
 impl PauseManager {
@@ -41,7 +41,7 @@ impl PauseManager {
         let mut state = self.state.write().await;
         state.active = true;
         state.expires_at = Some(expires);
-        self.changed.notify_one();
+        self.changed.send_replace(());
         info!(expires = %expires, "Pause activated");
         if let Some(l) = crate::logging::logger() {
             l.log_service_event("pause", &format!("Paused until {}", expires.to_rfc3339()));
@@ -55,16 +55,16 @@ impl PauseManager {
         }
         state.active = false;
         state.expires_at = None;
-        self.changed.notify_one();
+        self.changed.send_replace(());
         info!("Pause ended");
         if let Some(l) = crate::logging::logger() {
             l.log_service_event("resume", "Filtering resumed");
         }
     }
 
-    /// Resolves when a pause starts or ends.
-    pub async fn changed(&self) {
-        self.changed.notified().await;
+    /// Hears when a pause starts or ends.
+    pub fn subscribe(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
     }
 
     pub async fn remaining_seconds(&self) -> u64 {

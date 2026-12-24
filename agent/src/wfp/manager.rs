@@ -4,8 +4,10 @@ use tracing::{error, info, warn};
 use windows::core::Error;
 use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 
-use super::engine::{Outbound, Remote, WfpEngine};
+use super::engine::{Filter, WfpEngine};
 use super::rules::{self, WfpAction, WfpRule};
+use crate::config::FilterConfig;
+use crate::pause::PauseManager;
 use crate::shared_config::{Problem, SharedConfig};
 
 /// Also the retry delay when Windows' firewall service is not up yet at boot.
@@ -24,14 +26,36 @@ fn remove_rules() -> Result<bool, Error> {
     Ok(true)
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Options {
+    allow_work_tools: bool,
+    strict_udp: bool,
+    full_block: bool,
+}
+
+impl Options {
+    /// A pause opens the internet as far as it does without Full Internet Block.
+    fn new(config: &FilterConfig, paused: bool) -> Self {
+        Self {
+            allow_work_tools: config.allow_work_tools,
+            strict_udp: config.strict_udp,
+            full_block: config.full_block && !paused,
+        }
+    }
+
+    fn rules(self) -> Vec<WfpRule> {
+        if self.full_block { rules::full_block_rules() } else { rules::default_rules(self.allow_work_tools, self.strict_udp) }
+    }
+}
+
 /// Installs the rules unless exactly the expected set is already in place. Returns true if it had to.
-fn ensure_rules(expected: &mut usize, allow_work_tools: bool, strict_udp: bool) -> Result<bool, Error> {
+fn ensure_rules(expected: &mut usize, options: Options) -> Result<bool, Error> {
     let engine = WfpEngine::open()?;
     if *expected > 0 && engine.our_filters(true)?.len() == *expected {
         return Ok(false);
     }
     engine.transaction_begin()?;
-    match replace_rules(&engine, allow_work_tools, strict_udp) {
+    match replace_rules(&engine, options) {
         Ok(count) => {
             engine.transaction_commit()?;
             *expected = count;
@@ -44,11 +68,11 @@ fn ensure_rules(expected: &mut usize, allow_work_tools: bool, strict_udp: bool) 
     }
 }
 
-fn replace_rules(engine: &WfpEngine, allow_work_tools: bool, strict_udp: bool) -> Result<usize, Error> {
+fn replace_rules(engine: &WfpEngine, options: Options) -> Result<usize, Error> {
     engine.delete_filters(true)?;
     let _ = engine.add_sublayer();
     let mut count = 0;
-    for rule in rules::default_rules(allow_work_tools, strict_udp) {
+    for rule in options.rules() {
         count += add_rule(engine, &rule)?;
     }
     Ok(count)
@@ -59,23 +83,36 @@ fn add_rule(engine: &WfpEngine, rule: &WfpRule) -> Result<usize, Error> {
         WfpAction::Block => FWP_ACTION_BLOCK,
         WfpAction::Permit => FWP_ACTION_PERMIT,
     };
-    let app = rule.app_path.as_deref().map(|path| engine.get_app_id(path)).transpose()?;
-    let protocol = rule.protocol.iana_number();
-
-    let remotes = match rule.ip {
-        Some(ip) => vec![rule.prefix.map_or(Remote::host(ip), |prefix| Remote::Net(ip, prefix))],
-        None => vec![Remote::AnyV4, Remote::AnyV6],
-    };
-    let add = |&remote: &Remote| {
-        let name = match remote {
-            Remote::AnyV6 => format!("{} [v6]", rule.description),
-            _ => rule.description.clone(),
-        };
-        let (weight, port, persistent) = (rule.weight, rule.port, rule.persistent);
-        engine.add_outbound(&Outbound { name: &name, action, weight, remote, port, protocol, app, persistent })
-    };
-    let result = remotes.iter().try_for_each(|remote| add(remote).map(drop)).map(|()| remotes.len());
-    if let Some(blob) = app {
+    let mut apps = Vec::new();
+    let result = (|| {
+        for path in &rule.apps {
+            apps.push(engine.get_app_id(path)?);
+        }
+        let mut count = 0;
+        for v6 in [false, true] {
+            let nets: Vec<_> = rule.nets.iter().copied().filter(|(ip, _)| ip.is_ipv6() == v6).collect();
+            // No address of this kind, which is not the same as every address.
+            if nets.is_empty() && !rule.nets.is_empty() {
+                continue;
+            }
+            engine.add_filter(&Filter {
+                name: &format!("{}{}", rule.description, if v6 { " [v6]" } else { "" }),
+                action,
+                weight: rule.weight,
+                way: rule.way,
+                v6,
+                nets: &nets,
+                ports: &rule.ports,
+                local_ports: &rule.icmp_types,
+                protocol: rule.protocol.iana_number(),
+                apps: &apps,
+                persistent: rule.persistent,
+            })?;
+            count += 1;
+        }
+        Ok(count)
+    })();
+    for blob in apps {
         unsafe { WfpEngine::free_app_id(blob) };
     }
     result
@@ -89,14 +126,16 @@ pub fn cleanup() -> bool {
     removed
 }
 
-pub async fn run(shared: &SharedConfig, shutdown: &mut tokio::sync::watch::Receiver<bool>) {
+pub async fn run(shared: &SharedConfig, pause: &PauseManager, shutdown: &mut tokio::sync::watch::Receiver<bool>) {
     let mut config = shared.subscribe();
     let mut expected = 0;
-    let mut options = (false, false);
+    let mut options = Options::default();
+    let mut pause_changed = pause.subscribe();
     let mut interval = tokio::time::interval(VERIFY_INTERVAL);
     loop {
         tokio::select! {
             _ = config.changed() => interval.reset_immediately(),
+            _ = pause_changed.changed() => interval.reset_immediately(),
             _ = interval.tick() => {
                 let wanted = config.borrow_and_update().clone();
                 if wanted.watch_only {
@@ -112,14 +151,14 @@ pub async fn run(shared: &SharedConfig, shutdown: &mut tokio::sync::watch::Recei
                     }
                     continue;
                 }
-                let wanted_options = (wanted.allow_work_tools, wanted.strict_udp);
+                let wanted_options = Options::new(&wanted, pause.is_paused().await);
                 if std::mem::replace(&mut options, wanted_options) != wanted_options {
                     expected = 0;
                 }
                 // First, so that open calls survive a restart: the rules below replace the permits that `gate::save` left.
-                let permits_ready = super::gate::ensure();
+                let permits_ready = super::gate::ensure(options.full_block);
                 let first = expected == 0;
-                match ensure_rules(&mut expected, options.0, options.1) {
+                match ensure_rules(&mut expected, options) {
                     Ok(true) if first => info!(count = expected, "Firewall rules installed"),
                     Ok(true) => {
                         warn!("Firewall rules had been changed, reinstalled");
@@ -144,5 +183,20 @@ pub async fn run(shared: &SharedConfig, shutdown: &mut tokio::sync::watch::Recei
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pause_lifts_full_block_and_nothing_else() {
+        let config = FilterConfig { full_block: true, strict_udp: true, ..FilterConfig::safe_defaults() };
+        let (on, paused) = (Options::new(&config, false), Options::new(&config, true));
+        assert_eq!(on.rules().len(), rules::full_block_rules().len());
+        assert_ne!(on.rules().len(), rules::default_rules(false, true).len());
+        assert_eq!(paused, Options { strict_udp: true, ..Options::default() });
+        assert_eq!(paused.rules().len(), rules::default_rules(false, true).len());
     }
 }

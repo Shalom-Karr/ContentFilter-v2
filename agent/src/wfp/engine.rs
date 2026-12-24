@@ -23,46 +23,56 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// The far end of a connection.
+/// An address and how many of its first bits count.
+pub type Net = (IpAddr, u8);
+
+pub fn host(ip: IpAddr) -> Net {
+    (ip, if ip.is_ipv4() { 32 } else { 128 })
+}
+
+/// Who began the connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Remote {
-    AnyV4,
-    AnyV6,
-    /// An address and how many of its first bits count.
-    Net(IpAddr, u8),
+pub enum Way {
+    Out,
+    In,
+    /// Neither: this PC passes it on, for a virtual machine or a hotspot.
+    Through,
 }
 
-impl Remote {
-    pub fn host(ip: IpAddr) -> Self {
-        Remote::Net(ip, if ip.is_ipv4() { 32 } else { 128 })
-    }
-
-    fn layer(self) -> GUID {
-        match self {
-            Remote::AnyV4 | Remote::Net(IpAddr::V4(_), _) => FWPM_LAYER_ALE_AUTH_CONNECT_V4,
-            Remote::AnyV6 | Remote::Net(IpAddr::V6(_), _) => FWPM_LAYER_ALE_AUTH_CONNECT_V6,
-        }
+fn layer(way: Way, v6: bool) -> GUID {
+    match (way, v6) {
+        (Way::Out, false) => FWPM_LAYER_ALE_AUTH_CONNECT_V4,
+        (Way::Out, true) => FWPM_LAYER_ALE_AUTH_CONNECT_V6,
+        (Way::In, false) => FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
+        (Way::In, true) => FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6,
+        (Way::Through, false) => FWPM_LAYER_IPFORWARD_V4,
+        (Way::Through, true) => FWPM_LAYER_IPFORWARD_V6,
     }
 }
 
-/// A rule for outgoing connections. None means any.
-pub struct Outbound<'a> {
+/// One rule for one kind of address. An empty list or None means any.
+pub struct Filter<'a> {
     pub name: &'a str,
     pub action: FWP_ACTION_TYPE,
     pub weight: u8,
-    pub remote: Remote,
-    pub port: Option<u16>,
+    pub way: Way,
+    pub v6: bool,
+    /// All of the kind that `v6` says.
+    pub nets: &'a [Net],
+    pub ports: &'a [u16],
+    /// For ICMP this is the type of message.
+    pub local_ports: &'a [u16],
     pub protocol: Option<u8>,
     /// From `get_app_id`.
-    pub app: Option<*mut FWP_BYTE_BLOB>,
+    pub apps: &'a [*mut FWP_BYTE_BLOB],
     pub persistent: bool,
 }
 
-/// Where the address of a condition lives: Windows takes a pointer to it.
+/// Where the addresses of the conditions live: Windows takes pointers to them.
 #[derive(Default)]
-struct Address {
-    v4: FWP_V4_ADDR_AND_MASK,
-    v6: FWP_V6_ADDR_AND_MASK,
+struct Addresses {
+    v4: Vec<FWP_V4_ADDR_AND_MASK>,
+    v6: Vec<FWP_V6_ADDR_AND_MASK>,
 }
 
 fn is(field: GUID, kind: FWP_DATA_TYPE, value: FWP_CONDITION_VALUE0_0) -> FWPM_FILTER_CONDITION0 {
@@ -73,30 +83,36 @@ fn is(field: GUID, kind: FWP_DATA_TYPE, value: FWP_CONDITION_VALUE0_0) -> FWPM_F
     }
 }
 
-/// The result points into `address`.
-fn conditions(rule: &Outbound, address: &mut Address) -> Vec<FWPM_FILTER_CONDITION0> {
+/// The result points into `addresses`. Of several conditions on the same field, Windows wants one to match.
+fn conditions(rule: &Filter, addresses: &mut Addresses) -> Vec<FWPM_FILTER_CONDITION0> {
     let mut all = Vec::new();
-    if let Some(port) = rule.port {
+    for &port in rule.ports {
         all.push(is(FWPM_CONDITION_IP_REMOTE_PORT, FWP_UINT16, FWP_CONDITION_VALUE0_0 { uint16: port }));
+    }
+    for &port in rule.local_ports {
+        all.push(is(FWPM_CONDITION_IP_LOCAL_PORT, FWP_UINT16, FWP_CONDITION_VALUE0_0 { uint16: port }));
     }
     if let Some(protocol) = rule.protocol {
         all.push(is(FWPM_CONDITION_IP_PROTOCOL, FWP_UINT8, FWP_CONDITION_VALUE0_0 { uint8: protocol }));
     }
-    match rule.remote {
-        Remote::AnyV4 | Remote::AnyV6 => {}
-        Remote::Net(IpAddr::V4(ip), prefix) => {
-            address.v4.addr = u32::from(ip);
-            address.v4.mask = u32::MAX.checked_shl(32 - prefix as u32).unwrap_or(0);
-            let value = FWP_CONDITION_VALUE0_0 { v4AddrMask: &mut address.v4 };
-            all.push(is(FWPM_CONDITION_IP_REMOTE_ADDRESS, FWP_V4_ADDR_MASK, value));
-        }
-        Remote::Net(IpAddr::V6(ip), prefix) => {
-            address.v6 = FWP_V6_ADDR_AND_MASK { addr: ip.octets(), prefixLength: prefix };
-            let value = FWP_CONDITION_VALUE0_0 { v6AddrMask: &mut address.v6 };
-            all.push(is(FWPM_CONDITION_IP_REMOTE_ADDRESS, FWP_V6_ADDR_MASK, value));
+    *addresses = Addresses::default();
+    for &(ip, prefix) in rule.nets {
+        match ip {
+            IpAddr::V4(ip) => {
+                let mask = u32::MAX.checked_shl(32 - prefix as u32).unwrap_or(0);
+                addresses.v4.push(FWP_V4_ADDR_AND_MASK { addr: u32::from(ip), mask });
+            }
+            IpAddr::V6(ip) => addresses.v6.push(FWP_V6_ADDR_AND_MASK { addr: ip.octets(), prefixLength: prefix }),
         }
     }
-    if let Some(app) = rule.app {
+    // Only now, because a growing list moves.
+    for v4 in &mut addresses.v4 {
+        all.push(is(FWPM_CONDITION_IP_REMOTE_ADDRESS, FWP_V4_ADDR_MASK, FWP_CONDITION_VALUE0_0 { v4AddrMask: v4 }));
+    }
+    for v6 in &mut addresses.v6 {
+        all.push(is(FWPM_CONDITION_IP_REMOTE_ADDRESS, FWP_V6_ADDR_MASK, FWP_CONDITION_VALUE0_0 { v6AddrMask: v6 }));
+    }
+    for &app in rule.apps {
         all.push(is(FWPM_CONDITION_ALE_APP_ID, FWP_BYTE_BLOB_TYPE, FWP_CONDITION_VALUE0_0 { byteBlob: app }));
     }
     all
@@ -230,16 +246,16 @@ impl WfpEngine {
     }
 
     /// Returns the filter's id.
-    pub fn add_outbound(&self, rule: &Outbound) -> Result<u64, Error> {
+    pub fn add_filter(&self, rule: &Filter) -> Result<u64, Error> {
         let name_w = to_wide(rule.name);
-        let mut address = Address::default();
-        let mut conditions = conditions(rule, &mut address);
+        let mut addresses = Addresses::default();
+        let mut conditions = conditions(rule, &mut addresses);
         let filter = FWPM_FILTER0 {
             displayData: FWPM_DISPLAY_DATA0 {
                 name: PWSTR(name_w.as_ptr() as *mut _),
                 description: PWSTR::null(),
             },
-            layerKey: rule.remote.layer(),
+            layerKey: layer(rule.way, rule.v6),
             subLayerKey: CONTENT_FILTER_SUBLAYER_KEY,
             weight: FWP_VALUE0 {
                 r#type: FWP_UINT8,
@@ -281,39 +297,50 @@ mod tests {
 
     #[test]
     fn a_rule_becomes_the_same_conditions_for_both_kinds_of_address() {
-        let rule = |remote, app| Outbound {
-            name: "",
-            action: FWP_ACTION_BLOCK,
-            weight: 1,
-            remote,
-            port: Some(443),
-            protocol: Some(6),
-            app,
-            persistent: false,
-        };
-        let mut address = Address::default();
-        for (remote, layer) in [(Remote::AnyV4, FWPM_LAYER_ALE_AUTH_CONNECT_V4), (Remote::AnyV6, FWPM_LAYER_ALE_AUTH_CONNECT_V6)] {
-            let found = conditions(&rule(remote, None), &mut address);
-            assert_eq!(remote.layer(), layer);
+        fn rule<'a>(nets: &'a [Net], apps: &'a [*mut FWP_BYTE_BLOB]) -> Filter<'a> {
+            Filter {
+                name: "",
+                action: FWP_ACTION_BLOCK,
+                weight: 1,
+                way: Way::Out,
+                v6: false,
+                nets,
+                ports: &[443],
+                local_ports: &[],
+                protocol: Some(6),
+                apps,
+                persistent: false,
+            }
+        }
+        let mut address = Addresses::default();
+        for (v6, connect, accept) in [
+            (false, FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4),
+            (true, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6),
+        ] {
+            let found = conditions(&rule(&[], &[]), &mut address);
+            assert_eq!((layer(Way::Out, v6), layer(Way::In, v6)), (connect, accept));
             assert_eq!(found.len(), 2);
             assert_eq!((found[0].fieldKey, unsafe { found[0].conditionValue.Anonymous.uint16 }), (FWPM_CONDITION_IP_REMOTE_PORT, 443));
             assert_eq!((found[1].fieldKey, unsafe { found[1].conditionValue.Anonymous.uint8 }), (FWPM_CONDITION_IP_PROTOCOL, 6));
         }
 
         for (prefix, mask) in [(32, u32::MAX), (12, 0xFFF0_0000), (0, 0)] {
-            let net = Remote::Net("172.16.0.0".parse().unwrap(), prefix);
-            assert_eq!(net.layer(), FWPM_LAYER_ALE_AUTH_CONNECT_V4);
-            let found = conditions(&rule(net, None), &mut address);
+            let found = conditions(&rule(&[("172.16.0.0".parse().unwrap(), prefix)], &[]), &mut address);
             let value = unsafe { *found[2].conditionValue.Anonymous.v4AddrMask };
             assert_eq!((found[2].conditionValue.r#type, value.addr, value.mask), (FWP_V4_ADDR_MASK, 0xAC10_0000, mask));
         }
 
-        let host = Remote::host("2001:db8::1".parse().unwrap());
-        assert_eq!(host.layer(), FWPM_LAYER_ALE_AUTH_CONNECT_V6);
         let mut app = FWP_BYTE_BLOB::default();
-        let found = conditions(&rule(host, Some(&mut app)), &mut address);
+        let found = conditions(&rule(&[host("2001:db8::1".parse().unwrap())], &[&mut app]), &mut address);
         let value = unsafe { *found[2].conditionValue.Anonymous.v6AddrMask };
         assert_eq!((found[2].conditionValue.r#type, value.addr[15], value.prefixLength), (FWP_V6_ADDR_MASK, 1, 128));
         assert_eq!((found.len(), found[3].fieldKey), (4, FWPM_CONDITION_ALE_APP_ID));
+
+        let nets = ["10.0.0.0", "172.16.0.0", "192.168.0.0"].map(|ip| (ip.parse().unwrap(), 16));
+        let several = Filter { ports: &[], local_ports: &[134, 135], ..rule(&nets, &[]) };
+        let found = conditions(&several, &mut address);
+        assert_eq!((found[0].fieldKey, found[1].fieldKey), (FWPM_CONDITION_IP_LOCAL_PORT, FWPM_CONDITION_IP_LOCAL_PORT));
+        let firsts = found[3..].iter().map(|c| unsafe { (*c.conditionValue.Anonymous.v4AddrMask).addr >> 24 });
+        assert_eq!(firsts.collect::<Vec<_>>(), [10, 172, 192]);
     }
 }

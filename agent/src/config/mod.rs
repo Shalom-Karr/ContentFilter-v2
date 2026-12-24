@@ -73,6 +73,12 @@ pub struct FilterConfig {
     /// Also stop UDP to addresses our DNS server did not hand out. Breaks most calls and many games.
     #[serde(default)]
     pub strict_udp: bool,
+    /// Nothing on this PC reaches the internet but the filter itself. A pause lifts it. Never on together with watch-only.
+    #[serde(default)]
+    pub full_block: bool,
+    /// The only programs people may open while `full_block` is on, as file names. Empty: no program is closed for it.
+    #[serde(default)]
+    pub allowed_programs: Vec<String>,
     /// Changes when someone presses "Check for updates" on the dashboard.
     #[serde(default)]
     pub update_requested: Option<String>,
@@ -182,6 +188,8 @@ pub enum FilterCategory {
     BlockedByManager,
     /// Only some kinds of sites are allowed, and this one is not on any of their lists.
     Unknown,
+    /// Full Internet Block is on.
+    FullBlock,
 }
 
 /// Leaves out names this version does not know, so a category added later cannot make the settings unreadable.
@@ -237,6 +245,8 @@ impl FilterConfig {
             watch_only: false,
             allow_work_tools: false,
             strict_udp: false,
+            full_block: false,
+            allowed_programs: Vec::new(),
             update_requested: None,
             inspect_https: false,
             blocked_pages: Vec::new(),

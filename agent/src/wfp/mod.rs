@@ -11,6 +11,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 use tracing::info;
 
+use crate::pause::PauseManager;
 use crate::shared_config::SharedConfig;
 
 static STATE: AtomicU8 = AtomicU8::new(0);
@@ -27,9 +28,9 @@ pub fn unprotected() -> Option<bool> {
     }
 }
 
-pub async fn run(shared: Arc<SharedConfig>, shutdown_rx: &mut watch::Receiver<bool>) {
+pub async fn run(shared: Arc<SharedConfig>, pause: Arc<PauseManager>, shutdown_rx: &mut watch::Receiver<bool>) {
     info!("WFP engine starting");
 
-    manager::run(&shared, shutdown_rx).await;
+    manager::run(&shared, &pause, shutdown_rx).await;
     info!("WFP engine stopped");
 }

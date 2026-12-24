@@ -323,6 +323,12 @@ fn is_local_name(name: &str) -> bool {
     one_label || matches_any(name, |part| LOCAL_ENDINGS.contains(&part))
 }
 
+/// No public server knows such a name, so asking the router for it takes nothing out of the house.
+pub fn is_never_public(name: &str) -> bool {
+    let name = normalize_domain(name);
+    is_local_name(&name) || name.rsplit('.').next().is_some_and(|ending| UNUSED_ENDINGS.contains(&ending))
+}
+
 /// A network that claims "com" or "co.uk" would get every such lookup.
 /// shortcut: knows the common forms of shared endings, not all of them. A missed one opens nothing, because
 /// `server` checks the answers. Use the Public Suffix List if one ever causes trouble.

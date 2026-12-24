@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
-use std::sync::RwLock;
-use std::time::{Duration, SystemTime};
+use std::sync::{Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
@@ -16,10 +16,13 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
 };
 
+use super::allowed::{self, Program};
 use super::identity;
 use crate::config::FilterConfig;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// Some programs start again and again after they are closed.
+const RECORD_AGAIN: Duration = Duration::from_secs(60 * 60);
 
 const DEFAULT_BLOCKED_EXES: &[&str] = &[
     "tor.exe",
@@ -62,6 +65,10 @@ pub struct ProcessMonitor {
     watch_only: bool,
     /// Files already looked into: when they were changed, their size, and whether they are Tor.
     looked_into: RwLock<HashMap<PathBuf, (SystemTime, u64, bool)>>,
+    /// Full Internet Block: the only programs people may open. Empty means that nothing is closed for it.
+    only: Vec<String>,
+    /// When a program that is not in `only` was last recorded.
+    recorded: Mutex<HashMap<PathBuf, Instant>>,
 }
 
 impl ProcessMonitor {
@@ -87,6 +94,8 @@ impl ProcessMonitor {
             seen_pids: RwLock::new(HashSet::new()),
             watch_only: config.watch_only,
             looked_into: RwLock::new(HashMap::new()),
+            only: if config.full_block { config.allowed_programs.iter().map(|name| name.to_lowercase()).collect() } else { Vec::new() },
+            recorded: Mutex::new(HashMap::new()),
         }
     }
 
@@ -237,10 +246,33 @@ impl ProcessMonitor {
             return;
         }
 
+        if !self.only.is_empty() && identity::is_opened_by_a_person(pid) {
+            let path = allowed::full_path(&full_path);
+            if !Program::read(&path, &|| identity::verified_signer(&path)).may_run(&self.only) {
+                info!("Closed a program that is not on the list: {} (PID {pid})", path.display());
+                let record = self.is_worth_recording(path, Instant::now());
+                self.close(pid, &exe_name, "not on the list of Full Internet Block", record);
+                return;
+            }
+        }
+
         debug!("Process allowed: {exe_name} (PID {pid})");
     }
 
+    fn is_worth_recording(&self, path: PathBuf, now: Instant) -> bool {
+        let mut recorded = self.recorded.lock().unwrap();
+        let worth = recorded.get(&path).is_none_or(|last| now.duration_since(*last) >= RECORD_AGAIN);
+        if worth {
+            recorded.insert(path, now);
+        }
+        worth
+    }
+
     fn kill_process(&self, pid: u32, exe_name: &str, reason: &str) {
+        self.close(pid, exe_name, reason, true);
+    }
+
+    fn close(&self, pid: u32, exe_name: &str, reason: &str, record: bool) {
         if self.watch_only {
             if let Some(logger) = crate::logging::logger() {
                 logger.log_would_block("would_block_app", exe_name, reason);
@@ -265,7 +297,7 @@ impl ProcessMonitor {
         }
 
         // Log to activity logger
-        if let Some(logger) = crate::logging::logger() {
+        if let Some(logger) = crate::logging::logger().filter(|_| record) {
             logger.log_blocked_app(exe_name, reason);
         }
     }
@@ -315,8 +347,72 @@ fn wchar_to_string(chars: &[u16]) -> String {
 }
 
 #[cfg(test)]
+pub fn first_pid(name: &str) -> Option<u32> {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
+    let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    unsafe {
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more && !wchar_to_string(&entry.szExeFile).eq_ignore_ascii_case(name) {
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+        more.then_some(entry.th32ProcessID)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Looks only at the program that the test started, never at the others on this PC.
+    fn check(monitor: &ProcessMonitor, pid: u32, name: &str) {
+        let mut entry = PROCESSENTRY32W { th32ProcessID: pid, ..Default::default() };
+        name.encode_utf16().enumerate().for_each(|(n, c)| entry.szExeFile[n] = c);
+        monitor.check_process(&entry);
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    #[test]
+    fn full_block_closes_a_program_that_is_not_listed() {
+        // A copy outside the Windows folder, so it counts as a program someone brought.
+        let copy = std::env::temp_dir().join(format!("brought-{}.exe", std::process::id()));
+        std::fs::copy(r"C:\Windows\System32\ping.exe", &copy).unwrap();
+        let mut child = std::process::Command::new(&copy)
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let config = |full_block, list: &[&str]| FilterConfig {
+            full_block,
+            allowed_programs: list.iter().map(|name| name.to_string()).collect(),
+            ..FilterConfig::safe_defaults()
+        };
+        for (config, why) in [(config(true, &[]), "an empty list closes nothing"), (config(false, &["winword.exe"]), "the block is off")] {
+            check(&ProcessMonitor::new(&config), child.id(), "brought.exe");
+            assert!(child.try_wait().unwrap().is_none(), "{why}");
+        }
+        // Where tests run as a service, as on a build server, no program counts as opened by a person.
+        if identity::is_opened_by_a_person(child.id()) {
+            check(&ProcessMonitor::new(&config(true, &["winword.exe"])), child.id(), "brought.exe");
+            let start = Instant::now();
+            while child.try_wait().unwrap().is_none() {
+                assert!(start.elapsed() < Duration::from_secs(10), "still running");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        // A virus scanner can hold the copy for a moment.
+        let _ = std::fs::remove_file(&copy);
+    }
+
+    #[test]
+    fn a_program_that_starts_again_and_again_is_recorded_once_an_hour() {
+        let monitor = ProcessMonitor::new(&FilterConfig::safe_defaults());
+        let (start, minute) = (Instant::now(), Duration::from_secs(60));
+        let worth = |path: &str, minutes| monitor.is_worth_recording(path.into(), start + minute * minutes);
+        assert!(worth("a.exe", 0) && worth("b.exe", 0) && !worth("a.exe", 59) && worth("a.exe", 60) && !worth("a.exe", 61));
+    }
 
     #[test]
     fn watch_only_mode_closes_nothing() {

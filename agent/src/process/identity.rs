@@ -4,7 +4,17 @@ use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
-use windows::core::{w, HSTRING, PCWSTR};
+use windows::core::{w, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL, HWND};
+use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT};
+use windows::Win32::Security::WinTrust::{
+    WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO,
+    WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_STATEACTION_IGNORE, WTD_UI_NONE,
+};
+use windows::Win32::Security::{
+    GetTokenInformation, TokenSessionId, TokenUser, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_QUERY, TOKEN_USER,
+};
+use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_INFORMATION};
 use windows::Win32::Security::Cryptography::{
     CertCloseStore, CertFindCertificateInStore, CertFreeCertificateContext, CertGetNameStringW, CryptMsgClose,
     CryptMsgGetParam, CryptQueryObject, CERT_FIND_SUBJECT_CERT, CERT_INFO, CERT_NAME_SIMPLE_DISPLAY_TYPE,
@@ -61,6 +71,82 @@ unsafe fn signer_name(store: HCERTSTORE, message: *const std::ffi::c_void) -> Op
     let len = CertGetNameStringW(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, None, Some(&mut name)) as usize;
     let _ = CertFreeCertificateContext(Some(cert));
     (len > 1).then(|| String::from_utf16_lossy(&name[..len - 1]))
+}
+
+/// The company in the signature, if Windows trusts it and the file was not changed. Asks nothing online, so a
+/// certificate that was withdrawn still counts.
+pub fn verified_signer(path: &Path) -> Option<String> {
+    let name = wide(path);
+    let mut file = WINTRUST_FILE_INFO {
+        cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: PCWSTR(name.as_ptr()),
+        ..Default::default()
+    };
+    let mut data = WINTRUST_DATA {
+        cbStruct: size_of::<WINTRUST_DATA>() as u32,
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_NONE,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: WINTRUST_DATA_0 { pFile: &mut file },
+        dwStateAction: WTD_STATEACTION_IGNORE,
+        dwProvFlags: WTD_CACHE_ONLY_URL_RETRIEVAL,
+        ..Default::default()
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let trusted = unsafe { WinVerifyTrust(HWND::default(), &mut action, (&mut data as *mut WINTRUST_DATA).cast()) } == 0;
+    trusted.then(|| signer(path)).flatten()
+}
+
+const SYSTEM: &str = "S-1-5-18";
+const ADMINISTRATORS: &str = "S-1-5-32-544";
+const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+/// Windows' own accounts for services.
+const SERVICES: [&str; 3] = [SYSTEM, "S-1-5-19", "S-1-5-20"];
+
+unsafe fn sid_text(sid: PSID) -> Option<String> {
+    let mut text = PWSTR::null();
+    ConvertSidToStringSidW(sid, &mut text).ok()?;
+    let found = text.to_string().ok();
+    let _ = LocalFree(HLOCAL(text.0.cast()));
+    found
+}
+
+/// Whether Windows, or a person with administrator rights, put the file where it is.
+pub fn is_from_administrator(path: &Path) -> bool {
+    let (path, mut owner, mut descriptor) = (HSTRING::from(path), PSID::default(), PSECURITY_DESCRIPTOR::default());
+    let owner = unsafe {
+        let read = GetNamedSecurityInfoW(
+            &path, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, Some(&mut owner), None, None, None, &mut descriptor,
+        );
+        let text = if read.is_ok() { sid_text(owner) } else { None };
+        let _ = LocalFree(HLOCAL(descriptor.0));
+        text
+    };
+    owner.is_some_and(|owner| [SYSTEM, ADMINISTRATORS, TRUSTED_INSTALLER].contains(&owner.as_str()))
+}
+
+/// Whether a person started the program, and not Windows or a service. False if that cannot be read.
+pub fn is_opened_by_a_person(pid: u32) -> bool {
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_INFORMATION, false, pid) else { return false };
+        let mut token = HANDLE::default();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token);
+        let _ = CloseHandle(process);
+        if opened.is_err() {
+            return false;
+        }
+        let (mut session, mut size) = (0u32, 0);
+        let session_read = GetTokenInformation(token, TokenSessionId, Some((&mut session as *mut u32).cast()), 4, &mut size);
+        // u64 so the TOKEN_USER at the start is aligned. The longest account id fits.
+        let mut user = [0u64; 16];
+        let user_read = GetTokenInformation(token, TokenUser, Some(user.as_mut_ptr().cast()), size_of_val(&user) as u32, &mut size);
+        let _ = CloseHandle(token);
+        // Services run in session 0, where nobody can sign in.
+        if session_read.is_err() || session == 0 || user_read.is_err() {
+            return false;
+        }
+        sid_text((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid).is_some_and(|user| !SERVICES.contains(&user.as_str()))
+    }
 }
 
 /// The file name the maker gave the program, in lower case.
@@ -145,6 +231,30 @@ mod tests {
         std::fs::remove_file(&copy).unwrap();
         assert_eq!(original_name(Path::new(r"C:\Windows\win.ini")), None);
         assert_eq!(signer(Path::new(r"C:\Windows\win.ini")), None);
+    }
+
+    #[test]
+    fn a_changed_file_has_no_valid_signature() {
+        // Rust's own tools are not signed, so this needs a program of Windows with a signature inside.
+        let signed = [r"C:\Windows\explorer.exe", r"C:\Windows\System32\MRT.exe", r"C:\Windows\System32\ntoskrnl.exe"];
+        let program = signed.iter().map(Path::new).find(|path| verified_signer(path).is_some()).expect("one is signed inside");
+        assert!(verified_signer(program).unwrap().starts_with("Microsoft"));
+        let copy = std::env::temp_dir().join(format!("changed-{}.exe", std::process::id()));
+        let mut data = std::fs::read(program).unwrap();
+        let middle = data.len() / 2;
+        data[middle] ^= 1;
+        std::fs::write(&copy, data).unwrap();
+        assert!(signer(&copy).is_some_and(|name| name.starts_with("Microsoft")), "it still says so");
+        assert_eq!(verified_signer(&copy), None);
+        std::fs::remove_file(&copy).unwrap();
+    }
+
+    #[test]
+    fn knows_who_put_a_file_there_and_who_runs_a_program() {
+        assert!(is_from_administrator(Path::new(r"C:\Windows\explorer.exe")));
+        assert!(!is_from_administrator(Path::new(r"C:\Windows\no such file.exe")));
+        let system = |name: &str| super::super::monitor::first_pid(name).is_some_and(is_opened_by_a_person);
+        assert!(!system("services.exe") && !system("winlogon.exe") && !is_opened_by_a_person(0));
     }
 
     #[test]

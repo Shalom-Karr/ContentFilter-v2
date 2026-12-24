@@ -87,12 +87,17 @@ async fn run(command: &RemoteCommand, config: &FilterConfig, pause: &PauseManage
     }
 }
 
-async fn status(config: &FilterConfig, pause: &PauseManager) -> String {
-    let filter = match pause.expires_at().await {
+async fn state(config: &FilterConfig, pause: &PauseManager) -> String {
+    match pause.expires_at().await {
         _ if config.watch_only => "WATCH-ONLY, nothing is blocked".into(),
         Some(until) if until > chrono::Utc::now() => format!("paused until {} UTC", until.format("%H:%M")),
+        _ if config.full_block => "FULL INTERNET BLOCK, only the filter itself is online".into(),
         _ => "on".into(),
-    };
+    }
+}
+
+async fn status(config: &FilterConfig, pause: &PauseManager) -> String {
+    let filter = state(config, pause).await;
     [
         format!("Version: {}", filter_release::VERSION),
         format!("Filter: {filter}"),
@@ -182,6 +187,15 @@ mod tests {
         assert!(asked.try_recv().unwrap().starts_with("POST /api/devices/commands/1 "));
         let second = asked.try_recv().expect("the second command was lost");
         assert!(second.starts_with("POST /api/devices/commands/2 ") && second.contains("Not run"), "{second}");
+    }
+
+    #[tokio::test]
+    async fn the_status_names_full_internet_block() {
+        let config = FilterConfig { full_block: true, ..FilterConfig::safe_defaults() };
+        let pause = PauseManager::new();
+        assert!(state(&config, &pause).await.starts_with("FULL INTERNET BLOCK"));
+        pause.activate_pause(5).await.unwrap();
+        assert!(state(&config, &pause).await.starts_with("paused until"));
     }
 
     #[test]

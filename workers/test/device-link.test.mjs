@@ -552,6 +552,37 @@ test('watch-only is off unless the manager turns it on, and the change is record
   assert.deepEqual(results.map(r => r.action), ['watch_only_on', 'watch_only_off']);
 });
 
+test('full internet block is off unless turned on, checked on the server, and never together with watch-only', async () => {
+  const d = await newDevice('full-block');
+  await call('POST', '/devices/sync', d.token, { version: '0.5.0' });
+  const policy = async () => (await sync(d.token)).body.policy;
+  assert.deepEqual([(await policy()).full_block, (await policy()).allowed_programs], [false, []]);
+
+  const names = ['C:\\Office\\WinWord.EXE', 'winword', 'notepad.exe'];
+  assert.equal((await save(d.id, { settings: { full_block: true, allowed_programs: names } })).status, 200);
+  assert.deepEqual([(await policy()).full_block, (await policy()).allowed_programs], [true, ['winword.exe', 'notepad.exe']]);
+  const list = (await call('GET', '/devices', as('owner'))).body;
+  assert.equal(list.find(row => row.id === d.id).full_block, true);
+
+  for (const settings of [{ full_block: 'yes' }, { allowed_programs: 'winword.exe' }, { allowed_programs: ['a?b.exe'] }, { allowed_programs: [''] },
+    { allowed_programs: [7] }, { allowed_programs: Array.from({ length: 201 }, (_, n) => `p${n}.exe`) }]) {
+    assert.equal((await save(d.id, { settings })).status, 400, JSON.stringify(settings).slice(0, 60));
+  }
+  const put = body => call('PUT', `/devices/${d.id}`, as('owner'), body);
+  assert.equal((await put({ watch_only: true })).status, 400, 'watch-only while the block is on');
+  assert.deepEqual([(await policy()).full_block, (await policy()).watch_only], [true, false]);
+  await save(d.id, { settings: { full_block: false } });
+  assert.equal((await put({ watch_only: true })).status, 200);
+  assert.equal((await save(d.id, { settings: { full_block: true } })).status, 400, 'the block while watch-only is on');
+  assert.equal((await call('POST', '/devices', as('owner'), { name: 'Both', settings: { full_block: true, watch_only: true } })).status, 400);
+
+  // Two changes at the same moment can still leave both. The stricter one counts.
+  await db.prepare(`UPDATE devices SET settings = '{"full_block":true,"watch_only":true}' WHERE id = ?`).bind(d.id).run();
+  assert.deepEqual([(await policy()).full_block, (await policy()).watch_only], [true, false]);
+  const { results } = await db.prepare("SELECT action FROM audit_log WHERE target_id = ? AND action LIKE 'full_block%' ORDER BY rowid").bind(d.id).all();
+  assert.deepEqual(results.map(r => r.action), ['full_block_on', 'full_block_off']);
+});
+
 test('a problem report is stored once and only its manager sees it', async () => {
   const d = await newDevice('reports');
   const report = { id: 'ab'.repeat(16), kind: 'should_open', domain: 'news.example', message: 'It is for school', version: '0.5.0', created_at: '2026-12-01T10:00:00Z' };
@@ -581,7 +612,7 @@ test('the server, the dashboard and the agent know the same categories', async (
   const { CATEGORIES } = await loadPresets();
   const names = Object.keys(CATEGORIES);
   const enumText = read('../../agent/src/config/mod.rs').match(/pub enum FilterCategory \{([^}]*)\}/)[1].replace(/\/\/.*/g, '');
-  const reasons = ['OffHours', 'NotListed', 'BlockedByManager', 'Unknown'];
+  const reasons = ['OffHours', 'NotListed', 'BlockedByManager', 'Unknown', 'FullBlock'];
   assert.deepEqual([...names].sort(), enumText.match(/\w+/g).filter(name => !reasons.includes(name)).sort());
   const d = await newDevice('every category');
   await save(d.id, { settings: { categories: names } });

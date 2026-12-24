@@ -68,7 +68,7 @@
 
         <div class="detail-section" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem">
           <div role="status">
-            <div><span class="badge" id="filter-state"></span></div>
+            <div><span class="badge" id="filter-state"></span> <span class="badge badge-blue" id="full-block-state" style="display:none"></span></div>
             <div id="policy-state" style="font-size:.8125rem;color:var(--text-muted);margin-top:.375rem"></div>
             <div id="version-row" style="font-size:.8125rem;color:var(--text-muted);margin-top:.375rem"><span id="agent-version"></span> <button class="btn btn-outline btn-sm" id="update-btn" data-action="checkForUpdates">Check for updates</button></div>
           </div>
@@ -94,6 +94,23 @@
           <h3>Presets</h3>
           <p class="hint">Fill in how sites open, the kinds of sites, safe search, your list and the hours for a child, teen, adult or work PC. You see every setting before it is saved.</p>
           <button class="btn btn-outline btn-sm" data-action="openPresets">Choose a preset</button>
+        </div>
+
+        <div class="detail-section">
+          <h3>Full Internet Block</h3>
+          <label class="toggle rule"><input type="checkbox" id="full-block" data-action="toggleFullBlock"><span class="toggle-track"></span>
+            <span><strong>Block the whole internet</strong><small id="full-block-hint"></small></span></label>
+          <details class="fold" id="full-block-programs">
+            <summary>Programs that can be opened <span id="program-count"></span></summary>
+            <p class="hint" id="programs-hint"></p>
+            <div class="cat-grid" id="program-choices"></div>
+            <h4>Other programs</h4>
+            <div class="domain-list" id="other-programs"></div>
+            <form class="domain-add" data-action="addProgram">
+              <input type="text" class="form-input" id="program-input" placeholder="program.exe" aria-label="File name of a program to allow" autocapitalize="none" spellcheck="false" required>
+              <button class="btn btn-primary btn-sm">Allow program</button>
+            </form>
+          </details>
         </div>
 
         <div class="detail-section">

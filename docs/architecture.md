@@ -303,6 +303,32 @@ Limits:
 
 **`strict_udp`** (off unless the server sends it) limits UDP on every port the same way. DNS, the local network and getting an address from the router keep working. Calls by address stop, or fall back to TCP if the program can, and many online games stop. It is meant for a PC where a VPN of this kind was found. Known VPN ports are blocked either way.
 
+### Full Internet Block
+
+`FilterConfig.full_block` replaces the rules above with `full_block_rules()` in `rules.rs`, in one transaction. Everything is blocked at six layers: connections this PC starts, those that others start, and traffic it passes on for a virtual machine or hotspot, each for IPv4 and IPv6. Open connections end too, because Windows checks them again when the rules change. What is left:
+
+| Permitted | For which program | Where |
+|---|---|---|
+| Everything | Any | This PC itself (127.0.0.0/8, ::1) |
+| UDP 53 | Our agent | Any address |
+| Any port | Our agent | Addresses it looked up for our server and downloads (the permits of `gate.rs` are then tied to the agent), and TCP inside the local network |
+| DHCP (UDP 67, 547) | `svchost.exe` | Any address |
+| IGMP, and the ICMPv6 messages that find the router and neighbours | Any | IGMP only in the local network |
+| "Packet too large" messages, incoming | Any | Any address |
+| TCP 631, 515, 9100 to 9107, 5357, 5358 | Windows' print programs (`spoolsv.exe`, `spoolsvworker.exe`, `PrintIsolationHost.exe`, `dasHost.exe`) | Local network |
+| TCP 5357, 5358 | `svchost.exe` | Local network |
+| UDP 5353, 3702, 161, 5355 | The print programs and `svchost.exe` | Local network and its multicast addresses |
+
+"Local network" here is 10/8, 172.16/12, 192.168/16, 169.254/16, fc00::/7 and fe80::/10. A printer with a public address does not work during the block.
+
+- **It fails closed** like the address gate: the rules are persistent and the setting is saved, so ending the agent or restarting the PC changes nothing. Uninstall removes them, and an older version empties the sublayer at start.
+- **A web proxy on another device** is no way out for a browser, on a printer port either: the ports are open to Windows' own programs only. What remains: a device in the house that works with someone on this PC can receive what is printed, and pass it on. Windows' file transfer service (BITS) runs in `svchost.exe`, so a device that offers a proxy on port 5357 or 5358 could be used through it.
+- **Not open:** SMB (445). It would open every shared folder in the house, and current Windows 11 reaches a shared printer over other ports anyway. A printer that another PC shares does not work during the block; one with its own network connection does. WSD printers that print over port 80 or 3911 must be added by IPP or as a TCP/IP printer. The makers' own scan and ink programs cannot reach the printer.
+- **DNS:** every name leads to the block page, in every mode, also allowed sites, page parts and Windows Update, except exactly our server's name. Names that no public server knows (one word, or an ending such as `.local`, `.lan`, `.home` or `.internal`, see `is_never_public` in `agent/src/dns/netcfg.rs`) are asked only of servers inside the network and accepted only with addresses inside it. A printer whose name has a public ending, such as `.box`, must be added by its address. Blocked names are not logged during the block, because every program keeps looking for the internet.
+- **Page checking:** the proxy refuses every request and ends open connections, because it runs inside the agent, which the firewall lets out.
+- **Updates:** setup cannot go online itself then. It takes the agent's word (`server_reached` in `/api/pause-status`) for whether the new version reaches our server.
+- **Also stopped:** Windows' own updates, its clock, and the internet check, so Windows shows "No internet".
+
 ### Persistence and auto-repair
 
 - Rules are created as **persistent** (survive engine restarts)
@@ -361,6 +387,20 @@ Detects and kills applications that could be used to bypass the filter.
    - **Contents**: Tor and its helpers are recognised by a text inside the file
 3. If matched: `TerminateProcess` immediately
 4. Log the blocked launch (app name, process name, PID, path, reason)
+
+### Only listed programs (Full Internet Block)
+
+While `full_block` is on and `allowed_programs` is not empty, `agent/src/process/allowed.rs` decides about each program that a person opened. Programs of Windows' service accounts and in session 0 are left alone. Of the others, these may run:
+
+1. Files in `C:\Windows` that Windows or an administrator put there, except those that run commands or scripts (`cmd`, `powershell`, `wscript`, `cscript`, `mshta`, `msbuild` and similar), unless listed. So sign-in, Explorer, Settings, the screen keyboard, input methods and print dialogs go on, and so does everything else in that folder, such as Registry Editor or the old Notepad.
+2. Our own programs, Microsoft Defender, the touch keyboard, and store packages that are part of Windows (known by the maker's id at the end of the folder name).
+3. A listed program, by file name or original name, that an administrator put under Program Files. Also programs in a folder below it (Adobe Reader's window), and one with the same name and another ending (`soffice.bin`).
+4. A listed program anywhere else, if its original name is on the list **and** its signature is valid. A browser renamed to `winword.exe` is closed. So is an unsigned program in a personal folder, even when it is listed: install it for all users.
+5. Office's helpers with Microsoft's valid signature, and programs under Program Files with a valid signature of known makers of drivers, printers, virus protection and screen readers. Browsers of those makers are not included.
+
+The owner of the file tells who put it there: TrustedInstaller, SYSTEM or the administrators. A blocked app stays blocked when it is also listed. The event names the closed program, at most once an hour for each file.
+
+Limits: a program runs for up to about 2 seconds before it is closed, it is not prevented from starting. Whoever has an administrator password can install a program under a listed name. Input methods and helpers of makers not on our list are closed until the manager adds them. A certificate that was withdrawn still counts, because the PC cannot ask.
 
 ### Default blocked applications
 
@@ -427,7 +467,7 @@ When a domain is blocked, the DNS resolver returns `127.0.0.1`. The browser then
 - Returns a branded page with:
   - Shield icon and "Access Blocked" header
   - The blocked domain name
-  - The category (Adult, Gambling, Malware, etc.), or "Blocked by the manager"
+  - The category (Adult, Gambling, Malware, etc.), or "Blocked by the manager". During Full Internet Block the header says so, and there is no Request Unblock button
   - A timestamp
   - A **Request Unblock** button, which posts to the agent's own `/api/request-unblock`; the agent passes the request to the server
   - A **Report a problem** form
@@ -616,7 +656,7 @@ Each PC has one `mode`. The manager picks it in the dashboard, or a preset fills
 - **Order of the checks:** the manager's own lists (the closer name wins), mode `sites`, no-internet hours, blocked categories, mode `kinds`. A blocked category wins over an allowed one.
 - **Page parts:** in `kinds`, 30 exact names for fonts, scripts and sign-in checks open too (`PAGE_PARTS` in `agent/src/dns/blocklist.rs`), because many pages need them. Networks where anyone can put a site, such as `cloudfront.net`, are not among them, so some pages miss pictures.
 - **No-internet hours** also close the manager's list in `sites` and `kinds`. In `all`, the list stays open.
-- **Always open:** our own server, Windows Update, Defender's updates and the clock.
+- **Always open:** our own server, Windows Update, Defender's updates and the clock. Full Internet Block closes all but our own server, whatever the mode is.
 - **Locked categories:** a partner who may not turn a category off may not allow it either. The server answers 403.
 - **Older settings and versions:** settings without a `mode` keep their meaning: `whitelist_only` true is `sites`, false is `all`. The server still sends `whitelist_only`, true for both strict modes, so an older filter is too strict, never open.
 
@@ -637,6 +677,10 @@ Each PC has one `mode`. The manager picks it in the dashboard, or a preset fills
 - `PUT /api/devices/{id}` takes it as its own `watch_only` field. In `settings` it is ignored, so a page opened earlier cannot turn it back on.
 - The server records each change in `audit_log`, and the PC reports `watch_only_on` or `watch_only_off`.
 - Versions before 0.5.0 ignore the setting and keep blocking, so the dashboard does not offer it for them.
+
+### Full Internet Block settings
+
+`full_block` (boolean) and `allowed_programs` (file names, at most 200) are ordinary settings, sent and saved like the others. Unlike watch-only mode the PC keeps them over a restart. The server refuses anything that is not a file name ending in `.exe`, and refuses to turn on watch-only mode and Full Internet Block together. Modes and presets change neither setting, and the block wins over them. If both are stored all the same, Full Internet Block counts, on the server and on the PC. The audit log and the PC record `full_block_on` and `full_block_off`. See Layers 2 and 3 for what it does.
 
 ### Presets
 
@@ -737,7 +781,7 @@ The admin sets a PIN of 4 to 8 digits for each device via the dashboard. The PIN
 
 1. User opens the status page (`http://127.0.0.1/`, Start Menu or tray) and enters the PIN. Five wrong tries refuse all PINs for 1 minute, doubling each time up to 64. The count is kept over a restart, in `pin-tries.dat`
 2. Selects pause duration (up to `max_pause_minutes` set by admin)
-3. Agent pauses DNS blocking for that duration (WFP rules stay active)
+3. Agent pauses DNS blocking for that duration (WFP rules stay active). With Full Internet Block on, the pause brings back the ordinary firewall rules and lets every program open that is not under Blocked apps: internet without a browser would be of no use. When the pause ends, programs that are not listed are closed again. Give no pause permission to someone who should not be able to do this
 4. Timer counts down; filtering resumes automatically, or at once with "Turn filter back on", which needs no PIN
 5. The pause is logged and uploaded to the backend
 
@@ -999,7 +1043,7 @@ Keep the private key off GitHub and in more than one safe place. Without it, ins
 
 ## System Tray App
 
-`ShalomKarrFilterTray.exe` is a small Win32 app. It asks `/api/pause-status` every 5 seconds and shows the state in its icon and menu.
+`ShalomKarrFilterTray.exe` is a small Win32 app. It asks `/api/pause-status` every 5 seconds and shows the state in its icon and menu, also "Full Internet Block is on". During that block "Manage this PC" does not load: the manager uses another device.
 
 - **Status window:** a left click opens `http://127.0.0.1/` in WebView2, which is part of Windows 11. The page gets no way into the program: no host objects, messages, downloads or developer tools, and no other site opens in it. If the filter does not answer, the window says so and tries again. Without WebView2 the page opens in the default browser
 - **Pausing:** the page says first that it needs a PIN from the person who manages the PC. The PIN field is the second step

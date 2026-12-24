@@ -36,6 +36,7 @@ fn build_blocklist(shared: &SharedConfig, config: &FilterConfig) -> BlocklistMan
     let blocklist = BlocklistManager::new();
     blocklist.set_mode(config.mode());
     blocklist.set_watch_only(config.watch_only);
+    blocklist.set_closed(config.full_block);
     blocklist.set_safe_search(config.safe_search);
     blocklist.set_off_hours(config.is_off_hours(chrono::Utc::now()));
 
@@ -124,8 +125,8 @@ async fn forget_old_answers(pause: &PauseManager, blocklist: &BlocklistManager) 
 }
 
 async fn follow_pause(pause: &PauseManager, blocklist: &BlocklistManager) {
-    loop {
-        pause.changed().await;
+    let mut changed = pause.subscribe();
+    while changed.changed().await.is_ok() {
         forget_old_answers(pause, blocklist).await;
     }
 }

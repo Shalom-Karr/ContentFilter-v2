@@ -38,6 +38,7 @@ struct Setup {
     site_ca: CaAuthority,
     proxy: SocketAddr,
     port: u16,
+    inspector: Arc<Inspector>,
 }
 
 async fn setup(rules: Rules, trust_site: bool) -> Setup {
@@ -47,9 +48,9 @@ async fn setup(rules: Rules, trust_site: bool) -> Setup {
     let inspector = Arc::new(Inspector::new(filter_ca.clone(), upstream_tls(trusted).unwrap(), rules));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy = listener.local_addr().unwrap();
-    tokio::spawn(inspector.serve(listener));
+    tokio::spawn(inspector.clone().serve(listener));
     let port = website(&site_ca).await;
-    Setup { filter_ca, site_ca, proxy, port }
+    Setup { filter_ca, site_ca, proxy, port, inspector }
 }
 
 /// Opens pages one after another over a single browser connection that trusts only `ca`.
@@ -121,6 +122,26 @@ async fn dns_ports_are_refused() {
     let mut reply = [0; 12];
     tcp.read_exact(&mut reply).await.unwrap();
     assert_eq!(&reply, b"HTTP/1.1 403");
+}
+
+#[tokio::test]
+async fn full_block_ends_open_connections_and_refuses_new_ones() {
+    let s = setup(Rules { exempt: ["localhost".to_string()].into(), ..Default::default() }, true).await;
+    let connect = || async {
+        let mut tcp = TcpStream::connect(s.proxy).await.unwrap();
+        tcp.write_all(format!("CONNECT localhost:{} HTTP/1.1\r\nHost: localhost\r\n\r\n", s.port).as_bytes()).await.unwrap();
+        let mut reply = [0; 12];
+        tcp.read_exact(&mut reply).await.unwrap();
+        (tcp, String::from_utf8_lossy(&reply).into_owned())
+    };
+    let (mut open, reply) = connect().await;
+    assert_eq!(reply, "HTTP/1.1 200");
+    s.inspector.set_closed(true);
+    let ended = tokio::time::timeout(Duration::from_secs(5), open.read_to_end(&mut Vec::new())).await;
+    assert!(ended.is_ok(), "the open connection still works");
+    assert_eq!(connect().await.1, "HTTP/1.1 403");
+    s.inspector.set_closed(false);
+    assert_eq!(connect().await.1, "HTTP/1.1 200");
 }
 
 #[test]

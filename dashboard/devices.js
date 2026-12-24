@@ -1,4 +1,10 @@
 const FILE_KINDS = { video: 'Video', audio: 'Music and audio', images: 'Pictures', programs: 'Programs' };
+/** The file names of each program: one can have several, by version or by where it came from. */
+const PROGRAMS = {
+  Word: ['winword.exe'], Excel: ['excel.exe'], PowerPoint: ['powerpnt.exe'], Outlook: ['outlook.exe', 'olk.exe'], OneNote: ['onenote.exe', 'onenotem.exe'],
+  Notepad: ['notepad.exe'], Calculator: ['calculatorapp.exe', 'calculator.exe'], Paint: ['mspaint.exe'], Photos: ['photos.exe', 'microsoft.photos.exe'],
+  'Adobe Reader': ['acrobat.exe', 'acrord32.exe'], LibreOffice: ['soffice.exe', 'swriter.exe', 'scalc.exe', 'simpress.exe', 'sdraw.exe'],
+};
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MY_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 let currentDevice = null;
@@ -19,6 +25,7 @@ registerActions({
   removeSchedule, removeApp, pick, pickAll,
   toggleSetting: (key, { checked: on }) => saveSettings(() => ({ [key]: on })),
   toggleInspection: (_, { checked: on }) => changeInspection(() => ({ inspect_https: on })),
+  toggleFullBlock: (_, box) => setFullBlock(box), toggleProgram, addProgram, removeProgram,
   toggleWatchOnly: (_, box) => setWatchOnly(box.checked),
   endWatchOnly: () => setWatchOnly(false),
 });
@@ -62,7 +69,7 @@ function renderDevices() {
     return `<tr class="clickable" data-action="selectDevice" data-arg="${id}">
       <td>${canUpdate(d) ? `<label class="pick-cell"><input type="checkbox" class="pick" aria-label="Choose ${escapeHtml(d.name || 'this PC')}" data-action="pick" data-arg="${id}" ${picked.has(d.id) ? 'checked' : ''}></label>` : ''}</td>
       <td><button class="link-btn" data-action="selectDevice" data-arg="${id}">${escapeHtml(d.name || 'Unnamed')}</button></td>
-      <td><span class="badge ${online ? 'badge-green' : 'badge-muted'}">${online ? 'Online' : 'Offline'}</span>${d.watch_only || d.unprotected ? ' <span class="badge badge-red">Not protected</span>' : ''}</td>
+      <td><span class="badge ${online ? 'badge-green' : 'badge-muted'}">${online ? 'Online' : 'Offline'}</span>${d.watch_only || d.unprotected ? ' <span class="badge badge-red">Not protected</span>' : ''}${d.full_block ? ' <span class="badge badge-blue">Full Internet Block</span>' : ''}</td>
       <td>${escapeHtml(d.agent_version || 'Not installed')}<br><small style="color:var(--text-muted)" title="${escapeHtml(d.update_state?.details)}">${escapeHtml(updateStatus(d))}</small></td>
       <td style="font-family:monospace;font-size:.8125rem">${escapeHtml(truncate(d.device_id || d.id, 16))}</td>
       <td data-role="super_admin">${escapeHtml(d.managed_by || '--')}</td>
@@ -189,6 +196,7 @@ function renderDeviceState(d) {
     : 'Blocks nothing, and lists the sites and programs that would have been blocked. For finding wrong blocks on a new PC.';
   document.getElementById('recovery-missing').hidden = !!d.recovery_ready;
   document.getElementById('recovery-btn').disabled = !d.recovery_ready;
+  renderFullBlock(d);
   document.getElementById('version-row').style.display = d.agent_version ? '' : 'none';
   document.getElementById('agent-version').textContent = `Filter version ${d.agent_version}`;
   document.getElementById('pause-controls').style.display = paused || watching || !d.last_heartbeat ? 'none' : 'flex';
@@ -246,7 +254,7 @@ function parsePinPerms(d) {
   try { return typeof d.pin_permissions === 'string' ? JSON.parse(d.pin_permissions) : (d.pin_permissions || []); } catch { return []; }
 }
 
-const DRAFTS = ['pin-input', 'wl-input', 'bl-input', 'page-input', 'private-input', 'app-input', 'console-input'];
+const DRAFTS = ['program-input', 'pin-input', 'wl-input', 'bl-input', 'page-input', 'private-input', 'app-input', 'console-input'];
 
 /** Empties everything that belongs to one PC, so nothing of it shows or is saved under another name. */
 function clearDetail() {
@@ -257,6 +265,7 @@ function clearDetail() {
     code.style.display = 'none';
   }
   document.getElementById('recovery-unconfirmed').hidden = true;
+  document.getElementById('full-block-programs').open = false;
   document.getElementById('device-logs').innerHTML = '<tr class="loading-row"><td colspan="3"><span class="spinner"></span></td></tr>';
   const output = document.getElementById('console-output');
   output.textContent = '';
@@ -320,6 +329,8 @@ function renderSettings() {
   renderInspection(settings);
   renderSchedules(settings.schedules || []);
   renderApps(settings.blocked_apps || []);
+  renderPrograms(settings);
+  if (settings.full_block === true) document.getElementById('full-block-programs').open = true;
   renderDomains();
 }
 
@@ -405,6 +416,87 @@ async function setWatchOnly(on) {
   }
   if (currentDevice?.id === id) await refreshDeviceState();
   loadDevices();
+}
+
+function renderFullBlock(d) {
+  const settings = parseSettings(d), on = settings.full_block === true;
+  const box = document.getElementById('full-block'), watch = document.getElementById('watch-only');
+  box.checked = on;
+  box.disabled = settings.watch_only === true && !on;
+  document.getElementById('full-block-hint').textContent = box.disabled
+    ? 'Turn off Watch-only mode first.'
+    : 'No website opens and no program gets online, not even allowed sites. Printing over WiFi keeps working.';
+  if (on && !watch.checked) {
+    watch.disabled = true;
+    document.getElementById('watch-only-hint').textContent = 'Turn off Full Internet Block first.';
+  }
+  const state = document.getElementById('full-block-state');
+  state.style.display = on ? '' : 'none';
+  state.textContent = !d.policy_applied ? 'Full Internet Block: not confirmed yet' : pcState(d)[3] ? 'Full Internet Block: paused' : 'Full Internet Block';
+}
+
+function renderPrograms(settings) {
+  const list = settings.allowed_programs || [];
+  const known = Object.values(PROGRAMS).flat();
+  const focused = document.activeElement?.closest?.('#program-choices input')?.dataset.arg;
+  const chosen = files => files.every(file => list.includes(file));
+  const others = list.filter(file => !known.includes(file));
+  document.getElementById('program-count').textContent = `(${Object.values(PROGRAMS).filter(chosen).length + others.length})`;
+  document.getElementById('programs-hint').textContent = list.length
+    ? 'While the block is on, every other program closes about 2 seconds after someone opens it. Windows itself, virus protection and printers keep working.'
+    : 'No programs chosen: nothing is closed, only the internet is blocked.';
+  document.getElementById('program-choices').innerHTML = Object.entries(PROGRAMS).map(([name, files]) => `<div class="cat-item">
+    <span>${name}</span>
+    <label class="toggle"><input type="checkbox" ${chosen(files) ? 'checked' : ''} data-action="toggleProgram" data-arg="${name}" aria-label="Allow ${name}"><span class="toggle-track"></span></label>
+  </div>`).join('');
+  if (focused) document.querySelector(`#program-choices input[data-arg="${focused}"]`).focus();
+  renderRows('other-programs', others, '', 'data-action="removeProgram"');
+  document.getElementById('other-programs').style.display = others.length ? '' : 'none';
+}
+
+async function setFullBlock(box) {
+  if (!currentDevice) return;
+  const device = currentDevice, on = box.checked;
+  const closes = (parseSettings(device).allowed_programs || []).length > 0;
+  if (on && !confirm(`Turn on Full Internet Block for ${device.name || 'this PC'}?\n\n`
+    + 'This stops all websites, email, calls such as Zoom and Teams, cloud files, and updates of Windows and virus protection.\n\n'
+    + (closes ? 'Every program that is not on your list is closed right away. Unsaved work in it is lost.\n\n' : 'No program is closed, because you have not chosen any.\n\n')
+    + 'Printing over WiFi and updates of this filter keep working. Microsoft 365 must go online about once a month to stay signed in: pause the filter for that.')) {
+    box.checked = false;
+    return;
+  }
+  if (await saveSettings(() => ({ full_block: on }))) renderSettings();
+  if (isOpen(device)) renderFullBlock(currentDevice);
+  loadDevices();
+}
+
+/** The first program on the list is what makes the others close. */
+async function savePrograms(change) {
+  const before = parseSettings(currentDevice);
+  const starts = before.full_block === true && !(before.allowed_programs || []).length;
+  const saved = (!starts || confirm('From now on every program that is not on your list is closed on this PC. Unsaved work in it is lost. Go on?'))
+    && await saveSettings(change);
+  if (currentDevice) renderPrograms(parseSettings(currentDevice));
+  return saved;
+}
+
+function toggleProgram(name, { checked: on }) {
+  return savePrograms(({ allowed_programs: list = [] }) => {
+    const others = list.filter(file => !PROGRAMS[name].includes(file));
+    return { allowed_programs: on ? [...others, ...PROGRAMS[name]] : others };
+  });
+}
+
+async function addProgram() {
+  const input = document.getElementById('program-input');
+  const name = input.value.trim().toLowerCase().replace(/^.*[\\/]/, '');
+  if (!name || !currentDevice) return;
+  if (await savePrograms(added('allowed_programs', name.endsWith('.exe') ? name : `${name}.exe`))) input.value = '';
+}
+
+function removeProgram(_, button) {
+  const name = button.closest('.domain-row').querySelector('.text').textContent;
+  return savePrograms(({ allowed_programs: list = [] }) => ({ allowed_programs: list.filter(file => file !== name) }));
 }
 
 let presets = null;

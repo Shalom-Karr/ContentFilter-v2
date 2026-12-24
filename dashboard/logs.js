@@ -7,7 +7,7 @@ const LIVE_SECONDS = 15;
 const KINDS = {
   Blocked: ['blocked', 'app_blocked', 'would_block', 'would_block_app'],
   'Attempts to get around the filter': ['bypass_attempt', 'uninstall_attempt'],
-  'Filter on or off': ['pause', 'resume', 'watch_only_on', 'watch_only_off', 'uninstall_authorized'],
+  'Filter on or off': ['pause', 'resume', 'watch_only_on', 'watch_only_off', 'full_block_on', 'full_block_off', 'uninstall_authorized'],
   Updates: ['updating', 'updated', 'update_failed', 'update_rejected', 'update_unconfirmed', 'update_check'],
   'Other': ['policy_applied', 'device_activated', 'remote_command', 'events_dropped', 'settings_restored', 'settings_unreadable', 'lists_rejected'],
 };

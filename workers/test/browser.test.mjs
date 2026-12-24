@@ -58,7 +58,11 @@ afterEach(async () => {
 async function tab() {
   const opened = await context.newPage();
   opened.on('pageerror', e => errors.push(String(e)));
-  opened.on('dialog', d => d.accept(d.type() === 'prompt' ? opened.typed : undefined));
+  opened.asked = [];
+  opened.on('dialog', d => {
+    opened.asked.push(d.message());
+    return opened.refuse ? d.dismiss() : d.accept(d.type() === 'prompt' ? opened.typed : undefined);
+  });
   return opened;
 }
 
@@ -620,6 +624,72 @@ test('switches an old filter does not know cannot be turned on', async () => {
   await open(a);
   assert.deepEqual([await page.isDisabled('#strict-udp'), await page.isDisabled('#allow-work-tools'), await page.isDisabled('#safe-search')], [true, true, false]);
   assert.match(await page.locator('label', { has: page.locator('#strict-udp') }).innerText(), /Needs filter version 0\.5\.0/);
+});
+
+test('full internet block says what stops, and keeps the list of programs', async () => {
+  const a = await pc('Study PC');
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  const settled = () => stored(a.id);
+  const program = name => page.locator(`#program-choices input[data-arg="${name}"]`).evaluate(box => box.click());
+
+  page.refuse = true;
+  await flip('full-block');
+  await quiet();
+  assert.deepEqual([(await settled()).full_block, await page.isChecked('#full-block')], [undefined, false], 'the question was answered with no');
+  page.refuse = false;
+  await flip('full-block');
+  await until(() => document.getElementById('full-block-state').textContent.includes('not confirmed yet'));
+  assert.match(page.asked.at(-1), /Study PC[^]*websites, email[^]*No program is closed/);
+  assert.equal((await settled()).full_block, true);
+  assert.match(await text('programs-hint'), /nothing is closed, only the internet is blocked/);
+  await a.report();
+  await until(() => document.getElementById('full-block-state').textContent === 'Full Internet Block');
+  await until(() => document.querySelector('#device-list').textContent.includes('Full Internet Block'));
+  assert.deepEqual([await page.isDisabled('#watch-only'), await text('watch-only-hint')], [true, 'Turn off Full Internet Block first.']);
+
+  await page.click('[data-action=openPresets]');
+  await page.click('.preset[data-preset=adult]');
+  await page.click('#preset-save');
+  await page.locator('#preset-modal.open').waitFor({ state: 'detached' });
+  await quiet();
+  assert.deepEqual([(await settled()).mode, (await settled()).full_block], ['all', true], 'a preset must not open the internet');
+
+  // The first program makes the others close, so it asks once more.
+  await program('Outlook');
+  await quiet();
+  assert.match(page.asked.at(-1), /every program that is not on your list is closed/);
+  const questions = page.asked.length;
+  await program('Word');
+  await page.fill('#program-input', 'C:\\Tools\\Drawing');
+  await page.click('[data-action=addProgram] button');
+  await quiet();
+  assert.equal(page.asked.length, questions);
+  assert.deepEqual((await settled()).allowed_programs, ['outlook.exe', 'olk.exe', 'winword.exe', 'drawing.exe']);
+  assert.deepEqual([await text('program-count'), await page.locator('#other-programs .text').textContent()], ['(3)', 'drawing.exe']);
+  await program('Outlook');
+  await page.click('#other-programs button');
+  await quiet();
+  assert.deepEqual((await settled()).allowed_programs, ['winword.exe']);
+
+  await flip('full-block');
+  await quiet();
+  assert.deepEqual([(await settled()).full_block, (await settled()).allowed_programs], [false, ['winword.exe']], 'the list stays for the next time');
+  assert.equal(await page.isVisible('#full-block-state'), false);
+  await flip('full-block');
+  await quiet();
+  assert.match(page.asked.at(-1), /Every program that is not on your list is closed right away/);
+});
+
+test('full internet block and watch-only mode cannot both be turned on', async () => {
+  const a = await pc('Study PC');
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  await flip('watch-only');
+  await until(() => document.getElementById('full-block').disabled);
+  assert.equal(await text('full-block-hint'), 'Turn off Watch-only mode first.');
+  await flip('watch-only');
+  await until(() => !document.getElementById('full-block').disabled);
 });
 
 test('presets keep the sites a person allowed, and say what changes', async () => {

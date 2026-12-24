@@ -57,6 +57,7 @@ enum State {
     Starting,
     /// On, with something that does not work.
     Partly,
+    FullBlock,
     On,
 }
 
@@ -82,6 +83,8 @@ fn read_state(reply: &str) -> (State, bool) {
         State::Starting
     } else if problems.split(',').any(|p| !matches!(p.trim(), "" | "\"settings_not_saved\"")) {
         State::Partly
+    } else if has("\"full_block\":true") {
+        State::FullBlock
     } else {
         State::On
     };
@@ -106,7 +109,7 @@ impl State {
     fn look(self) -> Look {
         match self {
             State::Unknown => Look::Plain,
-            State::On => Look::On,
+            State::On | State::FullBlock => Look::On,
             State::Paused { .. } => Look::Paused,
             State::Starting | State::Partly => Look::Warning,
             State::NotRunning | State::WatchOnly => Look::Off,
@@ -121,6 +124,7 @@ impl State {
             State::Paused { minutes } => format!("Paused until {}", clock_after(minutes)),
             State::Starting => "The filter is starting".into(),
             State::Partly => "On, but not all of it works".into(),
+            State::FullBlock => "Full Internet Block is on".into(),
             State::On => "The filter is on".into(),
         }
     }
@@ -360,6 +364,7 @@ mod tests {
         assert_eq!(reply(&on.replace("[]", r#"["settings_not_saved"]"#)).0, State::On);
         assert_eq!(reply(&on.replace("[]", r#"["settings_not_saved","firewall"]"#)).0, State::Partly);
         assert_eq!(reply(r#""paused":false,"problems":[],"watch_only":false"#).0, State::On, "agents before this one do not say ready");
+        assert_eq!(reply(&format!(r#"{on},"full_block":true"#)).0, State::FullBlock);
         assert_eq!(read_state("").0, State::NotRunning);
         assert_eq!(read_state("HTTP/1.1 200 OK\r\n\r\nanother program").0, State::NotRunning);
         // Text that the server wrote is in the same answer.

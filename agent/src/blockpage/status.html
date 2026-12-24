@@ -115,7 +115,7 @@
       </form>
     </div>
 
-    <a class="action" href="https://filter.shalomkarr.com/admin/" target="_blank" rel="noopener">
+    <a class="action" id="manage" href="https://filter.shalomkarr.com/admin/" target="_blank" rel="noopener">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
       <span><strong>Manage this PC</strong><small>For its manager. Opens the dashboard sign-in.</small></span>
     </a>
@@ -193,6 +193,7 @@
     else if (s.paused) head('warn', 'Paused until ' + clock(new Date(s.paused_until || Date.now() + s.remaining_seconds * 1000)), 'Every site opens. The filter then turns itself back on.');
     else if (!s.ready) head('warn', 'The filter is starting', 'Sites open in a moment.', 'bad');
     else if (partly) head('warn', 'The filter is on, but not all of it works', '', 'bad');
+    else if (s.full_block) head('good', 'Full Internet Block is on', 'This PC has no internet. Printing over WiFi works. The person who manages this PC chooses which programs can be opened.');
     else head('good', 'The filter is on', s.off_hours ? 'It is a no-internet hour now, so sites do not open.' : 'This PC is protected.');
     lines('problems', 'li', problems.map(function(p) { return PROBLEMS[p] || p; }));
     show('problems', problems.length);
@@ -204,6 +205,10 @@
     if (!canPauseNow) close('pause');
     show('have-pin', mayPause && get('pause').hidden);
     if (!mayPause) show('pause', false);
+    // Asking for one site opens nothing while the whole internet is blocked, and the dashboard does not load here.
+    show('ask-open', !s.full_block || s.paused);
+    show('manage', !s.full_block || s.paused);
+    if (s.full_block && !s.paused) close('ask');
     if (get('minutes').dataset.max !== String(s.max_pause_minutes)) {
       var choices = [5, 15, 30, 60, 120].filter(function(m) { return m < s.max_pause_minutes; }).concat(s.max_pause_minutes);
       get('minutes').replaceChildren.apply(get('minutes'), choices.map(function(m) { return new Option(m + ' minutes', m); }));
@@ -215,7 +220,7 @@
     var blocked = s.mode === 'all' ? names(s.categories)
       : ['Every site that is not on the allowed list' + (allowed && ' or of an allowed kind (' + allowed + ')')];
     if (s.safe_search) blocked.push('explicit search results');
-    say('blocked', s.watch_only ? 'Nothing' : blocked.join(', ') || 'Only sites the manager chose');
+    say('blocked', s.watch_only ? 'Nothing' : s.full_block ? 'Every site' : blocked.join(', ') || 'Only sites the manager chose');
     var zone = s.utc_offset_minutes === -new Date().getTimezoneOffset() ? '' : ' (manager\'s time)';
     lines('hours', 'span', (s.schedules || []).map(function(h) { return hoursText(h, zone); }));
     show('hours-row', (s.schedules || []).length);

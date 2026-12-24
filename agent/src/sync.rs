@@ -52,6 +52,10 @@ struct Policy {
     #[serde(default)]
     strict_udp: bool,
     #[serde(default)]
+    full_block: bool,
+    #[serde(default)]
+    allowed_programs: Vec<String>,
+    #[serde(default)]
     schedules: Vec<Schedule>,
     #[serde(default)]
     utc_offset_minutes: i32,
@@ -86,7 +90,10 @@ fn merge(current: &FilterConfig, revision: String, policy: Policy) -> FilterConf
         blacklisted_domains: policy.blacklisted_domains,
         blocked_apps: policy.blocked_apps,
         whitelist_only: policy.whitelist_only,
-        watch_only: policy.watch_only,
+        // The two contradict each other, and the stricter one counts.
+        watch_only: policy.watch_only && !policy.full_block,
+        full_block: policy.full_block,
+        allowed_programs: policy.allowed_programs,
         allow_work_tools: policy.allow_work_tools,
         strict_udp: policy.strict_udp,
         schedules: policy.schedules,
@@ -165,6 +172,7 @@ async fn sync_once(
     let config = shared.current();
     let reported = state(shared, pause).await;
     let resp = fetch(client, &config, &reported, true).await?;
+    shared.set_server_reached();
 
     if let Some(hash) = &resp.recovery_hash {
         recovery::keep(hash);
@@ -187,8 +195,18 @@ async fn sync_once(
         }
     }
 
-    if resp.revision != config.revision || resp.policy.watch_only != config.watch_only {
-        let updated = merge(&config, resp.revision, resp.policy);
+    let updated = merge(&config, resp.revision, resp.policy);
+    if updated.revision != config.revision || updated.watch_only != config.watch_only {
+        if updated.full_block != config.full_block {
+            if let Some(logger) = logging::logger() {
+                let (event, text) = if updated.full_block {
+                    ("full_block_on", "This PC has no internet")
+                } else {
+                    ("full_block_off", "Turned off in the dashboard")
+                };
+                logger.log_service_event(event, text);
+            }
+        }
         if updated.watch_only != config.watch_only {
             if let Some(logger) = logging::logger() {
                 let (event, text) = if updated.watch_only {
@@ -443,6 +461,25 @@ mod tests {
         assert!(!serde_json::from_str::<FilterConfig>(&edited).unwrap().watch_only);
     }
 
+    #[tokio::test]
+    async fn full_block_is_kept_over_a_restart_and_wins_over_watch_only_mode() {
+        let answer = RESPONSE.replacen("\"policy\": {", r#""policy": { "full_block": true, "watch_only": true, "allowed_programs": ["winword.exe"],"#, 1);
+        let resp: SyncResponse = serde_json::from_str(&answer).unwrap();
+        let merged = merge(&FilterConfig::safe_defaults(), resp.revision, resp.policy);
+        assert!(merged.full_block && !merged.watch_only);
+        let restarted: FilterConfig = serde_json::from_str(&serde_json::to_string(&merged).unwrap()).unwrap();
+        assert!(restarted.full_block, "a restart would open the internet");
+        assert_eq!(restarted.allowed_programs, ["winword.exe"]);
+
+        // Setup may not go online itself then, and asks the agent whether it has.
+        let (api_endpoint, _asked) = fake_server("200 OK", RESPONSE).await;
+        let shared = SharedConfig::new(FilterConfig { api_endpoint, revision: "r2".into(), ..FilterConfig::safe_defaults() });
+        shared.mark_applied("r2");
+        assert!(!shared.server_reached());
+        sync_once(&client(), &shared, &Arc::default(), &Arc::default(), &mut None, &mut Instant::now()).await.unwrap();
+        assert!(shared.server_reached());
+    }
+
     const RESPONSE: &str = r#"{
         "revision": "r2",
         "policy": {
@@ -491,6 +528,7 @@ mod tests {
         let resp: SyncResponse = serde_json::from_str(&strict).unwrap();
         let merged = merge(&current, resp.revision, resp.policy);
         assert!(merged.strict_udp && merged.allow_work_tools);
+        assert!(!merged.full_block && merged.allowed_programs.is_empty());
         assert_eq!((merged.schedules[0].start, merged.utc_offset_minutes, merged.safe_search), (1320, -300, false));
     }
 }

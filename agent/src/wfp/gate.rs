@@ -14,8 +14,8 @@ use tracing::{error, info, warn};
 use windows::core::Error;
 use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 
-use super::engine::{Outbound, Remote, WfpEngine};
-use super::rules::PERMITTED_ADDRESS;
+use super::engine::{host, Filter, Way, WfpEngine};
+use super::rules::{own_program, PERMITTED_ADDRESS};
 
 const KEEP_UNUSED: Duration = Duration::from_secs(24 * 60 * 60);
 /// Allowed addresses kept over a restart, so an update does not cut open calls and downloads.
@@ -29,21 +29,31 @@ struct Gate {
     /// The filters belong to this session, so Windows removes them if the agent dies.
     engine: Option<WfpEngine>,
     addresses: Option<HashMap<IpAddr, Address>>,
+    /// Full Internet Block: the permits are for this program alone.
+    only_us: bool,
 }
 
-static GATE: Mutex<Gate> = Mutex::new(Gate { engine: None, addresses: None });
+static GATE: Mutex<Gate> = Mutex::new(Gate { engine: None, addresses: None, only_us: false });
 
-fn permit(engine: &WfpEngine, ip: IpAddr, persistent: bool) -> Result<u64, Error> {
-    engine.add_outbound(&Outbound {
+fn permit(engine: &WfpEngine, ip: IpAddr, only_us: bool, persistent: bool) -> Result<u64, Error> {
+    let app = only_us.then(|| engine.get_app_id(&own_program())).transpose()?;
+    let result = engine.add_filter(&Filter {
         name: "Permit address from DNS",
         action: FWP_ACTION_PERMIT,
         weight: PERMITTED_ADDRESS,
-        remote: Remote::host(ip),
-        port: None,
+        way: Way::Out,
+        v6: ip.is_ipv6(),
+        nets: &[host(ip)],
+        ports: &[],
+        local_ports: &[],
         protocol: None,
-        app: None,
+        apps: app.as_slice(),
         persistent,
-    })
+    });
+    if let Some(blob) = app {
+        unsafe { WfpEngine::free_app_id(blob) };
+    }
+    result
 }
 
 impl Gate {
@@ -62,8 +72,9 @@ impl Gate {
         engine.transaction_begin()?;
         // Dropping the engine on an error also drops the unfinished transaction.
         engine.delete_filters(false)?;
+        let only_us = self.only_us;
         for (ip, address) in self.addresses.get_or_insert_default() {
-            address.filter = Some(permit(&engine, *ip, false)?);
+            address.filter = Some(permit(&engine, *ip, only_us, false)?);
         }
         engine.transaction_commit()?;
         self.engine = Some(engine);
@@ -89,10 +100,11 @@ impl Gate {
 
 /// Installs the permits, or puts them back if they were changed. Called every few seconds.
 /// Returns whether they are in place.
-pub fn ensure() -> bool {
+pub fn ensure(only_us: bool) -> bool {
     let mut gate = GATE.lock().unwrap();
     gate.forget_unused(|_, seen| seen.elapsed() < KEEP_UNUSED);
-    if gate.is_intact() {
+    let same = std::mem::replace(&mut gate.only_us, only_us) == only_us;
+    if same && gate.is_intact() {
         return true;
     }
     match gate.open() {
@@ -118,7 +130,7 @@ pub fn open_wide() {
 /// Must finish before the DNS answer is sent, or the first connection would be refused.
 pub fn allow(domain: &str, ips: &[IpAddr]) {
     let mut gate = GATE.lock().unwrap();
-    let Gate { engine, addresses, .. } = &mut *gate;
+    let Gate { engine, addresses, only_us } = &mut *gate;
     for &ip in ips {
         let address = addresses
             .get_or_insert_default()
@@ -127,7 +139,7 @@ pub fn allow(domain: &str, ips: &[IpAddr]) {
         address.domains.insert(domain.to_string(), Instant::now());
         if address.filter.is_none() {
             if let Some(engine) = engine {
-                match permit(engine, ip, false) {
+                match permit(engine, ip, *only_us, false) {
                     Ok(id) => address.filter = Some(id),
                     Err(e) => warn!(%e, "Could not permit an address"),
                 }
@@ -177,8 +189,9 @@ fn from_saved(saved: Vec<SavedAddress>) -> HashMap<IpAddr, Address> {
 /// Called when the service stops, which only SYSTEM can ask for.
 pub fn save() {
     let mut gate = GATE.lock().unwrap();
+    let only_us = gate.only_us;
     if gate.engine.is_some() {
-        if let Err(e) = keep_permits(gate.addresses.get_or_insert_default()) {
+        if let Err(e) = keep_permits(gate.addresses.get_or_insert_default(), only_us) {
             warn!(%e, "Open connections will be cut until the filter runs again");
         }
     }
@@ -190,11 +203,11 @@ pub fn save() {
 }
 
 /// Without these, an update would cut every open call and download. The next start replaces them.
-fn keep_permits(addresses: &HashMap<IpAddr, Address>) -> Result<(), Error> {
+fn keep_permits(addresses: &HashMap<IpAddr, Address>, only_us: bool) -> Result<(), Error> {
     let engine = WfpEngine::open()?;
     engine.transaction_begin()?;
     for ip in addresses.keys() {
-        permit(&engine, *ip, true)?;
+        permit(&engine, *ip, only_us, true)?;
     }
     engine.transaction_commit()
 }

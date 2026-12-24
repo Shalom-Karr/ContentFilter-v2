@@ -297,9 +297,20 @@ async fn answer_query(
     // Some hotels, schools and sign-in pages allow only their own server. Our lists still apply to its answers.
     upstream.extend(&networks.given);
     if !lifted {
+        // A printer. Such a name is asked only inside the house, and must not lead out of it.
+        if blocklist.is_closed() && netcfg::is_never_public(&domain) {
+            let servers = networks.owner(&domain).filter(|_| !finds_a_proxy(&domain)).map(|owner| owner.servers).unwrap_or_default();
+            let found = ask_network(packet, &servers, OWNER_PATIENCE, |name| !netcfg::is_never_public(name)).await;
+            return Ok(match found {
+                Found::Reply(reply) => reply,
+                // Never the block page's address: Windows would stop looking for the printer in other ways.
+                _ => build_error_response(packet, id, question_end, RCODE_NO_SUCH_NAME),
+            });
+        }
         if let Some(category) = blocklist.is_blocked(&domain) {
             info!(domain = %domain, category = ?category, "Blocked");
-            if blocked_cache.record(&domain, category) {
+            // Every program here keeps looking for the internet, and a list of all that would hide the rest.
+            if blocked_cache.record(&domain, category) && category != crate::config::FilterCategory::FullBlock {
                 if let Some(l) = crate::logging::logger() {
                     l.log_dns_query(&domain, &qtype.to_string(), &format!("{category:?}"), true);
                 }
@@ -965,6 +976,30 @@ mod tests {
         assert_eq!(look_up("storage.lan", &lists, public, &[unknown]).await, block_page, "asked for by its own name");
         assert_eq!(look_up("other.example", &lists, known, &[]).await, block_page);
         assert_eq!(look_up("www.school.example", &lists, known, &[]).await, (0, vec!["203.0.113.9".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn during_full_block_only_printers_and_our_server_are_found() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let public = fake(move |a| { count.fetch_add(1, Ordering::SeqCst); add_address(a, "203.0.113.9".parse().unwrap()); true }).await;
+        let (printer, outside) = (answers_with(&["192.168.1.20"]).await, answers_with(&["203.0.113.9"]).await);
+        let lists = lists();
+        lists.set_server("filter.example");
+        lists.add_whitelist("school.example");
+        lists.set_closed(true);
+        let block_page = (0, vec!["127.0.0.1".to_string()]);
+        for name in ["news.example", "school.example", "secret-text.filter.example"] {
+            assert_eq!(look_up(name, &lists, public, &[printer]).await, block_page, "{name}");
+        }
+        for name in ["printer", "office-printer.lan", "Printer.local"] {
+            assert_eq!(look_up(name, &lists, public, &[printer]).await, (0, vec!["192.168.1.20".to_string()]), "{name}");
+            assert_eq!(look_up(name, &lists, public, &[outside]).await, (RCODE_NO_SUCH_NAME, vec![]), "leads out: {name}");
+        }
+        assert_eq!(look_up("wpad.lan", &lists, public, &[printer]).await, (RCODE_NO_SUCH_NAME, vec![]));
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "a name left the house");
+        assert_eq!(look_up("filter.example", &lists, public, &[]).await, (0, vec!["203.0.113.9".to_string()]));
     }
 
     #[tokio::test]
