@@ -538,6 +538,14 @@ test('N1: all family accounts together have a limit, and partners go on', async 
   const [family, partner] = [await pc('family'), await pc('blake')];
   await run("INSERT INTO rate_limits (key, attempts) VALUES ('day:families', 14999900)");
   assert.deepEqual([(await upload(family, blocked(1))).status, (await upload(partner, blocked(400))).status], [429, 200]);
+
+  // Strangers can use up what the families share. What must always arrive does not come out of it.
+  const attempt = { id: createHash('md5').update(`${++calls}`).digest('hex'), event_type: 'bypass_attempt', details: JSON.stringify({ message: 'x' }) };
+  await upload(family, [attempt]);
+  assert.ok(await one("SELECT id FROM activity_log WHERE event_type = 'bypass_attempt'"));
+  assert.equal((await call('POST', '/devices/unblock-request', { domain: 'school.example', reason: 'homework' }, family)).status, 201);
+  const report = { id: createHash('md5').update(`${++calls}`).digest('hex'), kind: 'other', message: 'A game does not start', created_at: new Date().toISOString() };
+  assert.equal((await call('POST', '/devices/reports', report, family)).status, 201);
 });
 
 test('N1: with an account that is suspended a PC stores nothing more, but still gets its settings', async () => {

@@ -985,9 +985,9 @@ History is never deleted, so what arrives is limited (`roomFor()` in `workers/sr
 | Events and answers to commands | 1 MB, about 2,000 events | 25 MB | No limit |
 | Requests, reports and attempts to get around the filter | 0.2 MB | 2 MB | No limit |
 
-Also: 15 MB for all family accounts together, 15 MB an hour for each PC, and 200 changes a day in what a PC says about itself.
+Also: 15 MB of events for all family accounts together (not for the second line of the table, or strangers could silence every family), 15 MB an hour for each PC, and 200 changes a day in what a PC says about itself.
 
-- **How long 100 MB take:** one family at its limit all the time stores 1.2 MB a day, and at most about 0.3 MB of audit entries with 300 changes a day. That is 67 days. All families together need 33 days for 500 MB (the largest database of D1's free plan) and 22 months for 10 GB (paid plan).
+- **How long 100 MB take:** one family at its limit all the time stores 1.2 MB a day, and at most about 0.3 MB of audit entries with 300 changes a day. That is 67 days. The events of all families together need 33 days for 500 MB (the largest database of D1's free plan) and 22 months for 10 GB (paid plan).
 - **Over the limit** the answer is 429. The PC keeps its events for 30 days and sends them again every minute; the start page and the page of the PC say so. A PC that is over the limit every day loses the oldest ones after 30 days, and from version 0.5.0 on says how many.
 - **Attempts to get around the filter** are stored at once, also over the limit, so nobody can hide them behind many blocked sites. This needs version 0.5.0, whose events have an id; those of 0.4.0 wait with the others.
 - **Longest fields:** site 253 ASCII characters, program 260, category 64, reason 300.

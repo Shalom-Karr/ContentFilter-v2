@@ -149,7 +149,7 @@ const PER_DAY: Record<'user' | 'it_partner', { events: number; extra: number }> 
   user: { events: 1_000_000, extra: 200_000 },
   it_partner: { events: 25_000_000, extra: 2_000_000 },
 };
-/** Anyone can make family accounts, one after the other. */
+/** Anyone can make family accounts, one after the other. Only for events: strangers could otherwise silence the requests and reports of every family. */
 const ALL_FAMILIES_PER_DAY = 15_000_000;
 /** A PC that was offline for days sends its backlog once a minute, at most 400 entries of about 550 bytes: 13 million. */
 const PER_PC_PER_HOUR = 15_000_000;
@@ -168,7 +168,7 @@ export async function roomFor(env: Env, device: Device, size: number, share: 'ev
   if (account && ['suspended', 'denied'].includes(account.status)) return 'stopped';
   const limits: Record<string, number> = share === 'events' ? { [`stored:${device.id}`]: PER_PC_PER_HOUR } : {};
   if (account && account.role !== 'super_admin') limits[`day:${share}:${account.id}`] = PER_DAY[account.role][share];
-  if (account?.role === 'user') limits['day:families'] = ALL_FAMILIES_PER_DAY;
+  if (account?.role === 'user' && share === 'events') limits['day:families'] = ALL_FAMILIES_PER_DAY;
 
   // Looked at together first, so that what one of them refuses does not use up the others.
   const used = await queryAll<{ key: string; attempts: number }>(
