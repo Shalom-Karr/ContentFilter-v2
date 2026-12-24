@@ -1,22 +1,22 @@
-const FILTER_API = 'http://127.0.0.1';
+const STATUS_URL = 'http://127.0.0.1/api/pause-status';
 
-chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
-  if (changeInfo.status !== 'complete' || !tab.url) return;
-
+// One badge for the whole PC: nothing when the filter is on, P when paused, ! when it does not protect.
+async function updateBadge() {
+  let text = '!';
   try {
-    const url = new URL(tab.url);
-    const domain = url.hostname;
-
-    const resp = await fetch(`${FILTER_API}/api/pause-status`);
+    const resp = await fetch(STATUS_URL);
     if (resp.ok) {
       const data = await resp.json();
-      const badge = data.watch_only ? '!' : data.paused ? 'P' : '';
-      const color = data.watch_only ? '#ef4444' : data.paused ? '#f59e0b' : '#10b981';
-      chrome.action.setBadgeText({ tabId, text: badge });
-      chrome.action.setBadgeBackgroundColor({ tabId, color });
+      text = data.watch_only ? '!' : data.paused ? 'P' : '';
     }
   } catch {
-    chrome.action.setBadgeText({ tabId, text: '!' });
-    chrome.action.setBadgeBackgroundColor({ tabId, color: '#ef4444' });
+    // The filter is not running.
   }
-});
+  chrome.action.setBadgeText({ text });
+  chrome.action.setBadgeBackgroundColor({ color: text === 'P' ? '#f59e0b' : '#ef4444' });
+}
+
+chrome.runtime.onInstalled.addListener(updateBadge);
+chrome.runtime.onStartup.addListener(updateBadge);
+chrome.alarms.onAlarm.addListener(updateBadge);
+chrome.alarms.create('badge', { periodInMinutes: 1 });

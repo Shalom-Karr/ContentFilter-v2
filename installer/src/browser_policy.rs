@@ -29,21 +29,32 @@ fn write(key: &str, name: &str, text: &str) {
     let _ = hidden_command("reg").args(["add", key, "/v", name, "/t", "REG_SZ", "/d", text, "/f"]).output();
 }
 
-/// The number to use in a numbered policy list: ours if it is there, or else the first free one.
-fn slot(entry: impl Fn(u32) -> Option<String>, id: &str) -> u32 {
-    let numbers = 1..1000;
-    let ours = numbers.clone().find(|n| entry(*n).is_some_and(|text| text.starts_with(id)));
-    ours.or_else(|| numbers.clone().find(|n| entry(*n).is_none())).unwrap_or(1000)
+/// The numbers of our entries in a numbered policy list.
+fn ours(entry: impl Fn(u32) -> Option<String>, ids: &[&str]) -> Vec<u32> {
+    (1..=1000).filter(|n| entry(*n).is_some_and(|text| ids.iter().any(|id| text.starts_with(id)))).collect()
 }
 
-pub fn add_forced_extension(list: &str, id: &str, value: &str) {
-    write(list, &slot(|n| read(list, &n.to_string()), id).to_string(), value);
+/// The number to write our entry to, and the numbers of our other entries, which must go.
+fn slots(entry: impl Fn(u32) -> Option<String>, ids: &[&str]) -> (u32, Vec<u32>) {
+    let mut others = ours(&entry, ids);
+    if others.is_empty() {
+        return ((1..1000).find(|n| entry(*n).is_none()).unwrap_or(1000), others);
+    }
+    (others.remove(0), others)
 }
 
-pub fn remove_forced_extension(list: &str, id: &str) {
-    let name = slot(|n| read(list, &n.to_string()), id).to_string();
-    if read(list, &name).is_some_and(|text| text.starts_with(id)) {
-        reg_delete(&[list, "/v", &name]);
+/// Replaces whatever is there under any of our `ids`.
+pub fn add_forced_extension(list: &str, ids: &[&str], value: &str) {
+    let (slot, others) = slots(|n| read(list, &n.to_string()), ids);
+    write(list, &slot.to_string(), value);
+    for n in others {
+        reg_delete(&[list, "/v", &n.to_string()]);
+    }
+}
+
+pub fn remove_forced_extension(list: &str, ids: &[&str]) {
+    for n in ours(|n| read(list, &n.to_string()), ids) {
+        reg_delete(&[list, "/v", &n.to_string()]);
     }
 }
 
@@ -102,10 +113,19 @@ mod tests {
     #[test]
     fn other_products_keep_their_forced_extensions() {
         let list = |entries: &'static [&'static str]| move |n: u32| entries.get(n as usize - 1).filter(|e| !e.is_empty()).map(|e| e.to_string());
-        assert_eq!(slot(list(&[]), "us"), 1);
-        assert_eq!(slot(list(&["them;url"]), "us"), 2);
-        assert_eq!(slot(list(&["them;url", "", "us;url"]), "us"), 3);
-        assert_eq!(slot(list(&["them;url", "", "more;url"]), "us"), 2);
+        let ids = ["us", "old"];
+        assert_eq!(slots(list(&[]), &ids), (1, vec![]));
+        assert_eq!(slots(list(&["them;url"]), &ids), (2, vec![]));
+        assert_eq!(slots(list(&["them;url", "", "us;url"]), &ids), (3, vec![]));
+        assert_eq!(slots(list(&["them;url", "", "more;url"]), &ids), (2, vec![]));
+    }
+
+    #[test]
+    fn entries_with_our_old_id_are_replaced_and_removed() {
+        let list = |n: u32| ["them;url", "old;url", "more;url", "us;url"].get(n as usize - 1).map(|e| e.to_string());
+        assert_eq!(slots(list, &["us", "old"]), (2, vec![4]));
+        assert_eq!(ours(list, &["us", "old"]), [2, 4]);
+        assert_eq!(crate::EXTENSION_IDS, [crate::EXTENSION_ID, "oeimefkgdpkbmfmfdemdcdlbmhmlbjob"]);
     }
 
     #[test]
