@@ -29,7 +29,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Report a Problem** — On the block page, status page and tray. Kept on the PC until the internet is back. Email and street addresses, phone numbers and names used on the PC are removed before sending; other names the person types are not recognised
 - **Presets** — Child, Teen, Adult and Work fill in the categories, safe search, allowed sites and no-internet hours. Child opens only learning sites. Every setting is shown before it is saved
 - **Safe Search** — On by default for Google, Bing, DuckDuckGo, Brave Search, Yandex and YouTube (moderate), enforced through DNS
-- **No-Internet Hours** — Days and times without internet; whitelisted sites still open, unless only allowed sites are open at all. Uses the manager's time zone, not the PC's
+- **No-Internet Hours** — Days and times without internet; whitelisted sites still open, unless only allowed sites are open at all. Windows Update, Defender's updates and the clock keep working. Uses the manager's time zone, not the PC's
 - **Blocked Apps** — Programs named in the dashboard are closed whenever they are opened, without a restart
 - **Config Sync + Log Upload** — Pulls the latest settings every 30 seconds and uploads activity logs every minute; keeps logs until the internet is back
 - **Web Page Checking** — Optional and off by default. Opens HTTPS pages in managed browsers so single pages and file types (video, audio, pictures, programs) can be blocked. Banking, government and other private sites are not read, and page content is not saved

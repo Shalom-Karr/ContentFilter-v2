@@ -51,6 +51,13 @@ impl BlockedDomainCache {
     }
 }
 
+/// Windows updates, Defender's updates and the clock. They hold no pages to visit, and a PC that never gets
+/// them is less safe, so no-internet hours and "Allowed sites only" leave them open.
+const WINDOWS_CARE: [&str; 8] = [
+    "windowsupdate.com", "update.microsoft.com", "delivery.mp.microsoft.com", "do.dsp.mp.microsoft.com",
+    "definitionupdates.microsoft.com", "wdcp.microsoft.com", "wdcpalt.microsoft.com", "time.windows.com",
+];
+
 #[derive(Default)]
 pub struct BlocklistManager {
     /// Sorted, so a site on several lists always gets the same category.
@@ -224,24 +231,31 @@ impl BlocklistManager {
     /// Check whether a domain is blocked.
     /// Returns None if allowed, Some(category) if blocked.
     /// In whitelist-only mode: everything is blocked unless whitelisted.
-    /// Normal mode priority: whitelist (allow) > blacklist (block) > categories.
+    /// Normal mode priority: whitelist (allow) > blacklist (block) > categories. The closer name wins, so
+    /// a blocked games.school.example stays blocked under an allowed school.example.
     pub fn is_blocked(&self, domain: &str) -> Option<FilterCategory> {
         let whitelist = self.whitelist.read().unwrap();
-        let is_whitelisted = matcher::matches_any(domain, |d| whitelist.contains(d));
-        drop(whitelist);
+        let blacklist = self.blacklist.read().unwrap();
+        let mut is_whitelisted = false;
+        matcher::matches_any(domain, |d| {
+            is_whitelisted = whitelist.contains(d);
+            is_whitelisted || blacklist.contains(d)
+        });
+        drop((whitelist, blacklist));
 
+        let windows_care = matcher::matches_any(domain, |d| WINDOWS_CARE.contains(&d));
         if is_whitelisted {
             // With only allowed sites open, no-internet hours would otherwise change nothing.
             let night = *self.whitelist_only.read().unwrap() && *self.off_hours.read().unwrap();
             let ours = matcher::normalize_domain(domain) == *self.server.read().unwrap();
-            return (night && !ours).then_some(FilterCategory::OffHours);
+            return (night && !ours && !windows_care).then_some(FilterCategory::OffHours);
         }
 
         // In whitelist-only mode, block everything not whitelisted
-        if *self.whitelist_only.read().unwrap() {
+        if *self.whitelist_only.read().unwrap() && !windows_care {
             return Some(FilterCategory::NotListed);
         }
-        if *self.off_hours.read().unwrap() {
+        if *self.off_hours.read().unwrap() && !windows_care {
             return Some(FilterCategory::OffHours);
         }
 
@@ -602,5 +616,42 @@ mod tests {
         assert!(mgr.is_blocked("example.com").is_some());
         assert!(mgr.is_blocked("safe.example.com").is_none());
         assert!(mgr.is_blocked("other.example.com").is_some());
+    }
+
+    #[test]
+    fn windows_can_update_itself_at_night_and_with_only_allowed_sites() {
+        let lists = BlocklistManager::new();
+        lists.add_whitelist("microsoft.com");
+        for (only_allowed_sites, night) in [(true, false), (false, true), (true, true)] {
+            lists.set_whitelist_only(only_allowed_sites);
+            *lists.off_hours.write().unwrap() = night;
+            for open in ["ctldl.windowsupdate.com", "fe3.delivery.mp.microsoft.com", "wdcp.microsoft.com", "time.windows.com"] {
+                assert_eq!(lists.is_blocked(open), None, "{open}");
+            }
+            for closed in ["windows.com", "notwindowsupdate.com", "time.windows.com.evil.example"] {
+                assert!(lists.is_blocked(closed).is_some(), "{closed}");
+            }
+        }
+        lists.add_blacklist("windowsupdate.com");
+        assert!(lists.is_blocked("ctldl.windowsupdate.com").is_some(), "the manager's own block counts");
+    }
+
+    #[test]
+    fn a_blocked_part_of_an_allowed_site_stays_blocked() {
+        let lists = BlocklistManager::new();
+        lists.add_whitelist("school.example");
+        lists.add_blacklist("games.school.example");
+        lists.add_whitelist("chess.games.school.example");
+        lists.add_whitelist("both.example");
+        lists.add_blacklist("both.example");
+        for only_allowed_sites in [false, true] {
+            lists.set_whitelist_only(only_allowed_sites);
+            for open in ["school.example", "www.school.example", "a.chess.games.school.example", "both.example"] {
+                assert_eq!(lists.is_blocked(open), None, "{open}");
+            }
+            for blocked in ["games.school.example", "WWW.games.school.example."] {
+                assert!(lists.is_blocked(blocked).is_some(), "{blocked}");
+            }
+        }
     }
 }

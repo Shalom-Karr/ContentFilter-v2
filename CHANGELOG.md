@@ -26,6 +26,12 @@
 - **Ended by force.** The manager sees when someone ends the filter on a PC, and gets an alert on the dashboard after three times within five minutes.
 - **Presets** for a child, teen, adult or work PC, when adding a PC or later. They fill in the categories, safe search, allowed sites and no-internet hours, and show every setting before it is saved. The child preset opens only a list of learning sites, which you can change.
 
+### Rules (unit tests only, not yet in a VM)
+
+- A blocked part of an allowed site now stays blocked: `games.school.example` under an allowed `school.example`.
+- No-internet hours and "Allowed sites only" no longer stop Windows Update, Defender's updates and the clock.
+- Page checking leaves more alone: 19 large banks, insurers and credit agencies that the public list lacks, and sign-in pages and patient portals on any site.
+
 ### Names and search (tested with local servers, not yet in a VM)
 
 - Names that only your own network knows, such as an office server or a printer, now open. The filter asks the network's DNS server when the public ones do not know a name, and accepts only addresses inside the network.

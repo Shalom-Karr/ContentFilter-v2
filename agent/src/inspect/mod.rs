@@ -49,11 +49,21 @@ const LISTS_DIR: &str = r"C:\ProgramData\ContentFilter\blocklists";
 pub const BANKS: &str = "banks.txt";
 pub const BANKS_URL: &str = "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/bank/domains";
 /// Never read, on top of the downloaded list of banks. Whole endings such as `gov` count too.
-const PRIVATE_SITES: [&str; 26] = [
+const PRIVATE_SITES: [&str; 45] = [
     "gov", "mil", "bank", "health", "nhs.uk", "paypal.com", "venmo.com", "stripe.com", "intuit.com", "plaid.com",
     "mychart.com", "mychart.org", "epic.com", "healow.com", "athenahealth.com", "followmyhealth.com", "patientportal.com",
     "kaiserpermanente.org", "teladoc.com", "zocdoc.com", "betterhelp.com", "talkspace.com", "988lifeline.org",
     "thehotline.org", "rainn.org", "1password.com",
+    // Large ones the downloaded list does not have.
+    "capitalone.com", "discover.com", "truist.com", "ally.com", "schwab.com", "vanguard.com", "robinhood.com", "coinbase.com",
+    "barclays.co.uk", "synchrony.com", "aetna.com", "cigna.com", "uhc.com", "anthem.com", "humana.com", "lifelock.com",
+    "experian.com", "equifax.com", "transunion.com",
+];
+/// Names that sign-in pages and patient portals are found under, on any site. Never read, unless the manager
+/// blocked a page there.
+const PRIVATE_NAMES: [&str; 13] = [
+    "login", "signin", "logon", "signon", "sso", "auth", "secure", "verified", "onlinebanking", "ebanking", "mychart",
+    "patientportal", "myhealth",
 ];
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -106,7 +116,9 @@ impl Rules {
     }
 
     fn is_exempt(&self, host: &str) -> bool {
+        let named = self.blocked_pages.iter().any(|rule| rule.split('/').next() == Some(host));
         matcher::matches_any(host, |d| self.exempt.contains(d))
+            || (!named && host.split('.').rev().skip(2).any(|part| PRIVATE_NAMES.iter().any(|n| part.eq_ignore_ascii_case(n))))
     }
 
     fn blocks_page(&self, host: &str, path: &str) -> bool {

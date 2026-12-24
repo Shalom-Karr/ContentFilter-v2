@@ -133,9 +133,14 @@ Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and
 | V27 | The watchdog trusts the agent file it finds when it starts. Changing it needs an administrator or another boot disk | TODO, low |
 | V28 | Setup says "filtering is active" for a PC that reported a missing firewall. The PC's own page says it rightly | DOING |
 | V29 | Office names are asked at public servers first, so they leave the office; DNS servers typed in by hand are not used for them | DOING |
-| V30 | A blocked site under an allowed one (`games.school.example` under `school.example`) opens, and the dashboard does not say so | TODO |
+| V30 | A blocked site under an allowed one (`games.school.example` under `school.example`) opens | FIXED: the closer name wins. 1 test that fails before. VM |
 | V31 | An update counts as good although lists are missing or settings were not saved | TODO |
-| V32 | Page checking reads some sign-in pages it should leave alone, such as `verified.capitalone.com` and `mychart.clevelandclinic.org` | TODO |
+| V32 | Page checking reads some sign-in pages it should leave alone, such as `verified.capitalone.com` and `mychart.clevelandclinic.org` | FIXED, 1 test that fails before. A sign-in page under another name is still read, unless the manager lists it |
+| V35 | No-internet hours and "Allowed sites only" stopped Windows Update, Defender's updates and the clock | FIXED, 1 test that fails before. VM |
+| V36 | v2ray, sing-box and Clash are not recognised by name | TODO |
+| V37 | "Work tools" does not allow WireGuard and OpenVPN | TODO |
+| V38 | No privacy policy | TODO |
+| V39 | The bundled SQLite is an old version | TODO. Look up which known flaws reach us, then update |
 | V33 | Server history and the audit log have no end date | TODO |
 | V34 | The category lists miss many sites and mislabel others. They are a demo for now, and the README says so | LATER, on the owner's word |
 | V12 | 60: one record per release | TODO with the 0.5.0 release |

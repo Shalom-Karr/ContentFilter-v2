@@ -164,6 +164,10 @@ Check: example.com             → MATCH in Adult category → BLOCKED
 
 This means blocking `example.com` automatically blocks all subdomains.
 
+**Allowed and blocked under one another:** the closer name wins. With `school.example` allowed and `games.school.example` blocked, the games part stays blocked. The same name in both lists is allowed.
+
+**Always open:** Windows Update, Defender's updates and the Windows clock are not touched by no-internet hours or "Allowed sites only", because a PC that never gets them is less safe. A manager can still block them by name.
+
 ### Upstream forwarding
 
 Allowed queries are forwarded in this order:
@@ -197,7 +201,7 @@ The dashboard stores days, a start and an end, plus the manager's time zone. The
 Off unless the dashboard turns it on (`inspect_https`). `agent/src/inspect` runs a proxy on `127.0.0.1:17443`, and browser policies point Chrome, Edge, Brave, Vivaldi, Opera, Firefox and Zen at it. It signs pages with this PC's own CA, the one the block page uses.
 
 - **Blocks** single pages (`host/path` starts, compared in one spelling so `/G%61mes` matches `/games`) and file types, by `Content-Type` and by the ending of the address for programs.
-- **Never reads** banks (UT1 list, refreshed daily), a built-in list of government, health and payment sites, and the manager's own private sites. If the bank list cannot be loaded, nothing is inspected.
+- **Never reads** banks (UT1 list, refreshed daily), a built-in list of government, health and payment sites, sign-in pages and patient portals found by their name on any site (such as `login.` or `mychart.`, unless the manager blocked a page there), and the manager's own private sites. If the bank list cannot be loaded, nothing is inspected.
 - **Bad certificates** are not hidden. The site is checked against the public roots first, and if that fails the connection is passed through so the browser shows its own warning.
 - **Site blocking still applies**, because the proxy looks names up through the DNS filter and its own traffic passes the same firewall rules.
 - **Limits:** programs that ignore the browser policies get site blocking only. Pages use HTTP/1.1. A site that sends video under another content type is not recognised.

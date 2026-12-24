@@ -139,6 +139,13 @@ fn private_sites_and_file_kinds_come_from_the_settings() {
         assert!(rules.is_exempt(private), "{private}");
     }
     assert!(!rules.is_exempt("news.example") && !rules.is_exempt("government.example"));
+    for sign_in in ["verified.capitalone.com", "mychart.clevelandclinic.example", "Login.shop.example", "eu.sso.office.example"] {
+        assert!(rules.is_exempt(sign_in), "{sign_in}");
+    }
+    assert!(!rules.is_exempt("login.example") && !rules.is_exempt("loginnews.site.example"), "a whole site is not a sign-in page");
+    config.blocked_pages = vec!["secure.games.example/play".into()];
+    let named = Rules::from_config(&config, &[]);
+    assert!(!named.is_exempt("secure.games.example") && named.is_exempt("secure.other.example"), "the manager's own rule counts");
     assert!(rules.blocks_ending("/dl/Setup.EXE?x=1") && !rules.blocks_ending("/exe"));
     assert!(rules.blocks_type("Video/MP4") && !rules.blocks_type("text/html"));
 }
