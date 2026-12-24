@@ -73,11 +73,12 @@ const api = async (path, body, token, method = 'POST') => {
   });
   return { status: res.status, body: await res.json() };
 };
-const stored = async id => {
-  const read = () => db.prepare('SELECT settings FROM devices WHERE id = ?').bind(id).first();
-  // Miniflare's own connection may have been closed after a few idle seconds. Reading again changes nothing.
-  return JSON.parse((await read().catch(e => { if (e.message !== 'fetch failed') throw e; return read(); })).settings);
-};
+/** Miniflare's own connection may have been closed after a few idle seconds. Then `call` runs once more, so twice must do no harm. */
+const again = call => call().catch(e => {
+  if (e.message !== 'fetch failed' && e.code !== 'ECONNRESET') throw e;
+  return call();
+});
+const stored = async id => JSON.parse((await again(() => db.prepare('SELECT settings FROM devices WHERE id = ?').bind(id).first())).settings);
 
 /** A PC that has its settings and says so. */
 async function pc(name, settings = {}, version = '0.5.0') {
@@ -92,9 +93,12 @@ async function pc(name, settings = {}, version = '0.5.0') {
 }
 
 const open = async (d, on = page) => {
+  if (await on.isVisible('#all-pcs')) await on.click('#all-pcs');
   await on.locator('#device-list tr', { hasText: d.name }).locator('td').nth(1).click();
   await until(name => document.getElementById('detail-name').textContent === name, d.name, on);
 };
+/** Goes to one tab of the open PC. */
+const part = (name, on = page) => on.click(`#pc-tabs a[href="#${name}"]`);
 const flip = (id, on = page) => on.locator(`#${id}`).evaluate(box => box.click());
 const text = (id, on = page) => on.locator(`#${id}`).textContent();
 /** Like waitForFunction, which the pages' own policy forbids. */
@@ -129,6 +133,7 @@ test('a slow save on one PC never touches the next one', async () => {
   const b = await pc('Office PC', { safe_search: false, mode: 'sites', blocked_apps: ['example.exe'] });
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
+  await part('sites');
   const save = await hold('PUT', `/devices/${a.id}`);
   await page.fill('#bl-input', 'example.test');
   await page.click('[data-arg=blacklist][data-action=addDomain]');
@@ -149,16 +154,19 @@ test('slow answers about one PC never show under another name', async () => {
   await page.goto(`${base}/admin/devices.html`);
   const logs = await hold('GET', `/devices/${a.id}/logs`), code = await hold('POST', `/devices/${a.id}/uninstall-code`);
   await open(a);
+  await part('tools');
   await page.click('[data-action=getUninstallCode]');
   await Promise.all([logs.reached, code.reached]);
   await open(b);
   await logs.free();
   await code.free();
   assert.doesNotMatch(await text('device-logs'), /only-on-a/);
+  await part('tools');
   assert.equal(await page.isVisible('#uninstall-code'), false);
 
   // The last one chosen stays open, however late the first one answers.
   const first = await hold('GET', `/devices/${a.id}`);
+  await page.click('#all-pcs');
   await page.locator('#device-list tr', { hasText: a.name }).locator('td').nth(1).click();
   await first.reached;
   assert.equal(await page.locator('#device-detail').evaluate(panel => panel.inert), true, 'nothing of the old PC can be clicked meanwhile');
@@ -168,9 +176,10 @@ test('slow answers about one PC never show under another name', async () => {
 
   // Closed stays closed.
   const late = await hold('GET', `/devices/${b.id}`);
+  await page.click('#all-pcs');
   await page.locator('#device-list tr', { hasText: b.name }).locator('td').nth(1).click();
   await late.reached;
-  await page.evaluate(() => closeDetail());
+  await page.click('#all-pcs');
   await late.free();
   assert.equal(await page.isVisible('#device-detail'), false);
 });
@@ -179,7 +188,9 @@ test('what was typed for one PC is gone on the next', async () => {
   const a = await pc('Study PC'), b = await pc('Office PC');
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
+  await part('pin');
   await page.fill('#pin-input', '4321');
+  await part('sites');
   await page.fill('#wl-input', 'typed.example');
   await open(b);
   assert.deepEqual([await page.inputValue('#pin-input'), await page.inputValue('#wl-input')], ['', '']);
@@ -216,6 +227,7 @@ test('a refused change does not come back with the next one', async () => {
   const a = await pc('Study PC', { blacklisted_domains: ['stays.example'] });
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
+  await part('sites');
   let broken = true;
   await page.route(url => url.pathname === `/api/devices/${a.id}`, route =>
     broken && route.request().method() === 'PUT' ? route.fulfill({ status: 500, json: { error: 'Broken' } }) : route.fallback());
@@ -242,6 +254,7 @@ test('a site is either allowed or blocked, and an approval can be ended', async 
   const policy = async () => (await api('/devices/sync', {}, a.token)).body.policy;
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
+  await part('sites');
   assert.match(await text('approved'), /games\.example.*news\.example/s);
 
   // Blocking it ends the approval, on the page and on the PC.
@@ -263,6 +276,7 @@ test('a single page is not taken for a whole site', async () => {
   const a = await pc('Study PC');
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
+  await part('sites');
   await page.fill('#bl-input', 'https://example.test/one-page');
   await page.click('[data-arg=blacklist][data-action=addDomain]');
   await page.locator('.toast-error', { hasText: 'one page' }).waitFor();
@@ -278,6 +292,7 @@ test('a removed PC can still be uninstalled, put back, or deleted by name', asyn
   const kept = async () => (await db.prepare('SELECT COUNT(*) AS n FROM activity_log WHERE device_id = ?').bind(a.id).first()).n;
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
+  await part('tools');
   await page.click('#remove-btn');
   await until(() => /No devices/.test(document.getElementById('device-list').textContent));
   assert.ok(await kept() > 0);
@@ -285,6 +300,7 @@ test('a removed PC can still be uninstalled, put back, or deleted by name', asyn
 
   await page.click('#toggle-removed');
   await open(a);
+  await part('tools');
   await page.click('[data-action=getUninstallCode]');
   await page.locator('#uninstall-code').waitFor({ state: 'visible' });
   assert.equal((await api('/devices/uninstall', { code: await text('uninstall-code') }, a.token)).status, 200);
@@ -293,6 +309,7 @@ test('a removed PC can still be uninstalled, put back, or deleted by name', asyn
   await until(() => /No removed PCs/.test(document.getElementById('device-list').textContent));
   await page.click('#toggle-removed');
   await open(a);
+  await part('tools');
   await page.click('#remove-btn');
   await until(() => /No devices/.test(document.getElementById('device-list').textContent));
   await page.click('#toggle-removed');
@@ -314,9 +331,11 @@ test('the recovery code is shown for its own PC only, and says when it may not w
   const hash = await says(a, null);
   await page.goto(`${base}/admin/devices.html`);
   await open({ name: 'New PC' });
+  await part('tools');
   assert.deepEqual([await page.isDisabled('#recovery-btn'), await page.isVisible('#recovery-missing')], [true, true]);
 
   await open(a);
+  await part('tools');
   assert.deepEqual([await page.isDisabled('#recovery-btn'), await page.isVisible('#recovery-missing')], [false, false]);
   await page.click('#recovery-btn');
   await page.locator('#recovery-unconfirmed').waitFor({ state: 'visible' });
@@ -334,10 +353,12 @@ test('the recovery code is shown for its own PC only, and says when it may not w
   }
 
   // A slow answer does not show under the next PC.
+  await page.setViewportSize({ width: 1366, height: 900 });
   const late = await hold('POST', `/devices/${a.id}/recovery-code`);
   await page.click('#recovery-btn');
   await late.reached;
   await open(b);
+  await part('tools');
   await late.free();
   assert.equal(await page.isVisible('#recovery-code'), false);
 });
@@ -380,6 +401,7 @@ test('a partner sees the locked categories as on, and cannot turn them off', asy
 
   await page.goto(`${base}/admin/devices.html`);
   await open({ name: 'Study PC' });
+  await part('blocking');
   assert.deepEqual((await lockedIn('#cat-grid', 'arg')).sort(), [...LOCKED].sort());
   await page.locator('#cat-grid').scrollIntoViewIfNeeded();
   await shot('pc-locked');
@@ -393,6 +415,7 @@ test('a partner sees the locked categories as on, and cannot turn them off', asy
   await db.prepare('UPDATE devices SET settings = ? WHERE id = ?').bind(JSON.stringify({ categories: LOCKED.filter(c => c !== 'Drugs') }), id).run();
   await page.reload();
   await open({ name: 'Study PC' });
+  await part('blocking');
   assert.equal((await lockedIn('#cat-grid', 'arg')).length, 6);
   await page.locator('#cat-grid input[data-arg=Drugs]').evaluate(input => input.click());
   await until(() => document.querySelectorAll('#cat-grid .locked').length === 7);
@@ -537,7 +560,7 @@ test('an update asks exactly the PCs that were counted, and a failed one stays v
 
 test('every waiting request and report can be reached, oldest request first', async () => {
   const a = await pc('Study PC');
-  const add = (table, columns, rows) => db.batch(rows.map(values => db.prepare(`INSERT INTO ${table} (${columns}) VALUES (${values.map(() => '?').join()})`).bind(...values)));
+  const add = (table, columns, rows) => again(() => db.batch(rows.map(values => db.prepare(`INSERT OR IGNORE INTO ${table} (${columns}) VALUES (${values.map(() => '?').join()})`).bind(...values))));
   const at = i => new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString();
   await add('unblock_requests', 'id, device_id, domain, created_at', Array.from({ length: 57 }, (_, i) => [`${a.id}-q${i}`, a.id, `site${i}.example`, at(i)]));
   await add('problem_reports', 'id, device_id, kind, domain, created_at', Array.from({ length: 211 }, (_, i) => [`${a.id}-r${i}`, a.id, 'other', `report${i}.example`, at(i)]));
@@ -622,6 +645,7 @@ test('switches an old filter does not know cannot be turned on', async () => {
   const a = await pc('Study PC', {}, '0.4.0');
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
+  await part('blocking');
   assert.deepEqual([await page.isDisabled('#strict-udp'), await page.isDisabled('#allow-work-tools'), await page.isDisabled('#safe-search')], [true, true, false]);
   assert.match(await page.locator('label', { has: page.locator('#strict-udp') }).innerText(), /Needs filter version 0\.5\.0/);
 });
@@ -630,6 +654,7 @@ test('full internet block says what stops, and keeps the list of programs', asyn
   const a = await pc('Study PC');
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
+  await part('blocking');
   const settled = () => stored(a.id);
   const program = name => page.locator(`#program-choices input[data-arg="${name}"]`).evaluate(box => box.click());
 
@@ -696,6 +721,7 @@ test('presets keep the sites a person allowed, and say what changes', async () =
   const a = await pc('Study PC', { whitelisted_domains: ['nasa.gov', 'club.example'] });
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
+  await part('blocking');
   const choose = async name => {
     await page.click('[data-action=openPresets]');
     await page.click(`.preset[data-preset=${name}]`);
@@ -720,6 +746,7 @@ test('the bedtime hint says what the PC does in each mode', async () => {
   const a = await pc('Study PC');
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
+  await part('blocking');
   assert.match(await text('schedule-hint'), /still open/);
   await page.click('#site-mode [value=sites]');
   await page.click('[data-action=changeMode]');
@@ -730,6 +757,7 @@ test('the way sites open is chosen with the keyboard, says what it does, and cha
   const a = await pc('Study PC', { categories: LOCKED, whitelisted_domains: ['club.example'] });
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
+  await part('blocking');
   await page.locator('#site-mode input:checked').focus();
   await page.keyboard.press('ArrowUp');
   assert.match(await text('mode-effect'), /not allowed any kind yet, so only the 1 site on your list will open/);
@@ -775,6 +803,7 @@ test('a partner is not offered to allow a locked kind that is off', async () => 
     .bind(JSON.stringify({ mode: 'kinds', categories: LOCKED.filter(c => c !== 'Dating'), allowed_categories: ['News'] }), a.id).run();
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
+  await part('blocking');
   const choices = kind => page.locator(`#cat-grid select[data-arg=${kind}] option`).allTextContents();
   assert.deepEqual([await choices('Dating'), await choices('News')], [['Not chosen', 'Blocked'], ['Not chosen', 'Allowed', 'Blocked']]);
 });
@@ -783,6 +812,7 @@ test('a preset shows everything it sets, and every part can be changed before sa
   const a = await pc('Study PC', { whitelist_only: true, whitelisted_domains: ['club.example'] });
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
+  await part('blocking');
   await page.click('[data-action=openPresets]');
   const chosen = () => page.locator('#preset-box [name=mode]:checked').getAttribute('value');
   assert.equal(await chosen(), 'sites', 'settings from before there were modes');
@@ -820,6 +850,8 @@ test('a PC can be opened, changed and closed with the keyboard alone', async () 
   await name.focus();
   await page.keyboard.press('Enter');
   await until(() => document.activeElement.id === 'detail-name' && document.activeElement.textContent === 'Study PC');
+  await page.locator('#pc-tabs a[href="#blocking"]').focus();
+  await page.keyboard.press('Enter');
   await page.locator('[data-action=openPresets]').focus();
   await page.keyboard.press('Enter');
   for (let i = 0; i < 60; i++) {
@@ -846,4 +878,188 @@ test('no page is wider than a phone', async () => {
     if (name === 'devices') await open(a);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390, name);
   }
+});
+
+const TABS = ['overview', 'blocking', 'sites', 'hours', 'pin', 'activity', 'tools'];
+const shownTabs = () => page.locator('[data-tab]:visible').evaluateAll(all => all.map(tab => tab.dataset.tab));
+
+test('a PC has its own address for every tab, and Back goes the same way back', async () => {
+  const a = await pc('Study PC');
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  assert.deepEqual([await shownTabs(), await page.isVisible('#pc-list')], [['overview'], false]);
+  for (const tab of TABS) {
+    await part(tab);
+    await until(tab => !document.querySelector(`[data-tab=${tab}]`).hidden, tab);
+    assert.deepEqual(await shownTabs(), [tab]);
+    assert.deepEqual(await page.locator('#pc-tabs [aria-current=page]').evaluateAll(all => all.map(link => link.getAttribute('href'))), [`#${tab}`]);
+  }
+  assert.equal(new URL(page.url()).search + new URL(page.url()).hash, `?pc=${a.id}#tools`);
+  await page.reload();
+  await until(() => document.getElementById('detail-name').textContent === 'Study PC');
+  assert.deepEqual(await shownTabs(), ['tools']);
+  await page.goBack();
+  await until(() => !document.querySelector('[data-tab=activity]').hidden);
+  assert.equal(await text('detail-name'), 'Study PC');
+
+  // What is not a tab is the first one, and leaving takes the PC out of the address.
+  await page.goto(`${base}/admin/devices.html?pc=${a.id}#nothing`);
+  await until(() => document.getElementById('detail-name').textContent === 'Study PC');
+  assert.deepEqual(await shownTabs(), ['overview']);
+  await page.click('#all-pcs');
+  await page.locator('#device-list tr', { hasText: 'Study PC' }).waitFor();
+  assert.deepEqual([new URL(page.url()).search, await page.isVisible('#device-detail')], ['', false]);
+});
+
+test('Back from a PC shows the list, and Forward the PC again', async () => {
+  const a = await pc('Study PC');
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  await page.goBack();
+  await page.locator('#pc-list').waitFor();
+  assert.equal(await page.isVisible('#device-detail'), false);
+  await page.goForward();
+  await until(() => document.getElementById('detail-name').textContent === 'Study PC' && !document.getElementById('device-detail').inert);
+  assert.equal(await page.isVisible('#pc-list'), false);
+});
+
+test('what is typed stays when another tab is opened', async () => {
+  const a = await pc('Study PC');
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  await part('sites');
+  await page.fill('#wl-input', 'club.example');
+  await part('hours');
+  await part('sites');
+  assert.equal(await page.inputValue('#wl-input'), 'club.example');
+});
+
+test('the overview of a PC says what is set now, and what happened last', async () => {
+  const a = await pc('Study PC', { categories: LOCKED, blacklisted_domains: ['bad.example'], blocked_apps: ['<b>game</b>.exe'] });
+  await api('/devices/logs', { logs: Array.from({ length: 7 }, (_, i) => ({ event_type: 'blocked', details: JSON.stringify({ domain: `site${i}.example` }) })) }, a.token);
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  await until(() => document.querySelectorAll('#last-logs .badge').length === 5);
+  assert.match(await text('summary'), /Everything except what I block.*Gambling.*0 allowed, 1 blocked.*Internet all day.*<b>game<\/b>\.exe/s);
+  await part('sites');
+  await page.fill('#wl-input', 'club.example');
+  await page.click('[data-arg=whitelist][data-action=addDomain]');
+  await until(() => /club\.example/.test(document.getElementById('whitelist').textContent));
+  // Someone at the PC goes on meanwhile.
+  await api('/devices/logs', { logs: [{ event_type: 'blocked', details: '{"domain":"new.example"}' }] }, a.token);
+  await part('overview');
+  await until(() => /1 allowed, 1 blocked/.test(document.getElementById('summary').textContent) && /new\.example/.test(document.getElementById('last-logs').textContent));
+  await page.locator('#summary a', { hasText: 'Change' }).nth(2).click();
+  await until(() => !document.querySelector('[data-tab=hours]').hidden);
+  await part('activity');
+  assert.equal(await page.getAttribute('#all-activity', 'href'), `/admin/logs.html?pc=${a.id}`);
+});
+
+test('the pause is explained where the PIN is set, and the warning stays on every tab', async () => {
+  const a = await pc('Study PC', {}, '0.5.0');
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  await part('pin');
+  assert.match(await page.locator('[data-tab=pin]').innerText(), /needs a PIN that the person there does not have\. Pause the filter for them from this page, or give them the PIN\./);
+  assert.equal(await page.isVisible('#pause-btn'), true);
+  await part('blocking');
+  await flip('watch-only');
+  for (const tab of TABS) {
+    await part(tab);
+    await page.locator('#not-protected').waitFor({ state: 'visible' });
+  }
+});
+
+test('the hours form is in line, and its clock can be seen in both themes', async () => {
+  const a = await pc('Study PC');
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  await part('hours');
+  const middles = await page.locator('.schedule-add input[type=time], .schedule-add button').evaluateAll(all => all.map(el => { const box = el.getBoundingClientRect(); return box.top + box.height / 2; }));
+  assert.equal(middles.length, 3);
+  assert.ok(Math.max(...middles) - Math.min(...middles) <= 1, String(middles));
+  const scheme = theme => page.evaluate(theme => { document.documentElement.dataset.theme = theme; return getComputedStyle(document.getElementById('schedule-start')).colorScheme; }, theme);
+  assert.equal(await scheme('dark'), 'dark');
+  assert.notEqual(await scheme('light'), 'dark');
+});
+
+test('Full Internet Block comes first on its tab, and the overview says it is on', async () => {
+  const a = await pc('Study PC');
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  assert.doesNotMatch(await text('summary'), /Full Internet Block/);
+  await part('blocking');
+  assert.deepEqual((await page.locator('[data-tab=blocking] h3').allTextContents()).slice(0, 3), ['Full Internet Block', 'Presets', 'How sites open']);
+  await flip('full-block');
+  await quiet();
+  await part('overview');
+  await until(() => /^Full Internet Block is on/.test(document.querySelector('#summary strong').textContent));
+});
+
+test('every tab fits 1366 and 390 px, and a phone picks it from a list', async () => {
+  const a = await pc('A PC with quite a long name in the office on the second floor', { mode: 'kinds', categories: LOCKED, allowed_categories: ['News', 'Education'], inspect_https: true, full_block: true, allowed_programs: ['winword.exe', 'a-program-with-quite-a-long-name-from-the-office.exe'],
+    whitelisted_domains: [`${'long-'.repeat(11)}name.example`], blocked_apps: ['game.exe'], schedules: [{ days: [0, 1, 2, 3, 4], start: 1320, end: 360 }] });
+  await api('/devices/logs', { logs: [{ event_type: 'blocked', details: JSON.stringify({ domain: `${'long-'.repeat(11)}name.example`, category: 'Adult' }) }] }, a.token);
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  for (const width of [1366, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.waitForTimeout(400);
+    assert.deepEqual([await page.isVisible('#pc-tabs'), await page.isVisible('#pc-tab')], [width === 1366, width === 390]);
+    for (const tab of TABS) {
+      if (width === 390) await page.selectOption('#pc-tab', tab); else await part(tab);
+      await until(tab => !document.querySelector(`[data-tab=${tab}]`).hidden, tab);
+      await quiet();
+      assert.equal(await page.inputValue('#pc-tab'), tab);
+      // A card cuts off what is too wide, so the page itself stays narrow. A table scrolls in its own box.
+      assert.deepEqual(await page.evaluate(() => [document.documentElement.scrollWidth, [...document.querySelectorAll('.content *')]
+        .filter(el => el.getBoundingClientRect().right > innerWidth && !el.closest('.table-wrap thead')).map(el => el.outerHTML.slice(0, 80))]), [width, []], `${tab} ${width}`);
+      if (process.env.SHOTS) for (const theme of ['dark', 'light']) {
+        await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+        await page.screenshot({ path: `${process.env.SHOTS}/tab-${tab}-${width}-${theme}.png`, fullPage: true });
+      }
+    }
+  }
+});
+
+test('a database call is repeated once after a closed connection, and never after another error', async () => {
+  const fails = (...errors) => { const call = async () => { call.runs++; if (errors.length) throw errors.shift(); return 'done'; }; call.runs = 0; return call; };
+  const closed = () => new TypeError('fetch failed'), reset = () => Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+  for (const error of [closed, reset]) {
+    const call = fails(error());
+    assert.deepEqual([await again(call), call.runs], ['done', 2]);
+  }
+  const twice = fails(closed(), closed()), other = fails(new Error('D1_ERROR: no such table'));
+  await assert.rejects(again(twice), /fetch failed/);
+  await assert.rejects(again(other), /no such table/);
+  assert.deepEqual([twice.runs, other.runs], [2, 1]);
+});
+
+test('a super admin sees the name of the manager of a PC, not an account id', async () => {
+  const a = await pc('Study PC');
+  await db.prepare("UPDATE accounts SET name = ' ', email = 'casey.morgan.with.a.long.address@example.test' WHERE id = ?").bind(`m${count}`).run();
+  await db.prepare("INSERT INTO accounts (id, email, password_hash, name, status) VALUES ('managing-blake', 'managing-blake@example.test', 'x', 'Blake <b>Rivera</b>', 'approved')").run();
+  await db.prepare("INSERT INTO devices (id, device_id, name, managed_by) VALUES ('of-blake', 'of-blake', 'Office PC', 'managing-blake')").run();
+  await page.goto(`${base}/admin/devices.html`);
+  const cell = id => page.locator(`#device-list tr[data-arg="${id}"] td[data-role=super_admin]`);
+  await cell(a.id).waitFor({ state: 'attached' });
+  assert.equal(await cell(a.id).isVisible(), false, 'a partner has no such column');
+  await db.prepare("UPDATE accounts SET role = 'super_admin' WHERE id = ?").bind(`m${count}`).run();
+  for (const [width, height] of [[1366, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await page.reload();
+    await cell('of-blake').waitFor();
+    assert.deepEqual([await cell('of-blake').innerText(), await cell(a.id).innerText()], ['Blake <b>Rivera</b>', 'casey.morgan.with.a.long.address@example.test']);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    if (width === 390) await cell('of-blake').scrollIntoViewIfNeeded();
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/managed-by-${width}.png` });
+  }
+});
+
+test('setup tells the manager to keep the PIN', async () => {
+  await page.goto(`${base}/admin/setup.html`);
+  const hint = page.locator('.form-group:has(#device-pin) small');
+  await hint.waitFor();
+  assert.equal(await hint.innerText(), 'Pauses the filter at the PC. The person there does not have it; they ask you for a pause.');
+  await shot('setup-pin');
 });

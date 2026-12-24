@@ -833,6 +833,7 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 - **Lists:** filtered and cut into pages on the server. The header `X-Total-Count` gives the number of matching rows, for the page buttons.
 - **Saving settings:** one save at a time, each tied to the PC it was started for. An answer for a PC that is no longer open is thrown away. What the server refuses does not stay on the page.
 - **Status of a PC:** built only from what the PC reported: applied revision, pause, and problems (`settings_not_saved`, `lists`, `pages`, `firewall`). A pause that was asked for and one that the PC confirmed look different.
+- **Page of a PC:** `devices.html?pc=<id>#<tab>` opens one PC at one tab: `overview`, `blocking`, `sites`, `hours`, `pin`, `activity` or `tools`. Without a known tab it is `overview`, without `pc` it is the list. The tabs are plain links; `followAddress()` in `devices.js` shows what the address names. A new section goes inside the `<div data-tab="...">` of its tab.
 - **Tests:** `workers/test/browser.test.mjs` opens the real pages in Chrome against the real Worker and database, holds answers back and reorders them, and checks what was stored. `workers/test/dashboard.test.mjs` runs the page scripts with a small stand-in for the browser, which finds only elements that exist in the page.
 
 ### Endpoints
@@ -855,7 +856,7 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 | `GET` | `/api/dashboard/blocked?edges=t0,t1,…` | Session | Blocked lookups for each PC between the given times (seconds, at most 32 times and 31 days), the ten most blocked sites, and the numbers per category |
 | `GET` | `/api/logs` | Session | Activity, newest first. Filters: `device_id`, `event_type` and `category` (several, separated by commas), `q` (part of a site or program), `from`, `before`; also `limit`, `offset`, and `count=0` to leave the total out. Without `from` it is the last 30 days; at most 31 days. `X-Total-Count` stops at 10,001 |
 | `GET` | `/api/logs/export` | Session | The newest 5,000 matches with the same filters |
-| `GET` | `/api/devices` | Session | List user's devices, without their settings. `limit`, `offset`, and `removed=1` for removed ones. `X-Total-Count` gives the number of all |
+| `GET` | `/api/devices` | Session | List user's devices, without their settings. `limit`, `offset`, and `removed=1` for removed ones. `X-Total-Count` gives the number of all. Only a super admin also gets `manager`, the name of the account that manages the PC, or its email address if it has no name |
 | `POST` | `/api/devices` | Session | Create device → returns activation_key. Takes the name, settings, PIN and longest pause together. The same `request_id` again gives the same device |
 | `POST` | `/api/devices/activate` | None | Installer activates with key and its own `device_token` → gets device_id, account_id and device_token |
 | `GET` | `/api/devices/{id}` | Session | Get device details. `settings_revision` identifies the settings in the answer |

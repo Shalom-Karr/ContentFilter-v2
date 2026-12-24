@@ -850,3 +850,13 @@ test('one PC cannot flood the server with requests or events', async () => {
   const { n } = await db.prepare('SELECT MAX(LENGTH(details)) AS n FROM activity_log WHERE device_id = ?').bind(d.id).first();
   assert.equal(n, 4000);
 });
+
+test('only a super admin is told who manages a PC: the name, or the email address without one', async () => {
+  const d = await newDevice('managed');
+  const seen = async who => (await call('GET', '/devices?limit=200', as(who))).body.find(row => row.id === d.id);
+  assert.deepEqual([(await seen('chief')).manager, (await seen('chief')).managed_by], ['owner', 'owner']);
+  assert.equal('manager' in await seen('owner'), false);
+  await db.prepare("UPDATE accounts SET name = ' ' WHERE id = 'owner'").run();
+  assert.equal((await seen('chief')).manager, 'owner@example.test');
+  await db.prepare("UPDATE accounts SET name = 'owner' WHERE id = 'owner'").run();
+});

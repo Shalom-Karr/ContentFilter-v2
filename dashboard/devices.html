@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="/admin/style.css">
 <style>
 .detail-section h4{font-size:.875rem;font-weight:600;margin:1rem 0 .5rem}
-.schedule-add{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.75rem;margin-top:.75rem;font-size:.875rem}
+.schedule-add{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;margin-top:.75rem;font-size:.875rem}
 .schedule-add fieldset{border:0;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:.25rem .75rem;width:100%}
 .schedule-add fieldset label{display:inline-flex;align-items:center;gap:.375rem;min-height:44px}
 .schedule-add .form-input{width:auto}
@@ -22,6 +22,7 @@
 <div class="layout">
   <div class="main">
     <div class="content">
+      <div id="pc-list">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem;margin-bottom:1rem">
         <h2 class="page-title" style="margin-bottom:0">Devices</h2>
         <div style="display:flex;gap:.5rem;flex-wrap:wrap">
@@ -44,22 +45,20 @@
       </div>
       <div class="pagination" id="device-pagination"></div>
       <button class="link-btn" id="toggle-removed" data-action="toggleRemoved" aria-pressed="false">Show removed PCs</button>
+      </div>
 
-      <!-- Device detail panel -->
+      <!-- One PC, in tabs. The part after # in the address names the tab. -->
+      <button class="link-btn" id="all-pcs" data-action="closeDetail" hidden>&lsaquo; All PCs</button>
       <div id="device-detail" class="detail-panel" style="display:none">
         <div class="detail-section" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem">
           <div>
             <h3 id="detail-name" tabindex="-1" style="margin-bottom:.25rem"></h3>
             <span id="detail-id" style="font-size:.8125rem;color:var(--text-muted);font-family:monospace"></span>
           </div>
-          <div style="display:flex;gap:.5rem">
-            <button class="btn btn-outline btn-sm" data-action="closeDetail">Close</button>
-            <button class="btn btn-danger btn-sm" id="remove-btn" data-action="removeDevice">Remove Device</button>
-          </div>
         </div>
 
         <div class="detail-section not-protected" id="removed-note" style="display:none">
-          <div><strong>Removed from your list</strong><p>The filter stays on this PC and keeps blocking until it is uninstalled there. Its uninstall code is further down this page.</p></div>
+          <div><strong>Removed from your list</strong><p>The filter stays on this PC and keeps blocking until it is uninstalled there. Its uninstall code is under Tools.</p></div>
           <div style="display:flex;flex-wrap:wrap;gap:.5rem">
             <button class="btn btn-primary" data-action="restoreDevice">Put back in the list</button>
             <button class="btn btn-outline" data-action="deleteForever">Delete for good</button>
@@ -70,7 +69,6 @@
           <div role="status">
             <div><span class="badge" id="filter-state"></span> <span class="badge badge-blue" id="full-block-state" style="display:none"></span></div>
             <div id="policy-state" style="font-size:.8125rem;color:var(--text-muted);margin-top:.375rem"></div>
-            <div id="version-row" style="font-size:.8125rem;color:var(--text-muted);margin-top:.375rem"><span id="agent-version"></span> <button class="btn btn-outline btn-sm" id="update-btn" data-action="checkForUpdates">Check for updates</button></div>
           </div>
           <div id="pause-controls" style="display:flex;align-items:center;gap:.5rem">
             <label for="pause-length" style="font-size:.875rem">Pause for</label>
@@ -90,12 +88,50 @@
           <button class="btn btn-primary" id="watch-only-end" data-action="endWatchOnly">Turn blocking back on</button>
         </div>
 
+        <nav class="tabs" id="pc-tabs" aria-label="Parts of this PC">
+          <a class="tab-btn" href="#overview">Overview</a>
+          <a class="tab-btn" href="#blocking">Blocking</a>
+          <a class="tab-btn" href="#sites">Sites</a>
+          <a class="tab-btn" href="#hours">Hours</a>
+          <a class="tab-btn" href="#pin">Pause and PIN</a>
+          <a class="tab-btn" href="#activity">Activity</a>
+          <a class="tab-btn" href="#tools">Tools</a>
+        </nav>
+        <select class="form-input" id="pc-tab" aria-label="Part of this PC" data-action="chooseTab">
+          <option value="overview">Overview</option>
+          <option value="blocking">Blocking</option>
+          <option value="sites">Sites</option>
+          <option value="hours">Hours</option>
+          <option value="pin">Pause and PIN</option>
+          <option value="activity">Activity</option>
+          <option value="tools">Tools</option>
+        </select>
+
+        <div data-tab="overview" hidden>
         <div class="detail-section">
-          <h3>Presets</h3>
-          <p class="hint">Fill in how sites open, the kinds of sites, safe search, your list and the hours for a child, teen, adult or work PC. You see every setting before it is saved.</p>
-          <button class="btn btn-outline btn-sm" data-action="openPresets">Choose a preset</button>
+          <h3>What it blocks</h3>
+          <div class="summary" id="summary"></div>
         </div>
 
+        <div class="detail-section">
+          <h3>Last entries</h3>
+          <div class="table-wrap">
+            <table class="stack-table">
+              <thead><tr><th>Time</th><th>Event</th><th>Details</th></tr></thead>
+              <tbody id="last-logs"></tbody>
+            </table>
+          </div>
+          <a href="#activity">See more activity</a>
+        </div>
+
+        <div class="detail-section">
+          <h3>Filter version</h3>
+          <p class="hint" id="no-version">The filter is not installed on this PC yet.</p>
+            <div id="version-row" style="font-size:.8125rem;color:var(--text-muted)"><span id="agent-version"></span> <button class="btn btn-outline btn-sm" id="update-btn" data-action="checkForUpdates">Check for updates</button></div>
+        </div>
+        </div>
+
+        <div data-tab="blocking" hidden>
         <div class="detail-section">
           <h3>Full Internet Block</h3>
           <label class="toggle rule"><input type="checkbox" id="full-block" data-action="toggleFullBlock"><span class="toggle-track"></span>
@@ -111,6 +147,12 @@
               <button class="btn btn-primary btn-sm">Allow program</button>
             </form>
           </details>
+        </div>
+
+        <div class="detail-section">
+          <h3>Presets</h3>
+          <p class="hint">Fill in how sites open, the kinds of sites, safe search, your list and the hours for a child, teen, adult or work PC. You see every setting before it is saved.</p>
+          <button class="btn btn-outline btn-sm" data-action="openPresets">Choose a preset</button>
         </div>
 
         <div class="detail-section">
@@ -141,41 +183,6 @@
         </div>
 
         <div class="detail-section">
-          <h3>Web page checking</h3>
-          <label class="toggle rule"><input type="checkbox" id="inspect-https" data-action="toggleInspection"><span class="toggle-track"></span>
-            <span><strong>Check pages inside secure sites</strong><small>Needed to block a single page or a type of file. The filter opens secure pages in Chrome, Edge, Firefox and similar browsers on this PC. Banking, government and other private sites are not read, and page content is not saved. The PC's tray menu says this is on.</small></span></label>
-          <div id="inspect-rules" style="display:none">
-            <h4>Blocked files</h4>
-            <div class="cat-grid" id="file-kinds"></div>
-            <h4>Blocked pages</h4>
-            <div class="domain-list" id="blocked-pages"></div>
-            <form class="domain-add" data-action="addPage">
-              <input type="text" class="form-input" id="page-input" placeholder="example.com/games" aria-label="Page address" required>
-              <button class="btn btn-primary btn-sm">Block page</button>
-            </form>
-            <h4>Private sites</h4>
-            <p class="hint">Never read, in addition to the built-in list.</p>
-            <div class="domain-list" id="private-sites"></div>
-            <form class="domain-add" data-action="addPrivateSite">
-              <input type="text" class="form-input" id="private-input" placeholder="myclinic.com" aria-label="Private site" required>
-              <button class="btn btn-primary btn-sm">Add site</button>
-            </form>
-          </div>
-        </div>
-
-        <div class="detail-section">
-          <h3>No-internet hours</h3>
-          <p class="hint"><span id="schedule-hint"></span> Times use your time zone: <span id="time-zone"></span>.</p>
-          <div class="domain-list" id="schedules"></div>
-          <form class="schedule-add" data-action="addSchedule">
-            <fieldset id="schedule-days"><legend>Starting on</legend></fieldset>
-            <label>From <input type="time" class="form-input" id="schedule-start" value="22:00" required></label>
-            <label>Until <input type="time" class="form-input" id="schedule-end" value="06:00" required></label>
-            <button class="btn btn-primary btn-sm">Add hours</button>
-          </form>
-        </div>
-
-        <div class="detail-section">
           <h3>Blocked apps</h3>
           <p class="hint">Enter the program's file name, for example discord.exe. It is closed whenever someone opens it.</p>
           <div class="domain-list" id="blocked-apps"></div>
@@ -184,25 +191,9 @@
             <button class="btn btn-primary btn-sm">Block app</button>
           </form>
         </div>
-
-        <div class="detail-section">
-          <h3>PIN Management</h3>
-          <div class="form-row">
-            <div class="form-group">
-              <label>Set / Change PIN</label>
-              <input type="password" class="form-input" id="pin-input" placeholder="4-8 digit PIN" maxlength="8" inputmode="numeric" autocomplete="off" aria-label="New PIN">
-            </div>
-            <div class="form-group">
-              <label for="pause-duration">Longest pause in minutes (0 to 1440, 0 means no pausing)</label>
-              <input type="number" class="form-input" id="pause-duration" min="0" max="1440" value="15">
-            </div>
-          </div>
-          <div style="margin-top:.5rem;display:flex;flex-wrap:wrap;gap:.75rem" id="pin-permissions">
-            <label class="toggle"><input type="checkbox" id="perm-pause"><span class="toggle-track"></span> Allow pause</label>
-          </div>
-          <button class="btn btn-primary btn-sm" style="margin-top:.75rem" data-action="savePin">Save PIN Settings</button>
         </div>
 
+        <div data-tab="sites" hidden>
         <div class="detail-section">
           <h3>Whitelist</h3>
           <p class="hint">Your list: these sites open in every mode.</p>
@@ -224,6 +215,79 @@
           </div>
         </div>
 
+        <div class="detail-section">
+          <h3>Web page checking</h3>
+          <label class="toggle rule"><input type="checkbox" id="inspect-https" data-action="toggleInspection"><span class="toggle-track"></span>
+            <span><strong>Check pages inside secure sites</strong><small>Needed to block a single page or a type of file. The filter opens secure pages in Chrome, Edge, Firefox and similar browsers on this PC. Banking, government and other private sites are not read, and page content is not saved. The PC's tray menu says this is on.</small></span></label>
+          <div id="inspect-rules" style="display:none">
+            <h4>Blocked files</h4>
+            <div class="cat-grid" id="file-kinds"></div>
+            <h4>Blocked pages</h4>
+            <div class="domain-list" id="blocked-pages"></div>
+            <form class="domain-add" data-action="addPage">
+              <input type="text" class="form-input" id="page-input" placeholder="example.com/games" aria-label="Page address" required>
+              <button class="btn btn-primary btn-sm">Block page</button>
+            </form>
+            <h4>Private sites</h4>
+            <p class="hint">Never read, in addition to the built-in list.</p>
+            <div class="domain-list" id="private-sites"></div>
+            <form class="domain-add" data-action="addPrivateSite">
+              <input type="text" class="form-input" id="private-input" placeholder="myclinic.com" aria-label="Private site" required>
+              <button class="btn btn-primary btn-sm">Add site</button>
+            </form>
+          </div>
+        </div>
+        </div>
+
+        <div data-tab="hours" hidden>
+        <div class="detail-section">
+          <h3>No-internet hours</h3>
+          <p class="hint"><span id="schedule-hint"></span> Times use your time zone: <span id="time-zone"></span>.</p>
+          <div class="domain-list" id="schedules"></div>
+          <form class="schedule-add" data-action="addSchedule">
+            <fieldset id="schedule-days"><legend>Starting on</legend></fieldset>
+            <label>From <input type="time" class="form-input" id="schedule-start" value="22:00" required></label>
+            <label>Until <input type="time" class="form-input" id="schedule-end" value="06:00" required></label>
+            <button class="btn btn-primary btn-sm">Add hours</button>
+          </form>
+        </div>
+        </div>
+
+        <div data-tab="pin" hidden>
+        <div class="detail-section">
+          <h3>PIN Management</h3>
+          <p class="hint">Pausing at the PC needs a PIN that the person there does not have. Pause the filter for them from this page, or give them the PIN.</p>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Set / Change PIN</label>
+              <input type="password" class="form-input" id="pin-input" placeholder="4-8 digit PIN" maxlength="8" inputmode="numeric" autocomplete="off" aria-label="New PIN">
+            </div>
+            <div class="form-group">
+              <label for="pause-duration">Longest pause in minutes (0 to 1440, 0 means no pausing)</label>
+              <input type="number" class="form-input" id="pause-duration" min="0" max="1440" value="15">
+            </div>
+          </div>
+          <div style="margin-top:.5rem;display:flex;flex-wrap:wrap;gap:.75rem" id="pin-permissions">
+            <label class="toggle"><input type="checkbox" id="perm-pause"><span class="toggle-track"></span> Allow pause</label>
+          </div>
+          <button class="btn btn-primary btn-sm" style="margin-top:.75rem" data-action="savePin">Save PIN Settings</button>
+        </div>
+        </div>
+
+        <div data-tab="activity" hidden>
+        <div class="detail-section">
+          <h3>Device Activity</h3>
+          <div class="table-wrap">
+            <table class="stack-table">
+              <thead><tr><th>Time</th><th>Event</th><th>Details</th></tr></thead>
+              <tbody id="device-logs"><tr class="loading-row"><td colspan="3"><span class="spinner"></span></td></tr></tbody>
+            </table>
+          </div>
+          <a id="all-activity" href="/admin/logs.html">Search all activity of this PC</a>
+        </div>
+        </div>
+
+        <div data-tab="tools" hidden>
         <div class="detail-section">
           <h3>Remote console</h3>
           <p class="hint">Runs on this PC and shows the answer here. The first answer can take 30 seconds. Every command is recorded in the audit log.</p>
@@ -255,14 +319,11 @@
           <p class="hint" id="recovery-unconfirmed" hidden>This PC has not said yet that it has this code. It may not work there.</p></div>
         </div>
 
-        <div class="detail-section">
-          <h3>Device Activity</h3>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>Time</th><th>Event</th><th>Details</th></tr></thead>
-              <tbody id="device-logs"><tr class="loading-row"><td colspan="3"><span class="spinner"></span></td></tr></tbody>
-            </table>
-          </div>
+        <div class="detail-section" id="remove-part">
+          <h3>Remove this PC</h3>
+          <p class="hint">Takes this PC off your list. The filter stays on it until someone uninstalls it there.</p>
+          <button class="btn btn-danger btn-sm" id="remove-btn" data-action="removeDevice">Remove Device</button>
+        </div>
         </div>
       </div>
     </div>

@@ -21,7 +21,7 @@ const isOpen = device => currentDevice?.id === device.id;
 registerActions({
   updateMany, closeDetail, removeDevice, restoreDevice, deleteForever, toggleRemoved, blockAgain, checkForUpdates, pauseFilter, resumeFilter, openPresets, savePreset, savePin,
   getUninstallCode, showRecoveryCode, addDevice, copyActivationKey, addPage, addPrivateSite, addSchedule, addApp, runTypedCommand,
-  runCommand, selectDevice, addDomain, toggleCategory, chooseMode, changeMode, keepMode, toggleFileKind, removeDomain, removePage, removePrivateSite,
+  runCommand, selectDevice: openPc, chooseTab, addDomain, toggleCategory, chooseMode, changeMode, keepMode, toggleFileKind, removeDomain, removePage, removePrivateSite,
   removeSchedule, removeApp, pick, pickAll,
   toggleSetting: (key, { checked: on }) => saveSettings(() => ({ [key]: on })),
   toggleInspection: (_, { checked: on }) => changeInspection(() => ({ inspect_https: on })),
@@ -33,9 +33,40 @@ registerActions({
 (async () => {
   if (!await initPage('Devices')) return;
   loadDevices();
-  const pc = new URLSearchParams(location.search).get('pc');
-  if (pc) selectDevice(encodeURIComponent(pc));
+  followAddress();
+  window.onpopstate = followAddress;
 })();
+
+/** Shows what the address names: the list, or one tab of one PC. */
+function followAddress() {
+  const pc = new URLSearchParams(location.search).get('pc');
+  if (!pc) return closeDetail();
+  showTab(location.hash.slice(1));
+  if (currentDevice?.id !== pc) return selectDevice(encodeURIComponent(pc));
+}
+
+function openPc(id) {
+  history.pushState(null, '', `?pc=${encodeURIComponent(id)}`);
+  showTab('overview');
+  return selectDevice(id);
+}
+
+function chooseTab(_, select) { location.hash = select.value; }
+
+function showTab(name) {
+  const tabs = [...document.querySelectorAll('[data-tab]')];
+  if (!tabs.some(tab => tab.dataset.tab === name)) name = 'overview';
+  tabs.forEach(tab => { tab.hidden = tab.dataset.tab !== name; });
+  document.querySelectorAll('#pc-tabs a').forEach(link => {
+    const on = link.hash === `#${name}`;
+    link.classList.toggle('active', on);
+    on ? link.setAttribute('aria-current', 'page') : link.removeAttribute('aria-current');
+  });
+  document.getElementById('pc-tab').value = name;
+  if (!currentDevice) return;
+  if (name === 'overview') renderSummary();
+  if (name === 'overview' || name === 'activity') loadDeviceLogs(currentDevice.id);
+}
 
 async function loadDevices() {
   const request = ++listRequest;
@@ -72,7 +103,7 @@ function renderDevices() {
       <td><span class="badge ${online ? 'badge-green' : 'badge-muted'}">${online ? 'Online' : 'Offline'}</span>${d.watch_only || d.unprotected ? ' <span class="badge badge-red">Not protected</span>' : ''}${d.full_block ? ' <span class="badge badge-blue">Full Internet Block</span>' : ''}</td>
       <td>${escapeHtml(d.agent_version || 'Not installed')}<br><small style="color:var(--text-muted)" title="${escapeHtml(d.update_state?.details)}">${escapeHtml(updateStatus(d))}</small></td>
       <td style="font-family:monospace;font-size:.8125rem">${escapeHtml(truncate(d.device_id || d.id, 16))}</td>
-      <td data-role="super_admin">${escapeHtml(d.managed_by || '--')}</td>
+      <td data-role="super_admin">${escapeHtml(d.manager || d.managed_by || '--')}</td>
       <td>${d.last_heartbeat ? timeAgo(d.last_heartbeat) : 'Never'}</td>
     </tr>`;
   }).join('') || `<tr><td colspan="7" class="empty-state">${showRemoved ? 'No removed PCs' : 'No devices registered'}</td></tr>`;
@@ -173,11 +204,11 @@ function renderDeviceState(d) {
   badge.textContent = name;
   document.getElementById('policy-state').textContent = text;
   document.getElementById('removed-note').style.display = d.removed_at ? '' : 'none';
-  document.getElementById('remove-btn').style.display = d.removed_at ? 'none' : '';
+  document.getElementById('remove-part').style.display = d.removed_at ? 'none' : '';
   document.getElementById('not-protected').style.display = watching ? '' : 'none';
   document.getElementById('not-protected-text').textContent =
     !wanted ? 'Watch-only mode was turned off. This PC has not confirmed yet that it blocks again.'
-    : d.unprotected ? 'Watch-only mode is on. Nothing is blocked. Sites and programs that would have been blocked are listed under Device Activity.'
+    : d.unprotected ? 'Watch-only mode is on. Nothing is blocked. Sites and programs that would have been blocked are listed under Activity.'
     : 'Watch-only mode is turned on, but this PC has not confirmed it yet.';
   document.getElementById('watch-only-end').style.display = wanted ? '' : 'none';
   // Older versions do not know this mode and would keep blocking while this page says otherwise.
@@ -198,6 +229,7 @@ function renderDeviceState(d) {
   document.getElementById('recovery-btn').disabled = !d.recovery_ready;
   renderFullBlock(d);
   document.getElementById('version-row').style.display = d.agent_version ? '' : 'none';
+  document.getElementById('no-version').hidden = !!d.agent_version;
   document.getElementById('agent-version').textContent = `Filter version ${d.agent_version}`;
   document.getElementById('pause-controls').style.display = paused || watching || !d.last_heartbeat ? 'none' : 'flex';
   document.getElementById('resume-btn').style.display = paused ? '' : 'none';
@@ -254,6 +286,7 @@ function parsePinPerms(d) {
   try { return typeof d.pin_permissions === 'string' ? JSON.parse(d.pin_permissions) : (d.pin_permissions || []); } catch { return []; }
 }
 
+const LOG_TABLES = ['last-logs', 'device-logs'];
 const DRAFTS = ['program-input', 'pin-input', 'wl-input', 'bl-input', 'page-input', 'private-input', 'app-input', 'console-input'];
 
 /** Empties everything that belongs to one PC, so nothing of it shows or is saved under another name. */
@@ -266,7 +299,7 @@ function clearDetail() {
   }
   document.getElementById('recovery-unconfirmed').hidden = true;
   document.getElementById('full-block-programs').open = false;
-  document.getElementById('device-logs').innerHTML = '<tr class="loading-row"><td colspan="3"><span class="spinner"></span></td></tr>';
+  for (const id of LOG_TABLES) document.getElementById(id).innerHTML = '<tr class="loading-row"><td colspan="3"><span class="spinner"></span></td></tr>';
   const output = document.getElementById('console-output');
   output.textContent = '';
   delete output.dataset.shown;
@@ -284,7 +317,9 @@ async function selectDevice(id) {
   }
   panel.style.display = 'block';
   panel.inert = true;
-  panel.scrollIntoView({ behavior: 'smooth' });
+  document.getElementById('pc-list').hidden = true;
+  document.getElementById('all-pcs').hidden = false;
+  document.documentElement.scrollTop = 0;
   let d;
   try { d = await API.get(`/devices/${id}`); } catch (e) {
     if (mine !== selection) return;
@@ -299,6 +334,7 @@ async function selectDevice(id) {
   name.textContent = d.name || 'Unnamed Device';
   name.focus({ preventScroll: true });
   document.getElementById('detail-id').textContent = d.device_id || d.id;
+  document.getElementById('all-activity').href = `/admin/logs.html?pc=${encodeURIComponent(d.id)}`;
   document.getElementById('pause-duration').value = d.max_pause_minutes || 0;
   document.getElementById('perm-pause').checked = parsePinPerms(d).includes('pause');
   document.getElementById('schedule-days').innerHTML = '<legend>Starting on</legend>' +
@@ -332,6 +368,23 @@ function renderSettings() {
   renderPrograms(settings);
   if (settings.full_block === true) document.getElementById('full-block-programs').open = true;
   renderDomains();
+  renderSummary();
+}
+
+/** What the open PC blocks, in a few lines that lead to the tab where it is changed. */
+function renderSummary() {
+  const settings = parseSettings(currentDevice), mode = modeOf(settings);
+  const names = key => (settings[key] || []).map(id => CATEGORIES[id] || id).join(', ');
+  const search = `Safe search is ${settings.safe_search === false ? 'off' : 'on'}`;
+  const hours = (settings.schedules || []).map(scheduleText), apps = settings.blocked_apps || [];
+  const sites = (settings.whitelisted_domains || []).length + (currentDevice.approved_sites || []).length;
+  document.getElementById('summary').innerHTML = [
+    ...(settings.full_block === true ? [['blocking', 'Full Internet Block is on', 'No website opens. The rest applies when you turn it off.']] : []),
+    ['blocking', MODES[mode].name, mode === 'sites' ? search : `${search}. ${mode === 'kinds' ? `Allowed kinds: ${names('allowed_categories') || 'none'}` : `Blocked kinds: ${names('categories') || 'none'}`}`],
+    ['sites', 'Your sites', `${sites} allowed, ${(settings.blacklisted_domains || []).length} blocked`],
+    ['hours', hours.length ? 'No-internet hours' : 'Internet all day', hours.join('. ')],
+    ...(apps.length ? [['blocking', 'Blocked apps', apps.join(', ')]] : []),
+  ].map(([tab, title, text]) => `<div class="summary-row"><span><strong>${title}</strong><small>${escapeHtml(text)}</small></span><a class="btn btn-outline btn-sm" href="#${tab}" aria-label="Change: ${title}">Change</a></div>`).join('');
 }
 
 /** Must say what is_blocked() in agent/src/dns/blocklist.rs does. */
@@ -347,6 +400,10 @@ function closeDetail() {
   currentDevice = null;
   clearDetail();
   document.getElementById('device-detail').style.display = 'none';
+  document.getElementById('pc-list').hidden = false;
+  document.getElementById('all-pcs').hidden = true;
+  // Replaced, not added, so Back never leads to a PC that could not be opened.
+  if (location.search) history.replaceState(null, '', location.pathname);
   document.querySelector(`#device-list button[data-arg="${id}"]`)?.focus();
 }
 
@@ -583,11 +640,13 @@ function addPrivateSite() {
   return addTo('private_sites', input, site);
 }
 
+function scheduleText(s) {
+  const days = s.days.length === 7 ? 'Every day' : s.days.map(d => DAYS[d]).join(', ');
+  return `${days}: ${clock(s.start)} until ${clock(s.end)}${s.end < s.start ? ' the next morning' : ''}`;
+}
+
 function renderSchedules(list) {
-  renderRows('schedules', list.map(s => {
-    const days = s.days.length === 7 ? 'Every day' : s.days.map(d => DAYS[d]).join(', ');
-    return `${days}: ${clock(s.start)} until ${clock(s.end)}${s.end < s.start ? ' the next morning' : ''}`;
-  }), 'No hours set. The internet is on all day.', 'data-action="removeSchedule"');
+  renderRows('schedules', list.map(scheduleText), 'No hours set. The internet is on all day.', 'data-action="removeSchedule"');
 }
 
 async function addSchedule() {
@@ -809,22 +868,20 @@ async function loadDeviceLogs(id) {
     const logs = await API.get(`/devices/${id}/logs?limit=15`);
     if (mine !== selection) return;
     const list = Array.isArray(logs) ? logs : (logs.items || []);
-    const tbody = document.getElementById('device-logs');
-    if (!list.length) {
-      tbody.innerHTML = '<tr><td colspan="3" class="empty-state">No activity</td></tr>';
-      return;
-    }
-    tbody.innerHTML = list.map(l => {
+    const rows = list.map(l => {
       const badge = l.event_type === 'blocked' ? 'badge-red' : l.event_type === 'allowed' ? 'badge-green' : 'badge-muted';
       return `<tr>
         <td>${timeAgo(l.created_at)}</td>
         <td><span class="badge ${badge}">${escapeHtml(eventName(l.event_type))}</span></td>
         <td>${escapeHtml(eventDetails(l.details))}</td>
       </tr>`;
-    }).join('');
+    });
+    LOG_TABLES.forEach((table, i) => {
+      document.getElementById(table).innerHTML = rows.slice(0, i ? undefined : 5).join('') || '<tr><td colspan="3" class="empty-state">No activity</td></tr>';
+    });
   } catch {
     if (mine !== selection) return;
-    document.getElementById('device-logs').innerHTML = '<tr><td colspan="3" class="empty-state">Failed to load</td></tr>';
+    for (const table of LOG_TABLES) document.getElementById(table).innerHTML = '<tr><td colspan="3" class="empty-state">Failed to load</td></tr>';
   }
 }
 

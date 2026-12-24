@@ -189,7 +189,7 @@ ContentFilter-v2/
 │   ├── register.html                   # IT Partner registration
 │   ├── awaiting.html                   # Pending approval page
 │   ├── index.html                      # Dashboard overview
-│   ├── devices.html                    # Device management + PIN config
+│   ├── devices.html                    # List of PCs, and the page of one PC in tabs
 │   ├── partners.html                   # IT Partner approval (admin only)
 │   ├── logs.html                       # Filterable activity logs
 │   ├── unblock-requests.html           # Unblock request review

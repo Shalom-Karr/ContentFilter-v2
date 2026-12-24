@@ -364,3 +364,22 @@ th.number,td.number{text-align:right}
   .stack-table td:nth-child(4){flex-basis:100%;overflow-wrap:anywhere}
   .stack-table td:empty{display:none}
 }
+
+/* One PC in tabs */
+#all-pcs{margin-bottom:.75rem}
+#all-pcs+.detail-panel{margin-top:0}
+#pc-tabs{margin:0;padding:.5rem .75rem 0}
+#pc-tabs a{text-decoration:none}
+#pc-tab{display:none}
+:root:not([data-theme=light]) .schedule-add input{color-scheme:dark}
+.summary-row{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.625rem 0;border-bottom:1px solid var(--border);font-size:.875rem}
+.summary-row:last-child{border-bottom:0}
+.summary-row span{min-width:0;overflow-wrap:anywhere}
+.summary-row small{display:block;color:var(--text-muted);font-size:.8125rem}
+[data-tab]>.detail-section>.table-wrap+a{display:inline-block;padding:.75rem 0 0;font-size:.875rem}
+@media(max-width:768px){
+  #pc-tabs{display:none}
+  .detail-panel .stack-table td:nth-child(3){flex-basis:100%;overflow-wrap:anywhere}
+  .detail-panel .stack-table tr{padding-left:0!important;padding-right:0!important}
+  #pc-tab{display:block;width:calc(100% - 2.5rem);margin:1rem 1.25rem}
+}

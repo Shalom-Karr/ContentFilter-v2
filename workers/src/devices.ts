@@ -75,9 +75,10 @@ export async function listDevices(request: Request, env: Env): Promise<Response>
     where += ' AND managed_by = ?';
     params.push(account.id);
   }
+  const manager = account.role === 'super_admin' ? "(SELECT COALESCE(NULLIF(TRIM(name), ''), email) FROM accounts WHERE id = managed_by) AS manager," : '';
   const devices = await queryAll<Device & { watch_only: number; full_block: number }>(
     env.DB,
-    `SELECT id, device_id, name, managed_by, agent_version, last_heartbeat, update_state, unprotected, removed_at, created_at,
+    `SELECT id, device_id, name, managed_by, ${manager} agent_version, last_heartbeat, update_state, unprotected, removed_at, created_at,
        json_extract(settings, '$.full_block') = 1 AS full_block,
        json_extract(settings, '$.watch_only') = 1 AS watch_only, json_extract(settings, '$.update_requested') AS update_requested
      FROM devices WHERE ${where} ORDER BY created_at DESC, id LIMIT ? OFFSET ?`,
