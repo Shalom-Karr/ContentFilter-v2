@@ -146,6 +146,32 @@ Windows 11 VM, test key, local test server. Saved output: private repo, `tests/v
 
 The VM itself stood still twice for minutes, seen from outside: its processor did not move and the picture did not change. A first try of the broken update proved nothing because of that and was repeated.
 
+### Run L: the window, updates, and removal with a recovery code (2026-12-23 and 24, build 86d7ef4)
+
+Windows 11 VM, test key, local test server. Saved output: private repo, `tests/vm/results/2026-12-24-86d7ef4/`. This is not the release build.
+
+- **Window:** status, the pause form, asking for a site and checking for updates worked. Pausing was refused without a PIN and worked with it. The request reached the server.
+- **PIN lock:** after too many wrong tries the right PIN was refused, and it was accepted once the lock was over.
+- **A broken update** (0.5.1, whose agent never answers), measured by a standard user: new lookups failed for 67.1 seconds in one stretch and 2.4 seconds before it. 0.5.0 came back and the dashboard said so. **A good update** (0.5.2): 6.3 seconds, and the categories, PIN and device ID stayed.
+- **Recovery code:** a wrong one was refused and changed nothing. The right one removed the filter in each of these cases, and sites opened again:
+
+| State of the filter | Time |
+|---|---|
+| Healthy | 25 s |
+| Agent program deleted | 27 s, repeated 18 s |
+| Agent program damaged, no internet | 20 s |
+| Agent hangs | 81 s |
+| Agent and watchdog hang | 140 s |
+| Data files damaged | 25 s |
+| Data folder deleted | 28 s |
+
+- **FAILED: power cut after the uninstaller had deleted the services.** After the restart the internet worked and no filter ran, but the same code was refused, and the program, data and uninstall entry stayed. Changed in 00f5c5d, not yet seen in a VM.
+- **Power cut on the last screen of the uninstaller:** four unused files stayed in the program folder.
+- **A standard user:** Windows asked for an administrator before the uninstaller opened. Creating a service and opening the data folder were refused.
+- **Normal uninstall:** a wrong code was refused, the right one removed the filter. The folder of the filter's window stayed; that is changed since 7cfc11a.
+- **Comparison with the PC before the install:** what remains are two empty policy keys, Windows' own proxy values and, in most runs, a public root certificate of SSL.com, probably added by Windows itself.
+- **Not shown:** a power cut while the services are being stopped (the script missed the moment), a hanging agent on a PC without internet, and lists of the new categories, which were not on the test server.
+
 ## Gap list (2026-12-23, updated for 0.4.0)
 
 ### 1. Install
@@ -164,7 +190,7 @@ The VM itself stood still twice for minutes, seen from outside: its processor di
 
 ### 5. Self-update
 - A release with a changed file has not been proven to be refused on a PC.
-- A version that does not work stops new lookups for about three minutes (run G), and no saved output shows the old version coming back.
+- A version that does not work stops new lookups for about a minute (run L).
 - Signed category lists are published: the v0.4.0 release carries `lists.json`, its signature and 13 list files. A PC checks the signature before using them.
 
 ### 6. Product

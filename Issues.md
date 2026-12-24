@@ -116,7 +116,7 @@ Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and
 | V9 | 53, 54: the acceptance points that have never been run on a PC, and Windows 10 | TODO. Windows 11 first |
 | V10 | 57, 58: tests that could not fail | DONE. The harness finds only elements that exist, and a real browser runs in CI |
 | V11 | 59: installer in one file | See A10 |
-| V13 | 8: a broken update stopped new lookups for about three minutes, and no output shows the old version coming back | PARTLY. Seen in the VM on 83359b5: the old version was back 1:52 after the broken agent started, and the dashboard named it. How long lookups fail still has to be measured; the limit is 2 minutes |
+| V13 | 8: a broken update stopped new lookups for about three minutes, and no output shows the old version coming back | DONE. Seen in the VM on 86d7ef4: 67 seconds without new lookups (the limit is 2 minutes), the old version came back and the dashboard named it |
 | V14 | Owners could be denied, suspended or activated through the partner routes; suspend and activate left no audit entry | DONE, 1 test that fails before |
 | V15 | No limit on site requests and event uploads of one PC | DONE, 1 test that fails before. There is no limit on uploads per hour |
 | V16 | Wrong PIN tries were forgotten when the PC restarted | DOING. 1 test that fails before. VM: a real restart |
@@ -146,6 +146,7 @@ Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and
 | V42 | Uninstalling leaves the window's folder `%LOCALAPPDATA%\ShalomKarr Filter` of each Windows user | DONE in code with a test. Still to see in the VM |
 | V43 | When the settings on the PC are damaged, the normal uninstall code fails with "The server could not check the code (HTTP 401)". The message should say to use the recovery code, which works then | DONE. The message now names the recovery code. Not yet seen in the VM |
 | V45 | An uninstall cut off after the services were deleted could not be finished: the recovery code was refused, and the program, the data and the entry in Windows Settings stayed. Seen in the VM on 86d7ef4 | DONE in code with a test. Still to see in the VM |
+| V46 | After an update the old tray program keeps running until the next sign-in | TODO after 0.5.0 |
 | V44 | If the PC loses power while the uninstaller still shows its last window, the program folder stays behind with four unused files, and nothing in Windows Settings removes it. The filter itself is gone. Deleting them at the next start of Windows must not harm a filter that was installed again before it | TODO after 0.5.0 |
 | V33 | Server history and the audit log have no end date | TODO |
 | V34 | The category lists miss many sites and mislabel others. They are a demo for now, and the README says so | LATER, on the owner's word |
