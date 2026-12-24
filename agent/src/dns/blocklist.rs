@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use tracing::{info, warn};
 
-use crate::config::FilterCategory;
+use crate::config::{FilterCategory, Mode};
 use crate::dns::{matcher, safesearch};
 
 #[derive(Default)]
@@ -58,13 +58,27 @@ const WINDOWS_CARE: [&str; 8] = [
     "definitionupdates.microsoft.com", "wdcp.microsoft.com", "wdcpalt.microsoft.com", "time.windows.com",
 ];
 
+/// Fonts, scripts and players that pages of many sites load from elsewhere. Exact names, and only ones that
+/// hold no pages to visit: a network where anyone can put a site, such as cloudfront.net, would open that site too.
+/// Seen on real pages of learning, news, sports, music, shopping and health sites on 2026-12-23.
+const PAGE_PARTS: [&str; 30] = [
+    "fonts.googleapis.com", "fonts.gstatic.com", "www.gstatic.com", "ssl.gstatic.com", "ajax.googleapis.com", "imasdk.googleapis.com",
+    "www.recaptcha.net", "challenges.cloudflare.com", "js.hcaptcha.com", "newassets.hcaptcha.com", "ct.captcha-delivery.com",
+    "geo.captcha-delivery.com", "static.captcha-delivery.com", "client.px-cloud.net", "captcha.px-cdn.net", "cdnjs.cloudflare.com",
+    "cdn.jsdelivr.net", "code.jquery.com", "use.fontawesome.com", "kit.fontawesome.com", "ka-f.fontawesome.com", "use.typekit.net",
+    "p.typekit.net", "js.stripe.com", "m.stripe.network", "cdn.cookielaw.org", "geolocation.onetrust.com", "global.ketchcdn.com",
+    "cdn.jwplayer.com", "content.jwplatform.com",
+];
+
 #[derive(Default)]
 pub struct BlocklistManager {
     /// Sorted, so a site on several lists always gets the same category.
     categories: RwLock<BTreeMap<FilterCategory, HashSet<String>>>,
     whitelist: RwLock<HashSet<String>>,
     blacklist: RwLock<HashSet<String>>,
-    whitelist_only: RwLock<bool>,
+    mode: RwLock<Mode>,
+    /// The sites of every allowed kind.
+    allowed: RwLock<HashSet<String>>,
     watch_only: RwLock<bool>,
     /// Our own server, which must stay reachable in every mode.
     server: RwLock<String>,
@@ -163,11 +177,13 @@ impl BlocklistManager {
         let mut categories = self.categories.write().unwrap();
         let mut whitelist = self.whitelist.write().unwrap();
         let mut blacklist = self.blacklist.write().unwrap();
-        let mut whitelist_only = self.whitelist_only.write().unwrap();
+        let mut mode = self.mode.write().unwrap();
+        let mut allowed = self.allowed.write().unwrap();
         *categories = next.categories.into_inner().unwrap();
         *whitelist = next.whitelist.into_inner().unwrap();
         *blacklist = next.blacklist.into_inner().unwrap();
-        *whitelist_only = next.whitelist_only.into_inner().unwrap();
+        *mode = next.mode.into_inner().unwrap();
+        *allowed = next.allowed.into_inner().unwrap();
         *self.watch_only.write().unwrap() = next.watch_only.into_inner().unwrap();
         *self.server.write().unwrap() = next.server.into_inner().unwrap();
         *self.off_hours.write().unwrap() = next.off_hours.into_inner().unwrap();
@@ -188,8 +204,25 @@ impl BlocklistManager {
         *self.watch_only.read().unwrap()
     }
 
+    pub fn set_mode(&self, mode: Mode) {
+        *self.mode.write().unwrap() = mode;
+    }
+
+    #[cfg(test)]
     pub fn set_whitelist_only(&self, enabled: bool) {
-        *self.whitelist_only.write().unwrap() = enabled;
+        self.set_mode(if enabled { Mode::Sites } else { Mode::All });
+    }
+
+    /// Loads the lists of the kinds that open in `Mode::Kinds`. Returns whether each has something in it.
+    pub fn allow_kinds(&self, dir: &Path, kinds: &[FilterCategory]) -> bool {
+        let mut allowed = self.allowed.write().unwrap();
+        let mut complete = true;
+        for kind in kinds {
+            let sites = parse_domain_file(&dir.join(category_filename(*kind))).unwrap_or_default();
+            complete &= !sites.is_empty();
+            allowed.extend(sites);
+        }
+        complete
     }
 
     /// Returns true if this changed anything.
@@ -230,8 +263,8 @@ impl BlocklistManager {
 
     /// Check whether a domain is blocked.
     /// Returns None if allowed, Some(category) if blocked.
-    /// In whitelist-only mode: everything is blocked unless whitelisted.
-    /// Normal mode priority: whitelist (allow) > blacklist (block) > categories. The closer name wins, so
+    /// Priority: whitelist (allow) > blacklist (block) > categories. Then `Mode::Kinds` blocks what is of no
+    /// allowed kind; `Mode::Sites` blocks everything that is not whitelisted. The closer name wins, so
     /// a blocked games.school.example stays blocked under an allowed school.example.
     pub fn is_blocked(&self, domain: &str) -> Option<FilterCategory> {
         let whitelist = self.whitelist.read().unwrap();
@@ -243,16 +276,16 @@ impl BlocklistManager {
         });
         drop((whitelist, blacklist));
 
+        let mode = *self.mode.read().unwrap();
         let windows_care = matcher::matches_any(domain, |d| WINDOWS_CARE.contains(&d));
         if is_whitelisted {
-            // With only allowed sites open, no-internet hours would otherwise change nothing.
-            let night = *self.whitelist_only.read().unwrap() && *self.off_hours.read().unwrap();
+            // Where the list is what makes everyday sites open, no-internet hours would otherwise change little.
+            let night = mode != Mode::All && *self.off_hours.read().unwrap();
             let ours = matcher::normalize_domain(domain) == *self.server.read().unwrap();
             return (night && !ours && !windows_care).then_some(FilterCategory::OffHours);
         }
 
-        // In whitelist-only mode, block everything not whitelisted
-        if *self.whitelist_only.read().unwrap() && !windows_care {
+        if mode == Mode::Sites && !windows_care {
             return Some(FilterCategory::NotListed);
         }
         if *self.off_hours.read().unwrap() && !windows_care {
@@ -270,6 +303,15 @@ impl BlocklistManager {
             if matcher::matches_any(domain, |d| domains.contains(d)) {
                 return Some(cat);
             }
+        }
+        if mode == Mode::Kinds && !windows_care {
+            let allowed = self.allowed.read().unwrap();
+            let name = matcher::normalize_domain(domain);
+            // Someone who allowed only www.google.com still types google.com.
+            let opens = PAGE_PARTS.contains(&name.as_str())
+                || self.whitelist.read().unwrap().contains(&format!("www.{name}"))
+                || matcher::matches_any(domain, |d| allowed.contains(d));
+            return (!opens).then_some(FilterCategory::Unknown);
         }
         None
     }
@@ -327,7 +369,7 @@ pub fn category_filename(cat: FilterCategory) -> &'static str {
         FilterCategory::Proxy => "proxy.txt",
         FilterCategory::Dating => "dating.txt",
         FilterCategory::Chat => "chat.txt",
-        FilterCategory::OffHours | FilterCategory::NotListed | FilterCategory::BlockedByManager => "",
+        FilterCategory::OffHours | FilterCategory::NotListed | FilterCategory::BlockedByManager | FilterCategory::Unknown => "",
     }
 }
 
@@ -383,7 +425,7 @@ fn public_blocklist_urls(cat: FilterCategory) -> Vec<&'static str> {
         FilterCategory::Chat => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/chat/domains"],
         // Only our own short list in blocklists/.
         FilterCategory::Weapons | FilterCategory::AlcoholTobacco | FilterCategory::Ai | FilterCategory::Astrology | FilterCategory::Travel | FilterCategory::Food | FilterCategory::Health | FilterCategory::Education | FilterCategory::Religion => vec![],
-        FilterCategory::OffHours | FilterCategory::NotListed | FilterCategory::BlockedByManager => vec![],
+        FilterCategory::OffHours | FilterCategory::NotListed | FilterCategory::BlockedByManager | FilterCategory::Unknown => vec![],
     }
 }
 
@@ -594,6 +636,48 @@ mod tests {
         }
         assert!(!blocks(Music, "www.youtube.com"), "blocking music must not close YouTube");
         assert!(!blocks(Videos, "open.spotify.com"));
+    }
+
+    #[test]
+    fn only_allowed_kinds_open_and_the_rest_says_why() {
+        use FilterCategory::*;
+        let dir = std::env::temp_dir().join(format!("kinds-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, sites) in [("education.txt", "school.example\nboth.example"), ("news.txt", "news.example"), ("gaming.txt", "both.example\ngame.example")] {
+            std::fs::write(dir.join(file), sites).unwrap();
+        }
+        let lists = BlocklistManager::new();
+        lists.set_server("filter.example");
+        for site in ["filter.example", "mine.example", "game.example"] {
+            lists.add_whitelist(site);
+        }
+        lists.add_whitelist("www.search.example");
+        lists.add_blacklist("chess.school.example");
+        lists.load_directory(&dir, &[Gaming]);
+        assert!(lists.allow_kinds(&dir, &[Education]));
+        assert!(!lists.allow_kinds(&dir, &[Education, Travel]), "a kind without a list is noticed");
+        lists.set_mode(Mode::Kinds);
+        let live = BlocklistManager::new();
+        live.replace_with(lists);
+
+        for site in ["www.school.example", "www.mine.example", "game.example", "filter.example", "search.example", "fonts.gstatic.com", "windowsupdate.com"] {
+            assert_eq!(live.is_blocked(site), None, "{site}");
+        }
+        for (site, why) in [
+            ("both.example", Gaming), ("chess.school.example", BlockedByManager), ("news.example", Unknown), ("mail.search.example", Unknown), ("other.example", Unknown),
+            ("example.cloudfront.net", Unknown), ("evil.fonts.gstatic.com", Unknown),
+        ] {
+            assert_eq!(live.is_blocked(site), Some(why), "{site}");
+        }
+        live.set_off_hours(true);
+        for site in ["www.school.example", "mine.example"] {
+            assert_eq!(live.is_blocked(site), Some(OffHours), "{site} at night");
+        }
+        assert!(live.is_blocked("filter.example").is_none() && live.is_blocked("windowsupdate.com").is_none());
+        live.set_off_hours(false);
+        live.set_mode(Mode::All);
+        assert_eq!(live.is_blocked("other.example"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

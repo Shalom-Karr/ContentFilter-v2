@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::sync::{watch, Notify};
 use tracing::{error, info};
 
-use crate::config::FilterConfig;
+use crate::config::{FilterConfig, Mode};
 use crate::lists;
 use crate::pause::PauseManager;
 use crate::registry::changes::{LOOK_ANYWAY, SETTLE};
@@ -34,7 +34,7 @@ const LIST_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 fn build_blocklist(shared: &SharedConfig, config: &FilterConfig) -> BlocklistManager {
     let blocklist = BlocklistManager::new();
-    blocklist.set_whitelist_only(config.whitelist_only);
+    blocklist.set_mode(config.mode());
     blocklist.set_watch_only(config.watch_only);
     blocklist.set_safe_search(config.safe_search);
     blocklist.set_off_hours(config.is_off_hours(chrono::Utc::now()));
@@ -55,7 +55,10 @@ fn build_blocklist(shared: &SharedConfig, config: &FilterConfig) -> BlocklistMan
         blocklist.add_blacklist(domain);
     }
 
-    let complete = blocklist.load_directory(Path::new(LISTS_DIR), &config.categories);
+    let mut complete = blocklist.load_directory(Path::new(LISTS_DIR), &config.categories);
+    if config.mode() == Mode::Kinds {
+        complete &= blocklist.allow_kinds(Path::new(LISTS_DIR), &config.allowed_categories);
+    }
     shared.set_problem(Problem::Lists, !complete);
     blocklist.block_encrypted_dns();
 
@@ -63,7 +66,7 @@ fn build_blocklist(shared: &SharedConfig, config: &FilterConfig) -> BlocklistMan
         domains = blocklist.domain_count(),
         whitelist = config.whitelisted_domains.len(),
         blacklist = config.blacklisted_domains.len(),
-        whitelist_only = config.whitelist_only,
+        mode = ?config.mode(),
         "Blocklists loaded"
     );
     blocklist
@@ -162,10 +165,11 @@ async fn keep_adapters_redirected() {
 /// Our signed lists, or the public ones until the first signed set is published.
 async fn refresh_lists(config: &FilterConfig, now: bool) -> bool {
     let dir = Path::new(LISTS_DIR);
-    let names: Vec<&str> = config.categories.iter().map(|c| blocklist::category_filename(*c)).collect();
+    let categories = config.listed_categories();
+    let names: Vec<&str> = categories.iter().map(|c| blocklist::category_filename(*c)).collect();
     match lists::refresh(dir, &names, now).await {
         Some(changed) => changed,
-        None => blocklist::download_public_blocklists(dir, &config.categories).await,
+        None => blocklist::download_public_blocklists(dir, &categories).await,
     }
 }
 

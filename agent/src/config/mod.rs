@@ -42,6 +42,12 @@ pub struct FilterConfig {
     pub dns_upstream: String,
     #[serde(deserialize_with = "known_categories")]
     pub categories: Vec<FilterCategory>,
+    /// The kinds that open in `Mode::Kinds`.
+    #[serde(default, deserialize_with = "known_categories")]
+    pub allowed_categories: Vec<FilterCategory>,
+    /// Missing in settings from before 0.5.0, see `mode()`.
+    #[serde(default)]
+    pub mode: Option<Mode>,
     pub whitelisted_domains: Vec<String>,
     pub blacklisted_domains: Vec<String>,
     pub blocked_apps: Vec<String>,
@@ -54,6 +60,7 @@ pub struct FilterConfig {
     pub utc_offset_minutes: i32,
     #[serde(default = "on")]
     pub safe_search: bool,
+    /// What `mode` was before 0.5.0. Still kept, so that a version put back by an undone update stays strict.
     #[serde(default)]
     pub whitelist_only: bool,
     /// Nothing is blocked; what would have been is recorded. Only the dashboard can turn this on.
@@ -84,6 +91,19 @@ pub struct FilterConfig {
     pub device_token: String,
     #[serde(default)]
     pub revision: String,
+}
+
+/// How it is decided whether a site opens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Only the sites on the manager's list.
+    Sites,
+    /// Only the allowed kinds of sites and the manager's list. A site that is on no list is blocked.
+    Kinds,
+    /// Everything except what is blocked.
+    #[default]
+    All,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -160,6 +180,8 @@ pub enum FilterCategory {
     NotListed,
     /// On the manager's own list of blocked sites.
     BlockedByManager,
+    /// Only some kinds of sites are allowed, and this one is not on any of their lists.
+    Unknown,
 }
 
 /// Leaves out names this version does not know, so a category added later cannot make the settings unreadable.
@@ -210,6 +232,8 @@ impl FilterConfig {
             utc_offset_minutes: 0,
             safe_search: true,
             whitelist_only: false,
+            mode: Some(Mode::All),
+            allowed_categories: Vec::new(),
             watch_only: false,
             allow_work_tools: false,
             strict_udp: false,
@@ -221,6 +245,16 @@ impl FilterConfig {
             device_token: String::new(),
             revision: String::new(),
         }
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode.unwrap_or(if self.whitelist_only { Mode::Sites } else { Mode::All })
+    }
+
+    /// Every category whose list this PC needs.
+    pub fn listed_categories(&self) -> Vec<FilterCategory> {
+        let allowed = if self.mode() == Mode::Kinds { self.allowed_categories.as_slice() } else { &[] };
+        self.categories.iter().chain(allowed).copied().collect()
     }
 
     pub fn is_off_hours(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
@@ -726,6 +760,29 @@ mod tests {
         assert_eq!(read(r#"["Adult","Gambling","Malware","Drugs","Proxy"]"#), [Adult, Gambling, Malware, Drugs, Proxy]);
         assert_eq!(read(r#"["Adult","FromTheFuture","Religion"]"#), [Adult, Religion]);
         assert_eq!(read(r#"["Music","Streaming","Chat"]"#), [Music, Videos, Chat]);
+    }
+
+    #[test]
+    fn settings_from_before_there_were_modes_keep_their_meaning() {
+        let read = |change: fn(&mut serde_json::Value)| {
+            let mut settings = serde_json::to_value(FilterConfig::safe_defaults()).unwrap();
+            settings.as_object_mut().unwrap().remove("mode");
+            settings.as_object_mut().unwrap().remove("allowed_categories");
+            change(&mut settings);
+            serde_json::from_value::<FilterConfig>(settings).unwrap()
+        };
+        assert_eq!(read(|_| {}).mode(), Mode::All);
+        assert_eq!(read(|s| s["whitelist_only"] = true.into()).mode(), Mode::Sites);
+        let kinds = read(|s| {
+            s["whitelist_only"] = true.into();
+            s["mode"] = "kinds".into();
+            s["categories"] = serde_json::json!(["Adult"]);
+            s["allowed_categories"] = serde_json::json!(["Education", "FromTheFuture"]);
+        });
+        assert_eq!(kinds.mode(), Mode::Kinds);
+        assert_eq!(kinds.listed_categories(), [FilterCategory::Adult, FilterCategory::Education]);
+        let other = FilterConfig { mode: Some(Mode::All), ..kinds };
+        assert_eq!(other.listed_categories(), [FilterCategory::Adult], "lists nobody uses are not loaded");
     }
 
     #[test]

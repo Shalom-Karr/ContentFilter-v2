@@ -122,7 +122,7 @@ async function hold(method, path, on = page) {
 
 test('a slow save on one PC never touches the next one', async () => {
   const a = await pc('Study PC', { safe_search: true });
-  const b = await pc('Office PC', { safe_search: false, whitelist_only: true, blocked_apps: ['example.exe'] });
+  const b = await pc('Office PC', { safe_search: false, mode: 'sites', blocked_apps: ['example.exe'] });
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
   const save = await hold('PUT', `/devices/${a.id}`);
@@ -135,7 +135,7 @@ test('a slow save on one PC never touches the next one', async () => {
   await quiet();
   assert.deepEqual((await stored(a.id)).blacklisted_domains, ['example.test']);
   const now = await stored(b.id);
-  assert.deepEqual([now.safe_search, now.whitelist_only, now.blocked_apps, now.blacklisted_domains, now.strict_udp], [false, true, ['example.exe'], undefined, true]);
+  assert.deepEqual([now.safe_search, now.mode, now.blocked_apps, now.blacklisted_domains, now.strict_udp], [false, 'sites', ['example.exe'], undefined, true]);
   assert.doesNotMatch(await text('blacklist'), /example\.test/);
 });
 
@@ -185,10 +185,10 @@ test('switches clicked one right after the other are all saved', async () => {
   const a = await pc('Study PC', { safe_search: true });
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
-  await page.evaluate(() => ['safe-search', 'whitelist-only', 'strict-udp', 'allow-work-tools', 'safe-search', 'safe-search'].forEach(id => document.getElementById(id).click()));
+  await page.evaluate(() => ['safe-search', 'inspect-https', 'strict-udp', 'allow-work-tools', 'safe-search', 'safe-search'].forEach(id => document.getElementById(id).click()));
   await quiet();
   const now = await stored(a.id);
-  assert.deepEqual([now.safe_search, now.whitelist_only, now.strict_udp, now.allow_work_tools], [false, true, true, true]);
+  assert.deepEqual([now.safe_search, now.inspect_https, now.strict_udp, now.allow_work_tools], [false, true, true, true]);
 });
 
 test('a second tab shows a change made in the first, and does not undo it', async () => {
@@ -341,8 +341,8 @@ test('the recovery code is shown for its own PC only, and says when it may not w
 const LOCKED = ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence'];
 /** The switches that are locked, all of them on. */
 const lockedIn = (box, name) => page.locator(`${box} .cat-item:has(.locked)`).evaluateAll((items, name) => items.map(item => {
-  const input = item.querySelector('input');
-  if (!input.checked || !input.disabled || !item.querySelector('svg') || !item.textContent.includes('Locked. Only the owner can turn this off.')) throw new Error(item.textContent);
+  const input = item.querySelector('input, select');
+  if (!(input.checked || input.value === 'block') || !input.disabled || !item.querySelector('svg') || !item.textContent.includes('Locked. Only the owner can turn this off.')) throw new Error(item.textContent);
   return input.dataset[name];
 }), name);
 async function shot(name) {
@@ -637,9 +637,11 @@ test('presets keep the sites a person allowed, and say what changes', async () =
   const [note, child] = await choose('child');
   assert.match(note, /nasa\.gov, club\.example/);
   assert.ok(child.length > 20);
-  const [back, teen] = await choose('teen');
+  const [back, adult] = await choose('adult');
   assert.match(back, /taken out/);
-  assert.deepEqual(teen, ['nasa.gov', 'club.example']);
+  assert.deepEqual(adult, ['nasa.gov', 'club.example']);
+  const teen = (await choose('teen'))[1];
+  assert.ok(teen.includes('www.google.com') && teen.includes('club.example') && !teen.includes('starfall.com'));
   assert.deepEqual(new Set((await choose('child'))[1]), new Set(child));
 });
 
@@ -648,8 +650,96 @@ test('the bedtime hint says what the PC does in each mode', async () => {
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
   assert.match(await text('schedule-hint'), /still open/);
-  await flip('whitelist-only');
+  await page.click('#site-mode [value=sites]');
+  await page.click('[data-action=changeMode]');
   await until(() => /No site opens/.test(document.getElementById('schedule-hint').textContent));
+});
+
+test('the way sites open is chosen with the keyboard, says what it does, and changes only when confirmed', async () => {
+  const a = await pc('Study PC', { categories: LOCKED, whitelisted_domains: ['club.example'] });
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  await page.locator('#site-mode input:checked').focus();
+  await page.keyboard.press('ArrowUp');
+  assert.match(await text('mode-effect'), /not allowed any kind yet, so only the 1 site on your list will open/);
+  await page.keyboard.press('ArrowUp');
+  assert.match(await text('mode-effect'), /^Only the 1 site on your list will open/);
+  await page.click('[data-action=keepMode]');
+  await quiet();
+  assert.equal((await stored(a.id)).mode, undefined);
+  assert.equal(await page.locator('#site-mode input:checked').getAttribute('value'), 'all');
+
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await page.locator('#cat-grid.kinds').waitFor();
+  assert.equal(await text('kinds-title'), 'Kinds of sites');
+  assert.deepEqual((await lockedIn('#cat-grid', 'arg')).sort(), [...LOCKED].sort());
+  const news = page.locator('#cat-grid select[data-arg=News]');
+  await news.selectOption('allow');
+  await page.locator('#cat-grid select[data-arg=Gaming]').selectOption('block');
+  await quiet();
+  let now = await stored(a.id);
+  assert.deepEqual([now.mode, now.allowed_categories, now.categories.includes('Gaming')], ['kinds', ['News'], true]);
+  await page.locator('#kinds-title').evaluate(title => title.scrollIntoView());
+  await shot('mode-kinds');
+  await news.selectOption('block');
+  await quiet();
+  now = await stored(a.id);
+  assert.deepEqual([now.allowed_categories, now.categories.includes('News')], [[], true]);
+
+  await page.click('#site-mode [value=sites]');
+  await page.click('[data-action=changeMode]');
+  await page.locator('#kinds').waitFor({ state: 'hidden' });
+  await quiet();
+  now = await stored(a.id);
+  assert.deepEqual([now.mode, now.categories.includes('Gaming')], ['sites', true], 'the kinds are kept for later');
+  await page.locator('#site-mode').scrollIntoViewIfNeeded();
+  await shot('mode-sites');
+});
+
+test('a partner is not offered to allow a locked kind that is off', async () => {
+  const a = await pc('Study PC');
+  await db.prepare('UPDATE devices SET settings = ? WHERE id = ?')
+    .bind(JSON.stringify({ mode: 'kinds', categories: LOCKED.filter(c => c !== 'Dating'), allowed_categories: ['News'] }), a.id).run();
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  const choices = kind => page.locator(`#cat-grid select[data-arg=${kind}] option`).allTextContents();
+  assert.deepEqual([await choices('Dating'), await choices('News')], [['Not chosen', 'Blocked'], ['Not chosen', 'Allowed', 'Blocked']]);
+});
+
+test('a preset shows everything it sets, and every part can be changed before saving', async () => {
+  const a = await pc('Study PC', { whitelist_only: true, whitelisted_domains: ['club.example'] });
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  await page.click('[data-action=openPresets]');
+  const chosen = () => page.locator('#preset-box [name=mode]:checked').getAttribute('value');
+  assert.equal(await chosen(), 'sites', 'settings from before there were modes');
+  await page.click('.preset[data-preset=teen]');
+  assert.equal(await chosen(), 'kinds');
+  assert.equal(await page.locator('[data-category=Education]').inputValue(), 'allow');
+  assert.match(await page.locator('[data-mode-effect]').textContent(), /8 kinds you allow and the 12 sites on your list/);
+  await page.locator('#preset-box [data-kinds]').evaluate(kinds => kinds.scrollIntoView());
+  await shot('preset-teen');
+  await page.locator('[data-category=Shopping]').selectOption('block');
+  assert.match(await page.locator('[data-mode-effect]').textContent(), /7 kinds/);
+  await page.click('#preset-save');
+  await page.locator('#preset-modal.open').waitFor({ state: 'detached' });
+  await quiet();
+  let now = await stored(a.id);
+  assert.deepEqual([now.mode, now.whitelist_only, now.allowed_categories.includes('Shopping'), now.categories.includes('Shopping'), now.schedules.length], ['kinds', undefined, false, true, 1]);
+
+  await page.click('[data-action=openPresets]');
+  await page.click('.preset[data-preset=work]');
+  assert.equal(await chosen(), 'all');
+  assert.equal(await page.locator('[data-category=SocialMedia]').isChecked(), true);
+  await shot('preset-work');
+  await page.click('#preset-save');
+  await page.locator('#preset-modal.open').waitFor({ state: 'detached' });
+  await quiet();
+  now = await stored(a.id);
+  assert.ok(now.whitelisted_domains.includes('linkedin.com') && now.whitelisted_domains.includes('club.example') && !now.whitelisted_domains.includes('duckduckgo.com'));
+  assert.deepEqual([now.mode, now.allowed_categories, now.schedules], ['all', [], []]);
 });
 
 test('a PC can be opened, changed and closed with the keyboard alone', async () => {

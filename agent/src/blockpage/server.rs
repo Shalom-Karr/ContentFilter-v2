@@ -272,7 +272,8 @@ async fn status_facts(shared: &SharedConfig, pause: &PauseManager, server_answer
         "paused_until": pause.paused_until().await,
         "server_answered": server_answered,
         "categories": config.categories,
-        "whitelist_only": config.whitelist_only,
+        "mode": config.mode(),
+        "allowed_categories": config.allowed_categories,
         "safe_search": config.safe_search,
         "schedules": config.schedules,
         "utc_offset_minutes": config.utc_offset_minutes,
@@ -582,6 +583,8 @@ mod tests {
             blacklisted_domains: vec!["bet.example".into()],
             whitelisted_domains: vec!["school.example".into()],
             blocked_apps: vec!["game.exe".into()],
+            mode: Some(crate::config::Mode::Kinds),
+            allowed_categories: vec![FilterCategory::News],
             schedules: vec![crate::config::Schedule { days: (0..7).collect(), start: 0, end: 1440 }],
             ..FilterConfig::safe_defaults()
         };
@@ -596,6 +599,7 @@ mod tests {
         let facts: serde_json::Value = serde_json::from_str(extract_body(&reply)).unwrap();
         assert_eq!((&facts["linked"], &facts["ready"], &facts["off_hours"]), (&true.into(), &false.into(), &true.into()));
         assert!(facts["paused_until"].is_null() && facts["categories"].to_string().contains("Gambling"));
+        assert_eq!((&facts["mode"], &facts["allowed_categories"]), (&"kinds".into(), &serde_json::json!(["News"])));
         shared.set_lists(Arc::new(crate::dns::Manager::new()));
         pause.activate_pause(5).await.unwrap();
         let facts = status_facts(&shared, &pause, Some(Utc::now())).await;

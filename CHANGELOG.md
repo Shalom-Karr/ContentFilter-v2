@@ -26,7 +26,8 @@
 - **A better start page and activity page.** The start page lists what needs attention, charts what was blocked and shows what every PC does now. "Logs" is now "Activity", with search, several filters, live refresh and a CSV download. A blocked site can be allowed from its entry. Apply migration 0011 before deploying.
 - **Work tools** and **Block unknown calls**: two switches per PC, both off at first. The first allows SSH and work VPNs, the second also blocks programs that connect without looking up a name.
 - **Ended by force.** The manager sees when someone ends the filter on a PC, and gets an alert on the dashboard after three times within five minutes.
-- **Presets** for a child, teen, adult or work PC, when adding a PC or later. They fill in the categories, safe search, allowed sites and no-internet hours, and show every setting before it is saved. The child preset opens only a list of learning sites, which you can change.
+- **Choose how sites open:** only the sites on your list, only the kinds of sites you allow, or everything except what you block. This replaces the "Allowed sites only" switch; PCs that had it on keep it as "Only sites on my list".
+- **Presets** for a child, teen, adult or work PC, when adding a PC or later. Child opens only a list of learning sites. Teen opens eight kinds of sites and blocks sites the filter does not know. Adult opens everything except unsafe kinds. Work also blocks social media, videos, music and games, but keeps work sites such as LinkedIn, Teams and YouTube open. Every setting is shown before it is saved, and you can change it.
 
 ### Recovery and locked categories (tests on the server and pages, not yet in a VM)
 
@@ -137,6 +138,7 @@
 - Watch-only mode lists sites and programs. Connections that only the firewall blocks, such as VPN ports, are not listed.
 - Watch-only mode ends by itself when the PC has not reached our server for 10 minutes, and comes back when it does.
 - Videos on learning sites that come from YouTube do not play with the child preset.
+- With the teen preset, many harmless sites are still blocked because our lists are short, and some pages miss pictures.
 - A name is removed from a report only if it is the name of an account or folder on that PC, or follows words like "my name is". The form asks people not to write names.
 - A PC needs version 0.5.0 before watch-only mode can be turned on for it.
 - The browser extension does not install by itself on a home PC. Chrome and Edge need it in their stores, and Firefox needs it signed by Mozilla. The filter works without it.

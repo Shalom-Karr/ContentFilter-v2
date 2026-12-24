@@ -210,8 +210,10 @@
       get('minutes').dataset.max = s.max_pause_minutes;
     }
 
-    var blocked = s.whitelist_only ? ['Every site that is not on the allowed list']
-      : (s.categories || []).map(function(c) { return NAMES[c] || c; });
+    var names = function(list) { return (list || []).map(function(c) { return NAMES[c] || c; }); };
+    var allowed = s.mode === 'kinds' ? names(s.allowed_categories).join(', ') : '';
+    var blocked = s.mode === 'all' ? names(s.categories)
+      : ['Every site that is not on the allowed list' + (allowed && ' or of an allowed kind (' + allowed + ')')];
     if (s.safe_search) blocked.push('explicit search results');
     say('blocked', s.watch_only ? 'Nothing' : blocked.join(', ') || 'Only sites the manager chose');
     var zone = s.utc_offset_minutes === -new Date().getTimezoneOffset() ? '' : ' (manager\'s time)';

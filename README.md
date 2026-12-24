@@ -24,10 +24,10 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Tamper-Resistant Watchdog** — A second service. Each of the two starts the other again when it stops, and replaces it after a minute without a sign of life. The watchdog also puts back a changed agent program
 - **Protected Config** — in a folder only SYSTEM can open, and encrypted by Windows (DPAPI)
 - **Config Hot-Reload** — Config changes from dashboard usually take effect within 30 seconds without service restart; watch-channel broadcasts to all subsystems
-- **Allowed Sites Only** — Optional mode that blocks all sites except those on the whitelist
+- **Three Modes** — Each PC opens only the sites on your list, only the kinds of sites you allow (a site on no list is blocked), or everything except what you block
 - **Watch-Only Mode** — Off by default. One switch per PC in the dashboard, for the manager only. Blocks nothing and lists what would have been blocked; the dashboard, status page and tray say the PC is not protected. Ends by itself after 10 minutes without our server
 - **Report a Problem** — On the block page, status page and tray. Kept on the PC until the internet is back. Email and street addresses, phone numbers and names used on the PC are removed before sending; other names the person types are not recognised
-- **Presets** — Child, Teen, Adult and Work fill in the categories, safe search, allowed sites and no-internet hours. Child opens only learning sites. Every setting is shown before it is saved
+- **Presets** — Child opens only a list of learning sites. Teen opens eight kinds of sites and blocks unknown ones. Adult opens everything except unsafe kinds. Work also blocks social media, videos, music and games. Every setting is shown before it is saved and can be changed
 - **Safe Search** — On by default for Google, Bing, DuckDuckGo, Brave Search, Yandex and YouTube (moderate), enforced through DNS
 - **No-Internet Hours** — Days and times without internet; whitelisted sites still open, unless only allowed sites are open at all. Windows Update, Defender's updates and the clock keep working. Uses the manager's time zone, not the PC's
 - **Blocked Apps** — Programs named in the dashboard are closed whenever they are opened, without a restart

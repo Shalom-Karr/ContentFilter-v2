@@ -80,3 +80,9 @@ dailyfantasy.com
 sleeper.com
 rotowire.com
 fantasypros.com
+mlbstatic.com
+cbssports.cbsistatic.com
+sportshub.cbsistatic.com
+sportsfly.cbsistatic.com
+sports.cbsimg.net
+espncdn.com

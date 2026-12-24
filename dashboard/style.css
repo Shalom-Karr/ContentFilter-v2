@@ -178,6 +178,19 @@ textarea.form-input{resize:vertical;min-height:80px}
 .cat-item{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.5rem .75rem;background:var(--bg);border-radius:var(--radius);font-size:.875rem}
 
 .cat-wide{grid-column:1/-1;margin:0}
+.cat-grid.kinds{grid-template-columns:repeat(auto-fill,minmax(270px,1fr))}
+.cat-item select{width:auto;flex:none;min-height:44px}
+.kind-allow{box-shadow:inset 3px 0 var(--accent)}
+.kind-block{box-shadow:inset 3px 0 var(--danger)}
+.modes{border:0;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.75rem}
+.mode{display:flex;gap:.75rem;align-items:flex-start;padding:.75rem 1rem;min-height:44px;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);cursor:pointer}
+.mode:has(:checked){border-color:var(--accent);background:var(--accent-light)}
+.mode:has(:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.mode strong,.mode small{display:block}
+.mode small{color:var(--text-muted);font-size:.8125rem;margin-top:.125rem}
+.mode-change{margin-top:.75rem}
+.mode-change p{margin-bottom:.5rem}
+[data-mode-effect]{margin-top:.5rem}
 h5.cat-wide{margin-top:.5rem;font-size:.875rem;font-weight:600}
 .cat-item .note,.cat-item .locked{display:block;color:var(--text-muted);font-size:.8125rem}
 .locked svg{width:12px;height:12px;vertical-align:-1px}

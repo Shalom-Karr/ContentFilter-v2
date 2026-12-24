@@ -273,6 +273,7 @@ test('reasons from a PC are shown in plain words', () => {
   vm.runInContext(read('events.js'), context);
   const shown = reason => context.eventDetails(JSON.stringify({ domain: 'example.com', reason }));
   assert.equal(shown('NotListed'), 'example.com: not an allowed site');
+  assert.equal(shown('Unknown'), 'example.com: a site we do not know');
   assert.equal(shown('BlockedByManager'), 'example.com: blocked by you');
   assert.equal(shown('Adult'), 'example.com: Adult');
 });

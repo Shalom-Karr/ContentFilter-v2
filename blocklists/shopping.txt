@@ -81,3 +81,14 @@ slickdeals.net
 retailmenot.com
 rakuten.com
 zappos.com
+etsystatic.com
+ebayimg.com
+ebay.com
+ebaystatic.com
+walmartimages.com
+walmart.com
+targetimg1.com
+target.com
+target.scene7.com
+bbystatic.com
+bestbuy.com

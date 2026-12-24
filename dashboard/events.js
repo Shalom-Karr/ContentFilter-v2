@@ -20,7 +20,7 @@ const EVENT_NAMES = {
 
 // Reasons a PC gives as one word. Others, such as Adult, already read well.
 const REASONS = {
-  BlockedByManager: 'blocked by you', OffHours: 'no-internet hours', NotListed: 'not an allowed site', SocialMedia: 'Social media',
+  BlockedByManager: 'blocked by you', OffHours: 'no-internet hours', NotListed: 'not an allowed site', Unknown: 'a site we do not know', SocialMedia: 'Social media',
   AlcoholTobacco: 'Alcohol and tobacco', RemoteControl: 'Remote control programs', Piracy: 'Illegal downloads', Ai: 'AI chat and pictures',
   Comics: 'Comics and manga', Gossip: 'Celebrities', Forums: 'Forums and blogs', Webmail: 'Web mail', FileSharing: 'File sharing',
   Money: 'Banking and money', ShortLinks: 'Short links', Ads: 'Ads and trackers', Proxy: 'VPNs and proxies', Gaming: 'Games',

@@ -15,9 +15,9 @@ const isOpen = device => currentDevice?.id === device.id;
 registerActions({
   updateMany, closeDetail, removeDevice, restoreDevice, deleteForever, toggleRemoved, blockAgain, checkForUpdates, pauseFilter, resumeFilter, openPresets, savePreset, savePin,
   getUninstallCode, showRecoveryCode, addDevice, copyActivationKey, addPage, addPrivateSite, addSchedule, addApp, runTypedCommand,
-  runCommand, selectDevice, addDomain, toggleCategory, toggleFileKind, removeDomain, removePage, removePrivateSite,
+  runCommand, selectDevice, addDomain, toggleCategory, chooseMode, changeMode, keepMode, toggleFileKind, removeDomain, removePage, removePrivateSite,
   removeSchedule, removeApp, pick, pickAll,
-  toggleSetting: async (key, { checked: on }) => { if (await saveSettings(() => ({ [key]: on }))) renderScheduleHint(); },
+  toggleSetting: (key, { checked: on }) => saveSettings(() => ({ [key]: on })),
   toggleInspection: (_, { checked: on }) => changeInspection(() => ({ inspect_https: on })),
   toggleWatchOnly: (_, box) => setWatchOnly(box.checked),
   endWatchOnly: () => setWatchOnly(false),
@@ -304,10 +304,15 @@ async function selectDevice(id) {
 function renderSettings() {
   const settings = parseSettings(currentDevice);
   const enabled = settings.categories || [], locked = currentDevice.locked_categories || [];
-  document.getElementById('cat-grid').innerHTML = categoryGroups(id =>
-    categorySwitch(id, enabled.includes(id), locked.includes(id), `data-action="toggleCategory" data-arg="${id}"`));
+  const mode = modeOf(settings);
+  document.getElementById('site-mode').innerHTML = modeCards(mode, 'data-action="chooseMode"');
+  document.getElementById('mode-change').hidden = true;
+  document.getElementById('kinds').hidden = mode === 'sites';
+  document.getElementById('kinds-title').textContent = mode === 'kinds' ? 'Kinds of sites' : 'Blocked categories';
+  document.getElementById('cat-grid').classList.toggle('kinds', mode === 'kinds');
+  document.getElementById('cat-grid').innerHTML = categoryGrid(mode, enabled, settings.allowed_categories || [], locked,
+    id => `data-action="toggleCategory" data-arg="${id}"`);
   document.getElementById('safe-search').checked = settings.safe_search !== false;
-  document.getElementById('whitelist-only').checked = settings.whitelist_only === true;
   document.getElementById('allow-work-tools').checked = settings.allow_work_tools === true;
   document.getElementById('strict-udp').checked = settings.strict_udp === true;
   document.getElementById('time-zone').textContent = (settings.timezone || MY_TIME_ZONE).replace(/_/g, ' ');
@@ -320,8 +325,8 @@ function renderSettings() {
 
 /** Must say what is_blocked() in agent/src/dns/blocklist.rs does. */
 function renderScheduleHint() {
-  document.getElementById('schedule-hint').textContent = parseSettings(currentDevice).whitelist_only === true
-    ? 'No site opens during these hours, not even those on the Whitelist, because "Allowed sites only" is on.'
+  document.getElementById('schedule-hint').textContent = modeOf(parseSettings(currentDevice)) !== 'all'
+    ? 'No site opens during these hours, not even those on the Whitelist.'
     : 'Sites on the Whitelist still open during these hours.';
 }
 
@@ -582,11 +587,39 @@ function removeDomain(type, { dataset: { domain } }) {
   return saveDomains(type, settings => ({ [key]: (settings[key] || []).filter(d => d !== domain) }), 'Removed from');
 }
 
-function toggleCategory(cat, { checked: on }) {
+/** From a switch, or from a choice of three where only some kinds open. */
+function toggleCategory(cat, input) {
+  const isSwitch = 'checked' in input, state = isSwitch ? (input.checked ? 'block' : '') : input.value;
+  if (!isSwitch) input.closest('.cat-item').className = `cat-item kind-${state || 'none'}`;
   return saveSettings(settings => {
-    const others = (settings.categories || []).filter(c => c !== cat);
-    return { categories: on ? [...others, cat] : others };
+    const others = key => (settings[key] || []).filter(c => c !== cat);
+    return {
+      categories: [...others('categories'), ...(state === 'block' ? [cat] : [])],
+      ...((settings.allowed_categories || state === 'allow') && { allowed_categories: [...others('allowed_categories'), ...(state === 'allow' ? [cat] : [])] }),
+    };
   });
+}
+
+const chosenMode = () => document.querySelector('#site-mode input:checked').value;
+
+/** Says what the chosen mode will do. Nothing changes before "Change". */
+function chooseMode() {
+  const settings = parseSettings(currentDevice), mode = chosenMode();
+  const open = new Set([...(settings.whitelisted_domains || []), ...(currentDevice.approved_sites || []).map(a => a.domain)]);
+  document.getElementById('mode-change').hidden = mode === modeOf(settings);
+  document.getElementById('mode-effect').textContent = modeEffect(mode, (settings.allowed_categories || []).length, open.size);
+}
+
+async function changeMode() {
+  const mode = chosenMode();
+  if (!await saveSettings(() => ({ mode, whitelist_only: undefined }))) return;
+  renderSettings();
+  document.querySelector('#site-mode input:checked').focus();
+}
+
+function keepMode() {
+  renderSettings();
+  document.querySelector('#site-mode input:checked').focus();
 }
 
 async function savePin() {

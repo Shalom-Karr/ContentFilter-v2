@@ -92,12 +92,22 @@
 
         <div class="detail-section">
           <h3>Presets</h3>
-          <p class="hint">Fill in the categories, safe search, allowed sites and hours for a child, teen, adult or work PC. You see every setting before it is saved.</p>
+          <p class="hint">Fill in how sites open, the kinds of sites, safe search, your list and the hours for a child, teen, adult or work PC. You see every setting before it is saved.</p>
           <button class="btn btn-outline btn-sm" data-action="openPresets">Choose a preset</button>
         </div>
 
         <div class="detail-section">
-          <h3>Blocked categories</h3>
+          <h3>How sites open</h3>
+          <div id="site-mode"></div>
+          <div id="mode-change" class="mode-change" hidden>
+            <p id="mode-effect" role="status"></p>
+            <button class="btn btn-primary btn-sm" data-action="changeMode">Change</button>
+            <button class="btn btn-outline btn-sm" data-action="keepMode">Keep as it was</button>
+          </div>
+        </div>
+
+        <div class="detail-section" id="kinds">
+          <h3 id="kinds-title">Blocked categories</h3>
           <div class="cat-grid" id="cat-grid"></div>
         </div>
 
@@ -105,8 +115,6 @@
           <h3>Browsing rules</h3>
           <label class="toggle rule"><input type="checkbox" id="safe-search" data-action="toggleSetting" data-arg="safe_search"><span class="toggle-track"></span>
             <span><strong>Safe search</strong><small>Hides explicit results on Google, Bing, DuckDuckGo and YouTube.</small></span></label>
-          <label class="toggle rule"><input type="checkbox" id="whitelist-only" data-action="toggleSetting" data-arg="whitelist_only"><span class="toggle-track"></span>
-            <span><strong>Allowed sites only</strong><small>Blocks every site that is not on the Whitelist below.</small></span></label>
           <label class="toggle rule"><input type="checkbox" id="watch-only" data-action="toggleWatchOnly"><span class="toggle-track"></span>
             <span><strong>Watch-only mode</strong><small id="watch-only-hint"></small></span></label>
           <label class="toggle rule"><input type="checkbox" id="allow-work-tools" data-action="toggleSetting" data-arg="allow_work_tools"><span class="toggle-track"></span>
@@ -180,6 +188,7 @@
 
         <div class="detail-section">
           <h3>Whitelist</h3>
+          <p class="hint">Your list: these sites open in every mode.</p>
           <div class="domain-list" id="whitelist"></div>
           <div class="domain-add">
             <input type="text" class="form-input" id="wl-input" placeholder="example.com" aria-label="Site to allow">
@@ -251,7 +260,7 @@
       <button class="btn btn-ghost btn-sm" data-close-modal>Close</button>
     </div>
     <div class="modal-body">
-      <p class="hint">Nothing changes until you save. Saving replaces this PC's categories, safe search, allowed sites and no-internet hours. Everything else stays.</p>
+      <p class="hint">Nothing changes until you save. Saving replaces how sites open on this PC, its kinds of sites, safe search, your list and the no-internet hours. Everything else stays.</p>
       <div id="preset-box"></div>
     </div>
     <div class="modal-footer">

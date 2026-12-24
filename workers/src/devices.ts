@@ -1,7 +1,7 @@
 import { Env, Account, Device } from './types';
 import { generateId, queryOne, queryAll, execute } from './db';
 import { adminAuth, deviceAuth, jsonResponse, ownDevice, pageOf, sha256Hex } from './middleware';
-import { buildPolicy, categoriesOf, DEFAULT_CATEGORIES, lockedCategories, normalizeDomain } from './policy';
+import { allowedCategoriesOf, buildPolicy, categoriesOf, DEFAULT_CATEGORIES, lockedCategories, normalizeDomain } from './policy';
 import { hashPin, pinProblem } from './pin';
 import { takeCommands } from './commands';
 import { UPDATE_EVENTS } from './updates';
@@ -91,12 +91,14 @@ export async function listDevices(request: Request, env: Env): Promise<Response>
   })), 200, { 'X-Total-Count': String(total?.n ?? 0) });
 }
 
-/** Refuses to turn off a locked category that is on now. The page shows the same, but only this decides. */
-function lockedOff(account: Account, now: string[], next: Record<string, unknown>): Response | null {
-  const refused = lockedCategories(account).filter(c => now.includes(c) && !categoriesOf(next).includes(c));
-  if (!refused.length) return null;
-  const names = refused.map(c => c === 'Proxy' ? 'VPNs and proxies' : c).join(', ');
-  return jsonResponse({ error: `Locked. Only the owner can turn this off: ${names}.` }, 403);
+/** Refuses to turn off a locked category that is on now, or to allow one. The page shows the same, but only this decides. */
+function lockedOff(account: Account, now: string[], next: Record<string, unknown>, allowedNow: string[] = []): Response | null {
+  const locked = lockedCategories(account);
+  const refuse = (what: string, refused: string[]) => refused.length
+    ? jsonResponse({ error: `Locked. Only the owner can ${what} this${what === 'turn' ? ' off' : ''}: ${refused.map(c => c === 'Proxy' ? 'VPNs and proxies' : c).join(', ')}.` }, 403)
+    : null;
+  return refuse('turn', locked.filter(c => now.includes(c) && !categoriesOf(next).includes(c)))
+    ?? refuse('allow', locked.filter(c => allowedCategoriesOf(next).includes(c) && !allowedNow.includes(c)));
 }
 
 export async function createDevice(request: Request, env: Env): Promise<Response> {
@@ -198,7 +200,7 @@ export async function getDevice(request: Request, env: Env, deviceId: string): P
   return jsonResponse({
     ...device,
     pin_permissions: JSON.parse(device.pin_permissions),
-    settings: { ...JSON.parse(device.settings), categories: policy.categories },
+    settings: { ...JSON.parse(device.settings), categories: policy.categories, allowed_categories: policy.allowed_categories, mode: policy.mode },
     settings_revision: await sha256Hex(device.settings),
     pin_hash: undefined,
     token_hash: undefined,
@@ -265,7 +267,7 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
     if (older && NEW_SETTINGS.some(key => body.settings![key] === true && before[key] !== true)) {
       return jsonResponse({ error: 'Needs filter version 0.5.0. Update this PC first.' }, 409);
     }
-    const refusal = lockedOff(account, categoriesOf(before), body.settings);
+    const refusal = lockedOff(account, categoriesOf(before), body.settings, allowedCategoriesOf(before));
     if (refusal) return refusal;
     nowBlocked = oneListEach(before, body.settings);
     const after = body.settings;

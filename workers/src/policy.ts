@@ -11,6 +11,10 @@ const CATEGORIES = [
 const FILE_KINDS = ['video', 'audio', 'images', 'programs'];
 export const DEFAULT_CATEGORIES = ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence'];
 
+/** How it is decided whether a site opens. Must match Mode in agent/src/config/mod.rs. */
+const MODES = ['sites', 'kinds', 'all'] as const;
+export type Mode = typeof MODES[number];
+
 export interface PauseCommand {
   id: string;
   expires_at: string | null;
@@ -25,6 +29,8 @@ export interface Schedule {
 
 export interface DevicePolicy {
   categories: string[];
+  allowed_categories: string[];
+  mode: Mode;
   whitelisted_domains: string[];
   blacklisted_domains: string[];
   blocked_apps: string[];
@@ -100,7 +106,18 @@ export function categoriesOf(settings: Record<string, unknown>): string[] {
   return [...new Set(names)].filter(c => CATEGORIES.includes(c));
 }
 
-/** The categories this account may not turn off. */
+/** The kinds of sites that open in the mode "kinds". A kind that is also blocked stays blocked. */
+export function allowedCategoriesOf(settings: Record<string, unknown>): string[] {
+  const blocked = categoriesOf(settings);
+  return [...new Set(strings(settings.allowed_categories))].filter(c => CATEGORIES.includes(c) && !blocked.includes(c));
+}
+
+/** Settings from before 0.5.0 have only `whitelist_only`. */
+function modeOf(settings: Record<string, unknown>): Mode {
+  return MODES.find(mode => mode === settings.mode) ?? (settings.whitelist_only === true ? 'sites' : 'all');
+}
+
+/** The categories this account may not turn off or allow. */
 export function lockedCategories(account: Account): string[] {
   if (account.role === 'super_admin') return [];
   const unlocked = strings(JSON.parse(account.unlocked_categories));
@@ -119,10 +136,13 @@ export async function buildPolicy(env: Env, device: Device): Promise<{ revision:
 
   const policy: DevicePolicy = {
     categories: categoriesOf(settings),
+    allowed_categories: allowedCategoriesOf(settings),
+    mode: modeOf(settings),
     whitelisted_domains: [...new Set(allow.map(normalizeDomain).filter(Boolean))],
     blacklisted_domains: [...new Set(strings(settings.blacklisted_domains).map(normalizeDomain).filter(Boolean))],
     blocked_apps: [...new Set(strings(settings.blocked_apps).map(appName).filter(Boolean))],
-    whitelist_only: settings.whitelist_only === true,
+    // For a filter that does not know modes: too strict is better than open.
+    whitelist_only: modeOf(settings) !== 'all',
     watch_only: settings.watch_only === true,
     safe_search: settings.safe_search !== false,
     allow_work_tools: settings.allow_work_tools === true,

@@ -5,7 +5,7 @@ use serde::Deserialize;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 
-use crate::config::{known_categories, recovery, ConfigError, FilterCategory, FilterConfig, Schedule};
+use crate::config::{known_categories, recovery, ConfigError, FilterCategory, FilterConfig, Mode, Schedule};
 use crate::console::{self, RemoteCommand};
 use crate::dns::BlockedDomainCache;
 use crate::logging::{self, ActivityLogger};
@@ -38,6 +38,9 @@ struct SyncResponse {
 struct Policy {
     #[serde(deserialize_with = "known_categories")]
     categories: Vec<FilterCategory>,
+    #[serde(default, deserialize_with = "known_categories")]
+    allowed_categories: Vec<FilterCategory>,
+    mode: Option<Mode>,
     whitelisted_domains: Vec<String>,
     blacklisted_domains: Vec<String>,
     blocked_apps: Vec<String>,
@@ -77,6 +80,8 @@ struct PauseCommand {
 fn merge(current: &FilterConfig, revision: String, policy: Policy) -> FilterConfig {
     FilterConfig {
         categories: policy.categories,
+        allowed_categories: policy.allowed_categories,
+        mode: policy.mode,
         whitelisted_domains: policy.whitelisted_domains,
         blacklisted_domains: policy.blacklisted_domains,
         blocked_apps: policy.blocked_apps,
@@ -474,6 +479,11 @@ mod tests {
         assert_eq!(merged.max_pause_minutes, 30);
         assert!(!merged.watch_only, "a server that does not know watch-only must not turn it on");
         assert!(!merged.strict_udp && !merged.allow_work_tools);
+        assert_eq!(merged.mode(), Mode::All, "a server that does not know modes");
+        let kinds = RESPONSE.replacen("\"policy\": {", "\"policy\": { \"mode\": \"kinds\", \"allowed_categories\": [\"Education\"],", 1);
+        let resp: SyncResponse = serde_json::from_str(&kinds).unwrap();
+        let teen = merge(&current, resp.revision, resp.policy);
+        assert_eq!((teen.mode(), teen.allowed_categories), (Mode::Kinds, vec![FilterCategory::Education]));
         let newer = RESPONSE.replacen("\"SocialMedia\"", "\"FromTheFuture\", \"Streaming\"", 1);
         let resp: SyncResponse = serde_json::from_str(&newer).expect("one unknown name must not stop every other change");
         assert_eq!(resp.policy.categories, [FilterCategory::Adult, FilterCategory::Videos, FilterCategory::Music]);

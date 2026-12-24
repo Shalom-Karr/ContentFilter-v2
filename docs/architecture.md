@@ -132,7 +132,7 @@ DNS messages follow RFC 1035. Our parser handles:
 
 Domains are stored in `HashSet<String>` collections, one per category. A site on several lists is always reported under the first of these: Malware, Adult, Gambling, Drugs, Violence, Weapons, AlcoholTobacco, Proxy, RemoteControl, Piracy, Dating, Chat, Ai, SocialMedia, Gaming, Videos, Music, Comics, Astrology, Gossip, Sports, Forums, Webmail, FileSharing, Crypto, Money, Jobs, Travel, Food, Shopping, News, Health, Education, Religion, ShortLinks, Ads. Malware leads because the public adult, gambling and social media lists repeat the whole malware list. The order is that of `FilterCategory` in `agent/src/config/mod.rs`. A category name the agent does not know is left out, so one added later cannot make the settings unreadable. Agents before 0.5.0 stop taking changes when they meet a name they do not know.
 
-Three more reasons are not lists: `BlockedByManager` (the manager's own blocked sites), `OffHours` (no-internet hours) and `NotListed` ("Allowed sites only").
+Four more reasons are not lists: `BlockedByManager` (the manager's own blocked sites), `OffHours` (no-internet hours) `NotListed` (the PC opens only the sites on the list) and `Unknown` (the PC opens only some kinds of sites, and this one is on no list of theirs).
 
 **Public blocklists:** Until signed lists are published (see [Category lists](#category-lists)), the agent downloads blocklists from public sources:
 - **Steven Black hosts** — unified hosts, porn, gambling, social media variants
@@ -166,7 +166,7 @@ This means blocking `example.com` automatically blocks all subdomains.
 
 **Allowed and blocked under one another:** the closer name wins. With `school.example` allowed and `games.school.example` blocked, the games part stays blocked. The same name in both lists is allowed.
 
-**Always open:** Windows Update, Defender's updates and the Windows clock are not touched by no-internet hours or "Allowed sites only", because a PC that never gets them is less safe. A manager can still block them by name.
+**Always open:** Windows Update, Defender's updates and the Windows clock are not touched by no-internet hours or by the mode, because a PC that never gets them is less safe. A manager can still block them by name.
 
 ### Upstream forwarding
 
@@ -182,11 +182,11 @@ The network's own server is there for hotels, schools and sign-in pages that blo
 
 If the network's server gives a public address for a name under a suffix, as offices do for their website, the public servers are asked and their answer counts. Local-only names such as `nas.lan` never go to a public server. If a suffix's network has no DNS server inside it, its names are looked up like any other.
 
-All other names go to the public servers first. If those say the name does not exist, the network's servers are asked too, for at most 0.3 seconds. In every case the network's answer counts only if each address in it is private (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) and it does not lead to a blocked name. Otherwise whoever controls the router could give a made-up name a blocked site's address. `wpad` is never accepted, because browsers look for a proxy under that name. With "Allowed sites only", such names must be on the allowed list.
+All other names go to the public servers first. If those say the name does not exist, the network's servers are asked too, for at most 0.3 seconds. In every case the network's answer counts only if each address in it is private (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) and it does not lead to a blocked name. Otherwise whoever controls the router could give a made-up name a blocked site's address. `wpad` is never accepted, because browsers look for a proxy under that name. In the modes `sites` and `kinds`, such names must be on the allowed list.
 
 Limits: DNS servers typed in after the filter took over are not used. IPv6 servers known only from router announcements are missed. Windows sends names with a policy table (NRPT) rule straight to that rule's server, and the firewall blocks this.
 
-The filter's own downloads (updates and category lists) are looked up the same way but skip the PC's own rules, so "Allowed sites only", no-internet hours or a block on GitHub cannot stop updates.
+The filter's own downloads (updates and category lists) are looked up the same way but skip the PC's own rules, so a strict mode, no-internet hours or a block on GitHub cannot stop updates.
 
 ---
 
@@ -601,16 +601,24 @@ Dashboard config changes usually take effect within about 30 seconds without res
 3. **DNS filter**: `dns::run()` builds the new blocklist in full, swaps it in, then marks the revision as applied
 4. **Confirmation**: the agent calls sync again with the applied revision, and the dashboard shows that the PC has the latest changes
 
-5. **Auto-whitelist** — The API endpoint domain (`filter.shalomkarr.com`) is automatically whitelisted so config sync always works, even in whitelist-only mode
+5. **Auto-whitelist** — The API endpoint domain (`filter.shalomkarr.com`) is automatically whitelisted so config sync always works, in every mode
 
-### Whitelist-only mode
+### How sites open: three modes
 
-An optional per-device mode where **all** domains are blocked by default, and only explicitly whitelisted domains are accessible:
+Each PC has one `mode`. The manager picks it in the dashboard, or a preset fills it in.
 
-- **Config field:** `FilterConfig.whitelist_only: bool` (serde default `false`)
-- **BlocklistManager** has `whitelist_only: RwLock<bool>`, updated via `set_whitelist_only()`
-- **Domain check order:** whitelist (allow) → whitelist-only mode (block all non-whitelisted) → blacklist → categories
-- Toggled per-device from the dashboard; synced via config hot-reload
+| Mode | On screen | What opens |
+|------|-----------|------------|
+| `sites` | "Only sites on my list" | Only the sites on the manager's list |
+| `kinds` | "Only kinds of sites I allow" | The manager's list and the categories in `allowed_categories`. A site that is on no list is blocked as `Unknown` |
+| `all` | "Everything except what I block" | Every site, except the blocked categories and the manager's blocked sites |
+
+- **Order of the checks:** the manager's own lists (the closer name wins), mode `sites`, no-internet hours, blocked categories, mode `kinds`. A blocked category wins over an allowed one.
+- **Page parts:** in `kinds`, 30 exact names for fonts, scripts and sign-in checks open too (`PAGE_PARTS` in `agent/src/dns/blocklist.rs`), because many pages need them. Networks where anyone can put a site, such as `cloudfront.net`, are not among them, so some pages miss pictures.
+- **No-internet hours** also close the manager's list in `sites` and `kinds`. In `all`, the list stays open.
+- **Always open:** our own server, Windows Update, Defender's updates and the clock.
+- **Locked categories:** a partner who may not turn a category off may not allow it either. The server answers 403.
+- **Older settings and versions:** settings without a `mode` keep their meaning: `whitelist_only` true is `sites`, false is `all`. The server still sends `whitelist_only`, true for both strict modes, so an older filter is too strict, never open.
 
 ### Watch-only mode
 
@@ -632,7 +640,16 @@ An optional per-device mode where **all** domains are blocked by default, and on
 
 ### Presets
 
-`dashboard/presets.js` holds the four presets. They are ordinary settings: categories, safe search, allowed sites and no-internet hours. The server and the PC do not know which preset was used.
+`dashboard/presets.js` holds the four presets. They are ordinary settings: mode, categories, safe search, allowed sites and no-internet hours.
+
+| Preset | Mode | Opens | No internet |
+|--------|------|-------|-------------|
+| Child | `sites` | 27 learning sites | 8 PM to 7 AM |
+| Teen | `kinds` | Education, News, Music, Sports, Shopping, Health, Travel, Food, and 11 search and school sites | 11 PM to 6 AM |
+| Adult | `all` | Everything except the 7 safety categories | none |
+| Work | `all` | Everything except the 7 safety categories, social media, videos, music and games. 22 work sites stay open, among them LinkedIn, Slack, Teams, Zoom, WhatsApp and YouTube | none |
+
+ The server and the PC do not know which preset was used.
 
 ---
 

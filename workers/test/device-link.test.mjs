@@ -31,7 +31,7 @@ async function newDevice(name) {
 // The page's script has no exports: it is loaded with a plain <script> tag.
 async function loadPresets() {
   const code = readFileSync(new URL('../dashboard/presets.js', root), 'utf8');
-  return new Function(`${code}; return { PRESETS, CATEGORIES };`)();
+  return new Function(`${code}; return { PRESETS, CATEGORIES, MODES };`)();
 }
 
 const LOCKED = ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence'];
@@ -580,7 +580,7 @@ test('the server, the dashboard and the agent know the same categories', async (
   const { CATEGORIES } = await loadPresets();
   const names = Object.keys(CATEGORIES);
   const enumText = read('../../agent/src/config/mod.rs').match(/pub enum FilterCategory \{([^}]*)\}/)[1].replace(/\/\/.*/g, '');
-  const reasons = ['OffHours', 'NotListed', 'BlockedByManager'];
+  const reasons = ['OffHours', 'NotListed', 'BlockedByManager', 'Unknown'];
   assert.deepEqual([...names].sort(), enumText.match(/\w+/g).filter(name => !reasons.includes(name)).sort());
   const d = await newDevice('every category');
   await save(d.id, { settings: { categories: names } });
@@ -596,6 +596,51 @@ test('settings with the old category for video and music block both, also after 
   assert.deepEqual((await sync(d.token)).body.policy.categories, ['Videos', 'Music', 'Adult']);
 });
 
+test('the server, the dashboard and the agent know the same modes', async () => {
+  const { MODES } = await loadPresets();
+  const enumText = readFileSync(new URL('../../agent/src/config/mod.rs', import.meta.url), 'utf8').match(/pub enum Mode \{([^}]*)\}/)[1];
+  assert.deepEqual(Object.keys(MODES), enumText.replace(/\/\/.*/g, '').match(/\b[A-Z]\w+/g).map(name => name.toLowerCase()));
+  for (const mode of Object.keys(MODES)) {
+    const d = await newDevice(`mode ${mode}`);
+    await save(d.id, { settings: { mode, whitelist_only: mode === 'all' } });
+    const { policy } = (await sync(d.token)).body;
+    assert.deepEqual([policy.mode, policy.whitelist_only], [mode, mode !== 'all'], 'an older filter is too strict, never open');
+  }
+});
+
+test('settings from before there were modes keep their meaning, and a blocked kind is never allowed', async () => {
+  const d = await newDevice('before modes');
+  const now = async settings => { await save(d.id, { settings }); return (await sync(d.token)).body.policy; };
+  assert.equal((await now({})).mode, 'all');
+  assert.equal((await now({ whitelist_only: true })).mode, 'sites');
+  assert.equal((await call('GET', `/devices/${d.id}`, as('owner'))).body.settings.mode, 'sites');
+  assert.equal((await now({ mode: 'open', whitelist_only: true })).mode, 'sites', 'a mode nobody knows');
+  const kinds = await now({ mode: 'kinds', categories: ['Adult', 'News'], allowed_categories: ['Education', 'News', 'Education', 'Nonsense'] });
+  assert.deepEqual([kinds.categories, kinds.allowed_categories], [['Adult', 'News'], ['Education']]);
+});
+
+test('a partner cannot allow a locked category, unless the owner already did', async () => {
+  const settings = { mode: 'kinds', categories: without('Dating'), allowed_categories: ['News', 'Dating'] };
+  const refused = await call('POST', '/devices', as('partner'), { name: 'kinds', settings: { ...settings, categories: LOCKED, allowed_categories: ['News'] } });
+  assert.equal(refused.status, 201, 'what is not locked can be allowed');
+  const { id } = refused.body;
+  await db.prepare('UPDATE devices SET settings = ? WHERE id = ?').bind(JSON.stringify({ mode: 'kinds', categories: without('Dating') }), id).run();
+  const put = async next => call('PUT', `/devices/${id}`, as('partner'), {
+    settings: next, settings_revision: (await call('GET', `/devices/${id}`, as('partner'))).body.settings_revision });
+  const answer = await put(settings);
+  assert.deepEqual([answer.status, answer.body.error], [403, 'Locked. Only the owner can allow this: Dating.']);
+  await db.prepare('UPDATE devices SET settings = ? WHERE id = ?').bind(JSON.stringify(settings), id).run();
+  assert.equal((await put({ ...settings, safe_search: false })).status, 200);
+});
+
+test('the work preset opens work sites that a list of social media, videos or dating names', async () => {
+  const { PRESETS } = await loadPresets();
+  const { settings, sites } = PRESETS.work;
+  for (const site of ['linkedin.com', 'licdn.com', 'slack.com', 'teams.microsoft.com', 'zoom.us', 'youtube.com', 'whatsapp.com']) assert.ok(sites.includes(site), site);
+  for (const open of ['Webmail', 'Ai', 'FileSharing', 'RemoteControl', 'News', 'Shopping', 'Money', 'Chat', 'Jobs']) assert.ok(!settings.categories.includes(open), open);
+  for (const closed of ['SocialMedia', 'Videos', 'Gaming', 'Dating', 'Adult', 'Gambling']) assert.ok(settings.categories.includes(closed), closed);
+});
+
 test('presets use only categories and hours the PC understands', async () => {
   const { PRESETS } = await loadPresets();
   assert.deepEqual(Object.keys(PRESETS), ['child', 'teen', 'adult', 'work']);
@@ -608,7 +653,8 @@ test('presets use only categories and hours the PC understands', async () => {
     assert.deepEqual(policy.categories, preset.settings.categories, name);
     assert.deepEqual(policy.schedules, preset.settings.schedules, name);
     assert.equal(policy.safe_search, preset.settings.safe_search, name);
-    assert.equal(policy.whitelist_only, name === 'child', name);
+    assert.equal(policy.mode, { child: 'sites', teen: 'kinds', adult: 'all', work: 'all' }[name], name);
+    assert.deepEqual(policy.allowed_categories, preset.settings.allowed_categories, `${name} allows nothing that it also blocks`);
     assert.ok(['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence'].every(c => policy.categories.includes(c)), `${name} is not weaker than the default`);
   }
 });

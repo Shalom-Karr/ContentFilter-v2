@@ -83,3 +83,15 @@ semafor.com
 puck.news
 theepochtimes.com
 rt.com
+nyt.com
+guim.co.uk
+theguardian.com
+cnn.io
+cnn.com
+bbci.co.uk
+gannett-cdn.com
+usatoday.com
+wsj.net
+s-nbcnews.com
+nbcnews.com
+npr.brightspotcdn.com

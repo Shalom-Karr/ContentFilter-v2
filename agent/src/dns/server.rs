@@ -320,11 +320,11 @@ async fn answer_query(
     }
 
     debug!(domain = %domain, "Forwarding upstream");
-    // With only allowed sites open, or at night, every other name counts as blocked. That is about
+    // With only allowed sites or kinds open, or at night, every other name counts as blocked. That is about
     // the name that was asked, which has passed, and not about where it leads.
     let blocked = |name: &str| {
-        use crate::config::FilterCategory::{NotListed, OffHours};
-        !lifted && blocklist.is_blocked(name).is_some_and(|c| !matches!(c, NotListed | OffHours))
+        use crate::config::FilterCategory::{NotListed, OffHours, Unknown};
+        !lifted && blocklist.is_blocked(name).is_some_and(|c| !matches!(c, NotListed | OffHours | Unknown))
     };
     let owner = networks.owner(&domain);
     let found = match &owner {
@@ -931,6 +931,40 @@ mod tests {
         assert_eq!(look_up("nas.lan", &lists, public, &[nas]).await, block_page, "not an allowed site");
         lists.add_whitelist("nas.lan");
         assert_eq!(look_up("nas.lan", &lists, public, &[to_server]).await.0, 0);
+    }
+
+    #[tokio::test]
+    async fn with_only_some_kinds_allowed_a_network_name_may_lead_to_an_unknown_one_but_not_to_a_blocked_one() {
+        use crate::config::{FilterCategory::{Adult, Education, Gaming}, Mode};
+        let dir = std::env::temp_dir().join(format!("kinds-dns-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("education.txt"), "school.example").unwrap();
+        std::fs::write(dir.join("gaming.txt"), "game.example").unwrap();
+        let lists = lists();
+        lists.load_directory(&dir, &[Adult, Gaming]);
+        lists.allow_kinds(&dir, &[Education]);
+        lists.add_blacklist("bet.example");
+        lists.set_mode(Mode::Kinds);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let public = no_such_name().await;
+        let leads_to = |target: &'static str| fake(move |a| {
+            add_record(a, DNS_TYPE_CNAME, &encode_domain_name(target));
+            add_address(a, "192.168.1.20".parse().unwrap());
+            true
+        });
+        let found = (0, vec!["192.168.1.20".to_string()]);
+        let unknown = leads_to("storage.lan").await;
+        assert_eq!(look_up("files.school.example", &lists, public, &[unknown]).await, found);
+        for target in ["www.game.example", "www.bet.example"] {
+            let network = leads_to(target).await;
+            assert_eq!(look_up("files.school.example", &lists, public, &[network]).await, (RCODE_NO_SUCH_NAME, vec![]), "{target}");
+        }
+        let block_page = (0, vec!["127.0.0.1".to_string()]);
+        let known = answers_with(&["203.0.113.9"]).await;
+        assert_eq!(look_up("storage.lan", &lists, public, &[unknown]).await, block_page, "asked for by its own name");
+        assert_eq!(look_up("other.example", &lists, known, &[]).await, block_page);
+        assert_eq!(look_up("www.school.example", &lists, known, &[]).await, (0, vec!["203.0.113.9".to_string()]));
     }
 
     #[tokio::test]
