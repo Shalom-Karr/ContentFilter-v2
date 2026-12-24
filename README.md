@@ -207,7 +207,7 @@ ContentFilter-v2/
 
 ### Install
 
-Download `ShalomKarrFilterSetup.exe` from the [latest release](https://github.com/Shalom-Karr/ContentFilter-v2/releases) and run as administrator. The installer:
+Download `ShalomKarrFilterSetup.exe` from the [latest release](https://github.com/Shalom-Karr/ContentFilter-v2/releases), open it and choose **Yes** when Windows asks to allow changes. On a standard account Windows asks for an administrator password. The installer:
 - Prompts for an activation key (get one from the admin dashboard)
 - Installs agent + watchdog to `C:\Program Files\ShalomKarr Filter\`
 - Adds a first blocklist; the agent downloads the full lists right after
