@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use content_filter_watchdog::files;
 use filter_release::{FILES, MANIFEST};
 
 use crate::{hidden_command, run_sc, set_recovery, stop_service, DATA_DIR, DOWNLOAD_BASE, INSTALL_DIR, UNINSTALL_KEY};
@@ -15,20 +16,10 @@ fn installed(name: &str) -> PathBuf {
     Path::new(INSTALL_DIR).join(name)
 }
 
-/// Puts `name.new` in place of an installed program, which may be running. There is a complete file
-/// under that name at all times, except for a moment when a running program is moved aside.
+/// Puts `name.new` in place of an installed program, which may be running.
 fn replace(name: &str) -> Result<(), String> {
-    let (target, new, old) = (installed(name), installed(&format!("{name}.new")), installed(&format!("{name}.old")));
-    let failed = |e: std::io::Error| format!("{name} could not be replaced: {e}");
-    if std::fs::rename(&new, &target).is_ok() {
-        return Ok(());
-    }
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(&target, &old).map_err(failed)?;
-    std::fs::rename(&new, &target).map_err(|e| {
-        let _ = std::fs::rename(&old, &target);
-        failed(e)
-    })
+    files::replace(&installed(&format!("{name}.new")), &installed(name))
+        .map_err(|e| format!("{name} could not be replaced: {e}"))
 }
 
 /// The new version answers, and a download works through its DNS and firewall.
@@ -102,6 +93,7 @@ pub fn run(version: &str) {
     if !folder.starts_with(DATA_DIR) {
         return;
     }
+    let _lock = files::hold_setup_lock();
     let error = apply(&folder, version).err();
     let result = serde_json::json!({ "version": version, "error": error });
     let _ = std::fs::write(Path::new(DATA_DIR).join("update-result.json"), result.to_string());

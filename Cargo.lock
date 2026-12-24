@@ -222,6 +222,7 @@ dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "chrono",
+ "content-filter-watchdog",
  "filter-release",
  "hex",
  "http-body-util",
@@ -251,7 +252,6 @@ dependencies = [
 name = "content-filter-watchdog"
 version = "0.5.0"
 dependencies = [
- "hex",
  "sha2",
  "tracing",
  "tracing-subscriber",
@@ -1362,6 +1362,7 @@ dependencies = [
 name = "shalomkarr-filter-setup"
 version = "0.5.0"
 dependencies = [
+ "content-filter-watchdog",
  "filter-release",
  "hostname",
  "reqwest",

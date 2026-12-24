@@ -19,7 +19,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Block Page + PIN API** — Branded block page at `filter.shalomkarr.com` with PIN verification, temporary pause, and unblock request endpoints on 127.0.0.1:80
 - **TLS Block Page** — Self-signed CA with per-domain certificate generation; HTTPS-only blocked sites show a block page on 127.0.0.1:443 instead of "connection refused"
 - **PIN System** — Admin-set device PIN for temporary pause (DNS only — WFP security rules stay active); configurable max duration and permissions
-- **Tamper-Resistant Watchdog** — Separate binary that monitors the agent; mutual heartbeat restarts either if killed
+- **Tamper-Resistant Watchdog** — A second service. Each of the two starts the other again when it stops, and replaces it after a minute without a sign of life. The watchdog also puts back a changed agent program
 - **Encrypted Config** — AES-256-GCM encryption with hardware-fingerprint-derived key (PBKDF2, 600K rounds)
 - **Config Hot-Reload** — Config changes from dashboard usually take effect within 30 seconds without service restart; watch-channel broadcasts to all subsystems
 - **Allowed Sites Only** — Optional mode that blocks all sites except those on the whitelist
@@ -77,8 +77,8 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
                                           |
   +------------------+          +---------+---------+
   |    Watchdog      |<-------->|   Filter Agent    |
-  | (heartbeat/      |  mutual  | (orchestrates all |
-  |  integrity check)|  watch   |  subsystems)      |
+  | (heartbeat, puts |  mutual  | (orchestrates all |
+  | files back)      |  watch   |  subsystems)      |
   +------------------+          +---------+---------+
                                           |
                                           v
@@ -96,7 +96,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 | Component | Language | Purpose |
 |-----------|----------|---------|
 | **content-filter-agent** | Rust (tokio) | DNS resolver, WFP manager, process monitor, registry guard, block page + PIN API, config sync, log upload |
-| **content-filter-watchdog** | Rust (std) | Service monitor, file integrity, heartbeat, registry guard |
+| **content-filter-watchdog** | Rust (std) | Restarts a stopped or hung agent, puts back a changed agent program and hosts file |
 | **workers** | TypeScript (Cloudflare Workers + D1) | REST API, device management, PIN/pause, IT partner approval, uninstall codes |
 | **dashboard** | HTML/CSS/JS | Admin UI — device config, partner management, activity logs, unblock requests |
 | **block page** | HTML/CSS/JS | Embedded in agent binary; served on 127.0.0.1:80 |
@@ -149,17 +149,19 @@ ContentFilter-v2/
 │       │   ├── tls.rs                  # TLS block page on :443 with per-domain certs
 │       │   └── page.html               # Branded block page (embedded)
 │       ├── heartbeat/
-│       │   └── mod.rs                  # Named-event heartbeat with watchdog
+│       │   └── mod.rs                  # Signs of life to the watchdog, and the watch on it
 │       └── logging/
 │           └── mod.rs                  # SQLite activity logging
 ├── watchdog/
 │   ├── Cargo.toml                      # Watchdog binary crate (minimal deps)
 │   └── src/
 │       ├── main.rs                     # Windows service entry + main loop
-│       ├── service_monitor.rs          # SCM queries, agent restart
+│       ├── lib.rs                      # Shared with the agent and setup
+│       ├── service_monitor.rs          # Starts the other service, ends it when it hangs
+│       ├── files.rs                    # Setup lock, safe file replacement
 │       ├── hosts_guard.rs              # Hosts file guard
-│       ├── file_integrity.rs           # SHA-256 binary verification
-│       └── heartbeat.rs               # Named-event heartbeat with agent
+│       ├── file_integrity.rs           # Puts back a changed agent program
+│       └── heartbeat.rs                # Signs of life, and when silence means a hang
 ├── release/                            # Release signature check, shared by agent and setup; signing tool
 ├── tray/
 │   ├── Cargo.toml                      # System tray binary crate

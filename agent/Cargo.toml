@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 filter-release = { path = "../release" }
+content-filter-watchdog = { path = "../watchdog" }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
