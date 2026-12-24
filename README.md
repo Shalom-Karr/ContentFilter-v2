@@ -138,7 +138,7 @@ ContentFilter-v2/
 │       ├── process/
 │       │   ├── mod.rs                  # Process monitor entry point
 │       │   ├── monitor.rs              # Process polling + kill logic
-│       │   └── hasher.rs               # SHA-256 file hashing with cache
+│       │   └── identity.rs             # Original name, maker, and Tor by its contents
 │       ├── report.rs                   # Problem reports: checks the form, removes personal details
 │       ├── registry/
 │       │   ├── mod.rs                  # Registry guard entry point
@@ -146,6 +146,7 @@ ContentFilter-v2/
 │       ├── blockpage/
 │       │   ├── mod.rs                  # Block page server entry point
 │       │   ├── server.rs               # HTTP server on 127.0.0.1:80
+│       │   ├── ca_store.rs             # Our certificate in the PC's list of trusted roots
 │       │   ├── tls.rs                  # TLS block page on :443 with per-domain certs
 │       │   └── page.html               # Branded block page (embedded)
 │       ├── heartbeat/

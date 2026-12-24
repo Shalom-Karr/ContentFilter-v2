@@ -300,7 +300,9 @@ Detects and kills applications that could be used to bypass the filter.
 2. For each running process, check against the blocked app list:
    - **Name match** (case-insensitive): e.g., `tor.exe`
    - **Path match**: e.g., contains `\Tor Browser\`
-   - **SHA-256 hash match**: catches renamed executables
+   - **Original name**: the name the maker put inside the file, so renaming `openvpn.exe` does not help
+   - **Maker**: part of the company name in the file's signature, for example `Psiphon`
+   - **Contents**: Tor and its helpers are recognised by a text inside the file
 3. If matched: `TerminateProcess` immediately
 4. Log the blocked launch (app name, process name, PID, path, reason)
 
@@ -320,10 +322,6 @@ Detects and kills applications that could be used to bypass the filter.
 | DNSCrypt | `dnscrypt-proxy.exe` | Encrypted DNS |
 | Stubby | `stubby.exe` | DNS-over-TLS client |
 | Cloudflared | `cloudflared.exe` | Cloudflare DNS tunnel |
-
-### File hashing
-
-The `AppHasher` computes SHA-256 of executable files using the `sha2` crate. Hashes are cached in a `HashMap<PathBuf, String>` and invalidated if the file's modification time changes. This catches renamed executables — if someone renames `tor.exe` to `browser.exe`, the hash still matches.
 
 ---
 
@@ -791,14 +789,13 @@ rate_limits         (key TEXT PK, attempts, first_attempt, last_attempt, locked_
 
 ### Local storage
 
-SQLite database at `C:\ProgramData\ContentFilter\logs.db` with six tables:
+SQLite database at `C:\ProgramData\ContentFilter\logs.db` with five tables:
 
 | Table | Columns | What it logs |
 |-------|---------|-------------|
-| `dns_queries` | timestamp, domain, category, action (blocked/allowed), source_app | Every DNS lookup |
-| `blocked_connections` | timestamp, ip, port, protocol, app_path, rule_id | WFP-blocked connections |
-| `blocked_apps` | timestamp, process_name, process_path, matched_rule, reason | Killed processes |
-| `bypass_attempts` | timestamp, attempt_type, details | Detected tamper attempts |
+| `dns_queries` | timestamp, domain, query_type, result (the category), blocked | Blocked sites, once in five minutes each |
+| `blocked_apps` | timestamp, exe_name, reason | Closed programs. `exe_path` and `sha256` exist but stay empty |
+| `bypass_attempts` | timestamp, attempt_type, details, reverted | Detected tamper attempts |
 | `service_events` | timestamp, event_type, message | Service start/stop/errors |
 | `reports` | id, created_at, kind, domain, message, version | Problem reports that are not sent yet, at most 20 |
 

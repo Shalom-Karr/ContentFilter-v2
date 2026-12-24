@@ -622,9 +622,8 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
     post_step(hwnd_raw, WM_STEP_BEGIN, 5);
     // First, so the filter can be removed even if a later step fails.
     register_uninstaller()?;
-    create_start_menu_shortcut().unwrap_or_else(|e| {
-        tracing_note(&format!("Warning: failed to create Start Menu entry: {e}"));
-    });
+    // The filter works without it.
+    let _ = create_start_menu_shortcut();
     install_services()?;
     post_step(hwnd_raw, WM_STEP_DONE, 5);
 
@@ -636,9 +635,7 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
     if Path::new(&tray_path).exists() {
         reg_add(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "ShalomKarrFilter", "REG_SZ", &format!("\"{tray_path}\""));
     }
-    install_extension_policy().unwrap_or_else(|e| {
-        tracing_note(&format!("Warning: failed to set extension policy: {e}"));
-    });
+    let _ = install_extension_policy();
     disable_bypass_features();
     post_step(hwnd_raw, WM_STEP_DONE, 6);
 
@@ -919,10 +916,6 @@ fn remove_extension_policy() {
         reg_delete(&[&format!(r"{key}\DNSOverHTTPS")]);
         remove_empty_keys(key);
     }
-}
-
-fn tracing_note(_msg: &str) {
-    // Logging stub — messages are ignored in the GUI installer
 }
 
 fn install_extension_policy() -> Result<(), String> {
