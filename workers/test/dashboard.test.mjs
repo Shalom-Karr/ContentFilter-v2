@@ -1,0 +1,209 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import vm from 'node:vm';
+
+const dir = new URL('../../dashboard/', import.meta.url);
+const read = name => readFileSync(new URL(name, dir), 'utf8');
+const files = readdirSync(dir);
+const pages = files.filter(f => f.endsWith('.html'));
+const scripts = files.filter(f => f.endsWith('.js'));
+const scriptsOf = page => [...read(page).matchAll(/<script src="\/admin\/([^"]+)"><\/script>/g)].map(m => m[1]);
+
+/** Stands in for a page element: keeps what is written to it, and any other use of it does nothing. */
+function element(own = {}) {
+  const props = { value: '', textContent: '', innerHTML: '', dataset: {}, hidden: false, ...own };
+  return new Proxy(function () {}, {
+    get(_, key) {
+      if (key in props) return props[key];
+      if (key === 'then') return undefined;
+      if (key === Symbol.iterator) return [][Symbol.iterator];
+      if (key === Symbol.toPrimitive) return () => '';
+      return element();
+    },
+    set(_, key, value) { props[key] = value; return true; },
+    apply: () => element(),
+  });
+}
+
+/** Runs a page's own scripts. `answer(method, path, body)` plays the server. */
+async function open(page, answer = () => ({ status: 401 })) {
+  const byId = {}, calls = [], listeners = {};
+  const location = { href: '', pathname: `/admin/${page}`, hash: '', search: '' };
+  const document = element({
+    getElementById: id => (byId[id] ??= element()),
+    addEventListener: (type, run) => { listeners[type] = run; },
+    querySelector: selector => selector === '.toast-container' ? null : element(),
+    querySelectorAll: () => [],
+    cookie: '',
+  });
+  const context = vm.createContext({
+    document, location, URLSearchParams, console,
+    window: { location }, localStorage: element(), navigator: element(), history: element(), confirm: () => true,
+    setInterval: () => 0, clearInterval() {}, setTimeout: () => 0,
+    fetch: async (url, opts = {}) => {
+      calls.push({ url, method: opts.method ?? 'GET', headers: opts.headers ?? {}, body: opts.body && JSON.parse(opts.body) });
+      const { status = 200, body = {}, headers = {} } = answer(opts.method, url.replace('/api', '')) ?? {};
+      return { ok: status < 400, status, json: async () => body, headers: new Headers(headers) };
+    },
+  });
+  for (const name of scriptsOf(page)) vm.runInContext(read(name), context, { filename: name });
+  await new Promise(setImmediate);
+  const run = code => vm.runInContext(code, context);
+  return {
+    calls, location, listeners, run,
+    el: id => document.getElementById(id),
+    act: (name, arg, el = element()) => { context.args = [arg, el]; return run(`ACTIONS[${JSON.stringify(name)}](...args)`); },
+  };
+}
+
+const owner = { id: 'a1', email: 'avery@example.test', name: 'Avery Lane', role: 'super_admin', status: 'approved' };
+const server = routes => (method, path) => path === '/account/profile' ? { body: owner }
+  : routes[`${method} ${path.split('?')[0]}`] ?? { body: [] };
+
+test('the pages work under a policy without inline scripts', () => {
+  for (const page of pages) {
+    const html = read(page);
+    for (const [tag, attributes, body] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+      assert.match(attributes, /^ src="\/admin\/[a-z-]+\.js"$/, `${page}: ${tag.slice(0, 80)}`);
+      assert.equal(body, '', page);
+    }
+    assert.doesNotMatch(html, /<(?:iframe|object|embed|base)\b/i, page);
+  }
+  for (const name of [...pages, ...scripts]) {
+    const text = read(name);
+    // Markup, also inside scripts. `button.onclick = ` in a script is a property and allowed.
+    assert.doesNotMatch(text, /[\s"'`]on[a-z]+\s*=\s*\\?["'`$]/i, `${name}: inline handler`);
+    assert.doesNotMatch(text, /document\.write|javascript:|\beval\(|new Function|set(?:Timeout|Interval)\(\s*["'`]/i, name);
+  }
+});
+
+test('every local file a page asks for exists', () => {
+  const routes = ['/account', '/download', '/admin/'];
+  for (const name of [...pages, ...scripts]) {
+    for (const [, link] of read(name).matchAll(/(?:href|src)="([^"#]+)"|location\.href = '([^']+)'/g).map(m => [m[0], m[1] ?? m[2]])) {
+      if (/^https:\/\//.test(link) || routes.includes(link)) continue;
+      assert.match(link, /^\/admin\//, `${name}: ${link} must work from every address`);
+      assert.ok(existsSync(new URL(link.slice('/admin/'.length), dir)), `${name}: ${link}`);
+    }
+  }
+});
+
+test('every page loads, and every button on it has something to do', async () => {
+  for (const page of pages.filter(p => scriptsOf(p).includes('app.js'))) {
+    const { run } = await open(page);
+    const known = run('Object.keys(ACTIONS)');
+    const named = [page, ...scriptsOf(page)].flatMap(name => [...read(name).matchAll(/data-action="([^"]*)"/g)].map(m => [name, m[1]]));
+    assert.ok(named.length > 0, page);
+    for (const [name, value] of named) {
+      for (const action of value.startsWith('${') ? value.match(/'(\w+)'/g).map(a => a.slice(1, -1)) : [value]) {
+        assert.ok(known.includes(action), `${page}: ${name} uses "${action}"`);
+      }
+    }
+  }
+});
+
+test('scripts never hold the session, and remove what older versions stored', async () => {
+  for (const name of [...pages, ...scripts]) {
+    const text = read(name);
+    if (name !== 'app.js') assert.doesNotMatch(text, /sk_token|sk_user|document\.cookie|localStorage|sessionStorage|\bfetch\('\/api/, name);
+    assert.doesNotMatch(text, /Authorization|Bearer|data\.token/, name);
+  }
+  assert.equal(read('app.js').match(/sk_token/g).length, 1);
+  assert.doesNotMatch(read('app.js'), /(?:getItem|setItem)\('sk_(?!theme)/);
+  const { run } = await open('awaiting.html');
+  assert.match(run('document.cookie'), /^sk_user=;expires=Thu, 01 Jan 1970/);
+});
+
+test('changes carry the header the server asks for', async () => {
+  const { run, calls } = await open('awaiting.html', () => ({}));
+  await run("API.get('/x')");
+  await run("API.post('/x', { a: 1 })");
+  await run("API.put('/x')");
+  await run("API.delete('/x')");
+  assert.deepEqual(calls.map(c => [c.method, c.headers['X-Filter-Dashboard']]), [['GET', undefined], ['POST', '1'], ['PUT', '1'], ['DELETE', '1']]);
+  assert.deepEqual(calls[1].body, { a: 1 });
+});
+
+test('without a session every page with a sidebar opens the sign-in page', async () => {
+  for (const page of pages.filter(p => /class="layout"/.test(read(p)))) {
+    const { location, calls } = await open(page);
+    assert.equal(location.href, '/admin/login.html', page);
+    assert.deepEqual(calls.map(c => c.url), ['/api/account/profile'], page);
+  }
+});
+
+test('signing out asks the server, and says so when it did not work', async () => {
+  const good = await open('awaiting.html', () => ({}));
+  await good.act('logout');
+  assert.deepEqual([good.calls[0].method, good.calls[0].url, good.location.href], ['POST', '/api/auth/logout', '/admin/login.html']);
+  const bad = await open('awaiting.html', () => ({ status: 500, body: { error: 'Broken' } }));
+  await bad.act('logout');
+  assert.equal(bad.location.href, '');
+});
+
+test('a click on a tick box in a row does not open the row', async () => {
+  const { run, listeners } = await open('awaiting.html');
+  run("let opened = 0; registerActions({ open: () => opened++ })");
+  const row = { matches: () => false, dataset: { action: 'open' } };
+  const click = inLabel => listeners.click({ type: 'click', target: { closest: s => s === '[data-action]' ? row : inLabel } });
+  click(null);
+  click({});
+  assert.equal(run('opened'), 1);
+});
+
+test('partners show their number of PCs, and messages use real words', async () => {
+  const page = await open('partners.html', server({ 'GET /partners': { body: [{ id: 'p1', name: 'Blake <b>', email: 'b@example.test', device_count: 3 }] } }));
+  assert.match(page.el('list-active').innerHTML, /<td>3<\/td>/);
+  assert.match(page.el('list-active').innerHTML, /Blake &#60;b&#62;/);
+  page.run("let said = []; ToastManager.success = text => said.push(text)");
+  for (const action of ['approve', 'deny', 'suspend', 'activate']) await page.act(action, 'p1');
+  assert.deepEqual([...page.run('said')], ['Partner approved', 'Partner denied', 'Partner suspended', 'Partner reactivated']);
+});
+
+test('the server filters the logs, and says how many pages there are', async () => {
+  const page = await open('logs.html', server({ 'GET /logs': { body: [], headers: { 'X-Total-Count': '120' } } }));
+  page.run("let pager; renderPagination = (_, page, pages, go) => { pager = { page, pages, go } }");
+  page.el('filter-event').value = 'blocked';
+  page.act('applyFilters');
+  await new Promise(setImmediate);
+  assert.equal(page.run('pager.pages'), 3);
+  // A filter that was picked but not applied must not leak into the next page.
+  page.el('filter-event').value = 'pause';
+  page.run('pager.go(3)');
+  await new Promise(setImmediate);
+  assert.equal(page.calls.at(-1).url, '/api/logs?limit=50&offset=100&event_type=blocked');
+  assert.equal(page.run('pager.page'), 3);
+});
+
+test('the server makes the device ID', async () => {
+  const page = await open('devices.html', server({}));
+  page.el('new-device-name').value = 'Office PC';
+  await page.act('addDevice');
+  assert.deepEqual(page.calls.find(c => c.method === 'POST').body, { name: 'Office PC' });
+  for (const name of scripts) assert.doesNotMatch(read(name), /getRandomValues|Math\.random/, name);
+});
+
+test('the new switches save one setting and keep the others', async () => {
+  const page = await open('devices.html', server({ 'GET /devices/d1': { body: { id: 'd1', settings: { safe_search: true } } } }));
+  await page.act('selectDevice', 'd1');
+  await page.act('toggleSetting', 'allow_work_tools', { checked: true });
+  await page.act('toggleSetting', 'strict_udp', { checked: true });
+  assert.deepEqual(page.calls.filter(c => c.method === 'PUT').map(c => c.body.settings), [
+    { safe_search: true, allow_work_tools: true },
+    { safe_search: true, allow_work_tools: true, strict_udp: true },
+  ]);
+});
+
+test('a code that could not be sent again is not called sent', async () => {
+  const answer = status => (method, path) => path === '/auth/login' ? { body: { requires_otp: true, email: 'casey@example.test', challenge: 'c1' } }
+    : { status, body: status < 400 ? {} : { error: 'Too many codes were sent. Try again in an hour.' } };
+  for (const [status, message] of [[429, 'Too many codes were sent. Try again in an hour.'], [200, 'A new code was sent.']]) {
+    const page = await open('login.html', answer(status));
+    page.run("let said = ''; say = text => { said = text }");
+    await page.act('signIn');
+    await page.act('resendCode');
+    assert.equal(page.run('said'), message);
+    assert.deepEqual(page.calls.at(-1).body, { email: 'casey@example.test', purpose: 'login', challenge: 'c1' });
+  }
+});

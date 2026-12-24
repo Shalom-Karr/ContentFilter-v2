@@ -4,14 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Partners - ShalomKarr Filter</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="/admin/style.css">
 </head>
 <body>
 <div class="layout">
-  <script src="app.js"></script>
-  <script>document.write(sidebarHTML())</script>
   <div class="main">
-    <script>document.write(topbarHTML())</script>
     <div class="content">
       <h2 class="page-title">IT Partners</h2>
 
@@ -62,93 +59,7 @@
     </div>
   </div>
 </div>
-<script>
-(async () => {
-  if (!initPage('Partners')) return;
-  if (!isSuperAdmin()) { window.location.href = 'index.html'; return; }
-
-  document.querySelectorAll('.tab-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-      document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-      btn.classList.add('active');
-      document.getElementById('panel-' + btn.dataset.tab).classList.add('active');
-    });
-  });
-
-  loadPartners('pending');
-  loadPartners('active');
-  loadPartners('denied');
-  loadPartners('suspended');
-})();
-
-async function loadPartners(status) {
-  const apiStatus = status === 'active' ? 'approved' : status;
-  const tbody = document.getElementById('list-' + status);
-  try {
-    const data = await API.get(`/partners?status=${apiStatus}`);
-    const list = Array.isArray(data) ? data : (data.items || []);
-    if (!list.length) {
-      const cols = status === 'pending' ? 6 : status === 'denied' ? 4 : status === 'active' ? 5 : 4;
-      tbody.innerHTML = `<tr><td colspan="${cols}" class="empty-state">No ${status} partners</td></tr>`;
-      return;
-    }
-    switch (status) {
-      case 'pending':
-        tbody.innerHTML = list.map(p => `<tr>
-          <td>${escapeHtml(p.name)}</td>
-          <td>${escapeHtml(p.email)}</td>
-          <td>${escapeHtml(p.organization || '--')}</td>
-          <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(p.application_reason || '')}">${escapeHtml(p.application_reason || '--')}</td>
-          <td>${formatDate(p.created_at)}</td>
-          <td>
-            <button class="btn btn-sm btn-primary" onclick="actionPartner('${p.id}','approve',this)">Approve</button>
-            <button class="btn btn-sm btn-outline" onclick="actionPartner('${p.id}','deny',this)">Deny</button>
-          </td>
-        </tr>`).join('');
-        break;
-      case 'active':
-        tbody.innerHTML = list.map(p => `<tr>
-          <td>${escapeHtml(p.name)}</td>
-          <td>${escapeHtml(p.email)}</td>
-          <td>--</td>
-          <td><button class="btn btn-sm btn-outline" onclick="actionPartner('${p.id}','suspend',this)">Suspend</button></td>
-          <td></td>
-        </tr>`).join('');
-        break;
-      case 'denied':
-        tbody.innerHTML = list.map(p => `<tr>
-          <td>${escapeHtml(p.name)}</td>
-          <td>${escapeHtml(p.email)}</td>
-          <td>${escapeHtml(p.organization || '--')}</td>
-          <td>${formatDate(p.reviewed_at || p.created_at)}</td>
-        </tr>`).join('');
-        break;
-      case 'suspended':
-        tbody.innerHTML = list.map(p => `<tr>
-          <td>${escapeHtml(p.name)}</td>
-          <td>${escapeHtml(p.email)}</td>
-          <td>--</td>
-          <td><button class="btn btn-sm btn-primary" onclick="actionPartner('${p.id}','activate',this)">Reactivate</button></td>
-        </tr>`).join('');
-        break;
-    }
-  } catch {
-    tbody.innerHTML = '<tr><td colspan="6" class="empty-state">Failed to load</td></tr>';
-  }
-}
-
-async function actionPartner(id, action, btn) {
-  setLoading(btn, true);
-  try {
-    await API.put(`/partners/${id}/${action}`);
-    ToastManager.success(`Partner ${action}d`);
-    ['pending', 'active', 'denied', 'suspended'].forEach(s => loadPartners(s));
-  } catch (e) {
-    ToastManager.error(e.message);
-    setLoading(btn, false);
-  }
-}
-</script>
+<script src="/admin/app.js"></script>
+<script src="/admin/partners.js"></script>
 </body>
 </html>

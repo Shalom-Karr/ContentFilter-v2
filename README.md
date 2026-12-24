@@ -171,7 +171,7 @@ ContentFilter-v2/
 │   ├── popup.html                      # Extension popup UI
 │   └── popup.js                        # Popup logic (status, unblock)
 ├── dashboard/                              # Admin web UI
-│   ├── login.html                      # Login page
+│   ├── login.html                      # Sign in, code from the email, password reset
 │   ├── register.html                   # IT Partner registration
 │   ├── awaiting.html                   # Pending approval page
 │   ├── index.html                      # Dashboard overview
@@ -180,15 +180,18 @@ ContentFilter-v2/
 │   ├── logs.html                       # Filterable activity logs
 │   ├── unblock-requests.html           # Unblock request review
 │   ├── reports.html                    # Problem reports from the PCs
+│   ├── account.html                    # Name, organization and password, at /account
+│   ├── download.html, index-block.html # Public pages
+│   ├── <page>.js                       # Each page's own script
 │   ├── presets.js                      # Child, Teen, Adult and Work, and the form that shows them
-│   ├── app.js                          # Shared JS (API client, auth, roles)
+│   ├── app.js                          # Shared JS (API client, session, button actions)
 │   ├── events.js                       # Plain names for what a PC reports
 │   └── style.css                       # Dark mode theme, responsive layout
 ├── wrangler.jsonc                          # Cloudflare config: Worker, dashboard files, D1 binding
 ├── workers/                                # Cloudflare Workers API (production)
 │   ├── schema.sql                      # First D1 database schema
 │   ├── migrations/                     # Later changes to it, applied in order
-│   ├── test/                           # API tests against a local D1 database
+│   ├── test/                           # API tests against a local D1 database, dashboard tests
 │   └── src/
 │       ├── index.ts                    # Main router
 │       ├── auth.ts                     # Sign-in, accounts, password hashes

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Register - ShalomKarr Filter</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="/admin/style.css">
 </head>
 <body>
 <div class="auth-wrapper">
@@ -16,76 +16,37 @@
     <h1>Register as IT Partner</h1>
     <p class="subtitle">Apply for an account to manage devices</p>
 
-    <form id="register-form">
+    <form data-action="register">
       <div class="form-group">
         <label for="name">Full Name</label>
-        <input type="text" id="name" class="form-input" required placeholder="Your name">
+        <input type="text" id="name" autocomplete="name" class="form-input" required placeholder="Your name">
       </div>
       <div class="form-group">
         <label for="email">Email</label>
-        <input type="email" id="email" class="form-input" required placeholder="you@example.com">
+        <input type="email" id="email" autocomplete="email" class="form-input" required placeholder="you@example.com">
       </div>
       <div class="form-group">
         <label for="password">Password</label>
-        <input type="password" id="password" class="form-input" required minlength="8" placeholder="Minimum 8 characters">
+        <input type="password" id="password" autocomplete="new-password" class="form-input" required minlength="8" placeholder="Minimum 8 characters">
       </div>
       <div class="form-group">
         <label for="org">Organization</label>
-        <input type="text" id="org" class="form-input" required placeholder="Company or organization">
+        <input type="text" id="org" autocomplete="organization" class="form-input" required placeholder="Company or organization">
       </div>
       <div class="form-group">
         <label for="reason">Reason for becoming IT Partner</label>
         <textarea id="reason" class="form-input" required placeholder="Describe why you need partner access"></textarea>
       </div>
-      <div id="error" class="form-error" style="margin-bottom:.75rem;display:none"></div>
-      <button type="submit" class="btn btn-primary" style="width:100%" id="submit-btn">Submit Application</button>
+      <p class="auth-message" id="error" role="status"></p>
+      <button type="submit" class="btn btn-primary" id="submit-btn">Submit Application</button>
     </form>
 
-    <div id="success" style="display:none" class="awaiting">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-      <h2>Application Submitted</h2>
-      <p>Your application is awaiting admin approval. You'll receive an email once your account is activated.</p>
-      <p style="margin-top:1rem"><a href="login.html">Back to login</a></p>
-    </div>
-
-    <p id="login-link" style="text-align:center;margin-top:1rem;font-size:.875rem">
-      Already have an account? <a href="login.html">Sign in</a>
+    <p class="auth-links">
+      Already have an account? <a href="/admin/login.html">Sign in</a>
     </p>
   </div>
 </div>
-<script>
-const API_BASE = '/api';
-document.getElementById('register-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const btn = document.getElementById('submit-btn');
-  const err = document.getElementById('error');
-  err.style.display = 'none';
-  btn.disabled = true;
-  btn.textContent = 'Submitting...';
-  try {
-    const res = await fetch(API_BASE + '/auth/register', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: document.getElementById('name').value,
-        email: document.getElementById('email').value,
-        password: document.getElementById('password').value,
-        organization: document.getElementById('org').value,
-        application_reason: document.getElementById('reason').value
-      })
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Registration failed');
-    document.getElementById('register-form').style.display = 'none';
-    document.getElementById('login-link').style.display = 'none';
-    document.getElementById('success').style.display = 'block';
-  } catch (ex) {
-    err.textContent = ex.message;
-    err.style.display = 'block';
-    btn.disabled = false;
-    btn.textContent = 'Submit Application';
-  }
-});
-</script>
+<script src="/admin/app.js"></script>
+<script src="/admin/register.js"></script>
 </body>
 </html>

@@ -12,26 +12,39 @@
 ### Security (server, new in 0.5.0)
 - A login code works only in the browser that gave the right password.
 - Wrong passwords are also counted per account, from all addresses together.
-- The dashboard keeps its sign-in in a cookie that page scripts cannot read. Signing out, a new password and a suspended account end a session at once. Everyone signs in again once after this change.
-- Another website cannot make a manager's browser change settings, and the pages run only our own script files.
-- Passwords are hashed with 600,000 rounds instead of 100,000. Existing ones are strengthened at the next sign-in.
-- One address cannot make the server send emails without limit, and strangers together cannot use up the day's emails.
+- The dashboard keeps its sign-in in a cookie that page scripts cannot read, and removes the tokens older versions stored. Signing out, a new password and a suspended account end a session at once. Everyone signs in again once after this change.
+- Another website cannot make a manager's browser change settings. The pages carry no inline scripts, so the browser refuses any script that is not ours.
+- Passwords are hashed with 600,000 rounds (six chained PBKDF2-SHA-256 calls of 100,000) instead of 100,000. Existing ones are strengthened at the next sign-in.
+- One address cannot make the server send emails without limit. Separately, at most 50 password-free emails (sign-up and reset) go out a day across all accounts, so sign-in codes always get through; this can delay a reset until the next day.
 - On a new server, the owner's account needs a secret set with the deploy. Before, the first person to sign up became the owner.
 
 ### New
 
 - **Watch-only mode.** One switch per PC. It blocks nothing and lists what would have been blocked, for finding wrong blocks on a new PC. Only the manager can turn it on, in the dashboard. The dashboard, the PC's status page and the tray say the PC is not protected.
 - **Report a problem** on the block page, the status page and the tray. Reports wait on the PC while there is no internet. The manager sees them under Problem Reports.
+- **Work tools** and **Block unknown calls**: two switches per PC, both off at first. The first allows SSH and work VPNs, the second also blocks programs that connect without looking up a name.
 - **Presets** for a child, teen, adult or work PC, when adding a PC or later. They fill in the categories, safe search, allowed sites and no-internet hours, and show every setting before it is saved. The child preset opens only a list of learning sites, which you can change.
 
 ### Changed
 
 - A PIN can only pause. The "whitelist" and "uninstall" switches never did anything and are gone.
 - The server, not the browser, makes the device ID.
+- There is one sign-in page, with "Resend code" and the password reset. "Code sent" appears only when a code was sent; otherwise the reason is shown.
+- After signing up you enter the code from the email at once. Before, the sign-up page did not ask for it.
+- The account page has only your name, organization and password, and the same menu as the other pages. PCs and logs are under Devices and Logs, which already did the same.
+- The logs page shows how many pages there are, and a filter covers all of them.
+- Partners show their number of PCs.
+- Buttons are large enough for a finger on phones, and switches can be used with the keyboard.
 - The download page shows the newest version by itself.
 - Dating and violence are blocked by default, for every PC whose categories were never changed.
 - With "Allowed sites only" on, no-internet hours now close the allowed sites too. Without it, allowed sites stay open during those hours, as before.
 - A website that gives its own name this PC's address is refused.
+
+### Fixed
+
+- Messages said "Partner denyd" and "Partner suspendd".
+- Signing out on the approval page did not end the session.
+- Typing a wrong current password on the account page signed you out.
 
 ### Known limits
 

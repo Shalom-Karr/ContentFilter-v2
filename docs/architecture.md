@@ -672,7 +672,19 @@ Without a code, administrators cannot stop or delete the services either (see [S
 - **Email:** Resend API (free tier) for codes and notifications. Mail that anyone can ask for without a password stops at 50 a day, so sign-in codes still go out
 - **Deployment:** `npx wrangler deploy` from repo root (config in `wrangler.jsonc`) to `filter.shalomkarr.com`
 - **Dashboard assets:** served from `dashboard/` directory via Cloudflare Assets binding at `/admin/*`
-- **Public pages:** `/download` (installer download), `/account` (device management), `/` (block page)
+- **Public pages:** `/download` (installer download), `/` (block page)
+- **Account page:** `/account` (name, organization, password). People who are not signed in go to the sign-in page
+
+### Dashboard pages
+
+Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the helpers it needs and its own script, for example `devices.html` and `devices.js`.
+
+- **Policy:** pages have no inline scripts, no `on...` attributes and no `document.write`, so they work under `script-src 'self'`. Links to scripts, styles and pages start with `/admin/`, because the same page can be served from `/account`, `/login` or `/admin/login.html`.
+- **Buttons, switches and forms:** the HTML names an action, `data-action="removeApp" data-arg="2"`. The page lists its actions with `registerActions({ removeApp })`, and one listener in `app.js` runs them as `action(arg, element)`. A name that is not in the list does nothing.
+- **Session:** the server sets a cookie that scripts cannot read. `app.js` asks `/api/account/profile` who is signed in; nothing about the account is stored in the browser. Every request that changes something sends `X-Filter-Dashboard: 1`. An answer of 401 opens the sign-in page.
+- **Signing in:** `login.html` is the only place. It has the sign-in form, the code from the email with "Resend code", and the password reset. `register.html` sends new people there to confirm their email.
+- **Lists:** `/api/logs` filters on the server. The header `X-Total-Count` gives the number of matching rows, for the page buttons.
+- **Tests:** `workers/test/dashboard.test.mjs` runs the page scripts with a small stand-in for the browser. It does not replace looking at the pages in a browser.
 
 ### Endpoints
 
@@ -690,7 +702,7 @@ Without a code, administrators cannot stop or delete the services either (see [S
 | `PUT` | `/api/account/profile` | Session | Update profile |
 | `POST` | `/api/account/change-password` | Session | Change password |
 | `GET` | `/api/dashboard/stats` | Session | Dashboard stats (device count, active, blocked today, pending unblocks) |
-| `GET` | `/api/logs` | Session | Global activity logs with device_id/event_type filtering |
+| `GET` | `/api/logs` | Session | Activity logs, filtered by device_id, event_type, from and before. `X-Total-Count` gives the number of matching rows |
 | `GET` | `/api/devices` | Session | List user's devices |
 | `POST` | `/api/devices` | Session | Create device → returns activation_key |
 | `POST` | `/api/devices/activate` | None | Installer activates with key → gets device_id, account_id and device_token |
