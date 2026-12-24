@@ -74,9 +74,20 @@ gh release edit v0.5.0 --latest
 
 ## The signing key
 
-PCs install only what is signed with our key. It is the secret `UPDATE_SIGNING_KEY` in the GitHub environment `release`, which only a workflow on `main` can use. Keep a second copy in a safe place: without the key, installed PCs can never be updated again.
+PCs install only what is signed with our key. It is the secret `UPDATE_SIGNING_KEY` in the GitHub environment `release`, which only a workflow on `main` can use. There are also copies on the PC of the owner and in the Cloudflare account. Keep one more **offline**, for example on a USB stick in a safe: without the key, installed PCs can never be updated again.
 
 Whoever has the key, or can change `main`, can install any program on every PC with the filter. So keep two-factor sign-in on for the GitHub account, and never put the key in a file of the repo, a log or a repository-wide secret.
+
+**If the key is lost**, installed PCs keep filtering but get no updates and no new lists. Make a new key (`release-sign new-key <key file>`), put its public half in `release/update-key.pub`, and install every PC again by hand.
+
+**If someone else may have the key**, act the same day:
+
+1. Remove the secret on GitHub and the copy at Cloudflare. Change both passwords and sign out every session. Look for releases and commits that are not yours; delete such a release and make the last good one the latest.
+2. Make a new key and put its public half in `release/update-key.pub`. Release a higher version with it built in, signed with the **old** key, because installed PCs know only that one.
+3. Leave that version the latest until every PC in the dashboard has it. Sign everything after it, lists too, with the new key. A PC that missed it must be installed again by hand.
+4. A PC that installed something you did not release must be set up again from scratch.
+
+This change of keys has never been tried. Try it in a VM before it is needed.
 
 Without GitHub Actions, sign on a PC that has the key file. `<folder>` holds the four programs and all `.txt` lists ([how to collect them](docs/architecture.md#category-lists)):
 
