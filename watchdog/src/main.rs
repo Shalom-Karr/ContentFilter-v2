@@ -1,10 +1,12 @@
 mod file_integrity;
-mod heartbeat;
 mod hosts_guard;
-mod service_monitor;
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use content_filter_watchdog::files::setup_is_running;
+use content_filter_watchdog::heartbeat::{Beat, INTERVAL, WATCHDOG_BEAT};
+use content_filter_watchdog::service_monitor::Peer;
 use tracing::{error, info};
 use windows_service::define_windows_service;
 use windows_service::service::{
@@ -14,7 +16,6 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use windows_service::service_dispatcher;
 
 const SERVICE_NAME: &str = "ContentFilterWatchdog";
-const LOOP_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Leaves the filter's folders and services to SYSTEM alone, until an uninstall code is accepted.
 fn lock_filter() {
@@ -93,8 +94,9 @@ fn run_watchdog_loop(
     shutdown_rx: Option<&mpsc::Receiver<()>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let hosts = hosts_guard::HostsBaseline::capture();
-    let mut integrity_state = file_integrity::IntegrityBaseline::new(AGENT_EXE_PATH);
-    let mut hb = heartbeat::HeartbeatState::init()?;
+    let mut agent_file = file_integrity::TrustedCopy::new(AGENT_EXE_PATH);
+    let beat = Beat::create(WATCHDOG_BEAT)?;
+    let mut agent = Peer::agent();
 
     let mut last_integrity_check = Instant::now();
 
@@ -106,7 +108,7 @@ fn run_watchdog_loop(
             }
         }
 
-        if let Err(e) = service_monitor::ensure_agent_running() {
+        if let Err(e) = agent.check() {
             error!("Service monitor error: {e}");
         }
 
@@ -115,17 +117,19 @@ fn run_watchdog_loop(
         }
 
         if last_integrity_check.elapsed() >= INTEGRITY_CHECK_INTERVAL {
-            if let Err(e) = integrity_state.verify() {
-                error!("File integrity error: {e}");
+            if !setup_is_running() && agent_file.check(agent.pid()) {
+                if let Err(e) = agent.end(agent.pid()) {
+                    error!("The changed agent could not be ended: {e}");
+                }
             }
             last_integrity_check = Instant::now();
         }
 
-        if let Err(e) = hb.tick() {
+        if let Err(e) = beat.send() {
             error!("Heartbeat error: {e}");
         }
 
-        std::thread::sleep(LOOP_INTERVAL);
+        std::thread::sleep(INTERVAL);
     }
 
     Ok(())

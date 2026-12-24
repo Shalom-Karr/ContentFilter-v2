@@ -15,7 +15,7 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
 | Component | Language | Role |
 |-----------|----------|------|
 | `content-filter-agent.exe` | Rust (async, tokio) | Main filtering engine — DNS, WFP, process monitor, block page (HTTP + TLS), config hot-reload, logging |
-| `content-filter-watchdog.exe` | Rust (std threads) | Guardian — monitors agent, protects registry, verifies binary integrity |
+| `content-filter-watchdog.exe` | Rust (std threads) | Starts the agent when it stops, replaces it when it hangs, and puts back a changed agent file or hosts file |
 | `ShalomKarrFilterTray.exe` | Rust (Win32) | System tray app — status display, dashboard shortcut, uninstall |
 | Cloudflare Worker | TypeScript | Remote API + dashboard at `filter.shalomkarr.com` — device management, config sync, blocklists, admin/account pages |
 | `ShalomKarrFilterSetup.exe` | Rust (Win32 GUI) | Installer/uninstaller — activation key, service install, Add/Remove Programs, blocklist seeding |
@@ -87,9 +87,9 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
 
  +-------------------+          +-------------------+
  |    Agent Service  | <------> |  Watchdog Service  |
- |  Heartbeat every  |  mutual  |  Heartbeat every   |
- |  5 seconds via    |  restart |  5 seconds via     |
- |  named events     |          |  named events      |
+ |  Sign of life     |  mutual  |  Sign of life      |
+ |  every 5 seconds  |  restart |  every 5 seconds   |
+ |  (named event)    |          |  (named event)     |
  +--------+----------+          +-------------------+
           |
           v (every 2 min config / 15 min logs)
@@ -284,7 +284,7 @@ Limits:
 - Every **15 seconds**, the manager compares the installed rules with the expected set
 - If they differ, all rules are reinstalled. The same check retries when the Windows firewall service starts late
 - Rules stay in place when the service stops, so Safe Mode is not a way around them. Only uninstall removes them
-- During normal operation, the dual-service watchdog keeps the agent running, so rules stay active
+- The watchdog starts the agent again when it stops or hangs, so rules keep being checked
 
 ### Safe wrapper
 
@@ -349,7 +349,7 @@ Prevents bypassing the filter by changing system network settings.
 4. **Hosts file:** stored as a SHA-256 hash + content backup in memory; if the hash changes, the file is overwritten with the backup
 5. **Proxy settings** are policies written every 10 seconds, so there is nothing per user to watch. A PC that needs a proxy to reach the internet must have it set for the whole PC by an administrator. Uninstalling removes the policies
 
-Both the agent and watchdog run independent registry guards — even if one is killed, the other continues protecting.
+The watchdog also puts back the hosts file, on its own. It does not watch the registry.
 
 ### DNS network adapter management
 
@@ -417,19 +417,25 @@ Two independent Windows services run simultaneously and monitor each other:
 |  Filter Agent     |  ------> |  Watchdog         |
 |  (Rust + tokio)   |  <------ |  (Rust + std)     |
 |                   |  mutual  |                   |
-|  If watchdog is   |  restart |  If agent is      |
-|  dead > 30s:      |          |  dead > 5s:       |
-|  restart it       |          |  restart it       |
+|  Watchdog stopped |  restart |  Agent stopped:   |
+|  30 s, or silent  |          |  start at once.   |
+|  60 s: restart it |          |  Silent 60 s:     |
+|                   |          |  restart it       |
 +-------------------+          +-------------------+
 ```
 
-### Bidirectional heartbeat
+### Heartbeat
 
-Uses Windows named events for cross-process signaling:
+Each service gives a sign of life every 5 seconds through a Windows event, and checks the other one every 5 seconds (`watchdog/src/heartbeat.rs`, `watchdog/src/service_monitor.rs`).
 
-- **Agent signals:** `Global\ContentFilter_AgentAlive` every 5 seconds
-- **Watchdog signals:** `Global\ContentFilter_WatchdogAlive` every 5 seconds
-- Each checks the other's event. If not signaled within 30 seconds, the unresponsive service is restarted via the Service Control Manager.
+- The events are `Global\ContentFilter_AgentBeat` and `Global\ContentFilter_WatchdogBeat`. An event switches itself off when the other side has seen it, so each sign counts once
+- The agent sends from the tokio runtime that does the filtering, and the watchdog from its main loop. This shows that the runtime still works. It does not show that every part of the agent does: one stuck task among healthy ones is not noticed
+- **Stopped:** the watchdog starts the agent at its next check. The agent starts the watchdog after 6 checks (30 seconds). Windows also restarts a service that ended unexpectedly, after 5 seconds the first time
+- **Hung:** after 12 checks in a row without a sign (60 seconds) the process is ended, and Windows or the other service starts it again. The process number comes from the Windows service manager and is checked again just before the process is ended
+- **Starting:** a process is never ended in its first 36 checks (3 minutes). After it was ended, the new one gets the same time, so a program that always hangs is ended once every 3 minutes at most
+- **Sleep:** only checks that took place count. A gap of more than 15 seconds between two checks starts the count again, so a PC that slept or was paused does not lose a healthy service
+- **Older versions** do not make these events. A service whose event does not exist is started when it stops, but never ended
+- **Setup** holds `C:\ProgramData\ContentFilter\setup.lock` open while it updates or uninstalls. Until it closes the file or ends, the services do not start, end or repair each other
 
 ### Why two services?
 
@@ -440,11 +446,17 @@ Uses Windows named events for cross-process signaling:
 | Binary size | ~5-8 MB | ~1-2 MB |
 | Attack surface | Larger | Minimal |
 
-The watchdog is intentionally minimal. Even if an attacker finds a way to crash the agent (through a malformed DNS packet, for example), the watchdog has almost no attack surface and will restart the agent.
+The watchdog is intentionally minimal. Even if an attacker finds a way to crash the agent (through a malformed DNS packet, for example), the watchdog has almost no attack surface and will start the agent again.
 
 ### File integrity
 
-The watchdog computes SHA-256 of `C:\Program Files\ShalomKarr Filter\content-filter-agent.exe` on startup and stores it as a baseline. Every 30 seconds, it re-hashes the file and compares. If the hash changes (binary was replaced or patched), it logs a critical alert.
+The watchdog reads `C:\Program Files\ShalomKarr Filter\content-filter-agent.exe` when it starts and keeps that copy in memory. Every 30 seconds it compares the file with the copy (`watchdog/src/file_integrity.rs`).
+
+- If the file was changed or removed, the watchdog puts its copy back
+- If the running agent may have been started from the changed file, it is ended and starts again from the right one. This happens at most once in 10 minutes, so something that keeps changing the file cannot keep the filter from running. An agent that was already running before the change is left alone
+- Updates and going back to an older version are not affected: setup stops the watchdog before it changes a file, and the watchdog reads the new file when it starts
+
+**Limits:** the copy is what was there when the watchdog started. This is not proof that the file came from us: a file changed while the watchdog was not running is taken as the right one. Only the agent program is checked, not the watchdog, tray or setup program. The signature is checked when a version is installed or updated, not here. The real barrier is that only SYSTEM can change the program folder (see Service hardening). The watchdog keeps no log, so a change is not shown in the dashboard.
 
 ### WFP rule lifecycle
 
@@ -460,7 +472,7 @@ The agent and the watchdog each revert changes to the hosts file. DNS and proxy 
 - **Locked to SYSTEM** (`agent/src/lockdown.rs`): the watchdog runs `content-filter-agent.exe --lock` each time it starts. Administrators can then see the services and start them, but not stop, change or delete them. They cannot open the data folder or change the program folder or the services' registry keys
 - When the server accepts an uninstall code, the agent gives administrators access again, and the uninstaller runs as before. If the uninstall is abandoned, the lock returns when the watchdog next starts
 - An administrator can still take ownership of the files or run a program as SYSTEM. The person being filtered should have a standard Windows account
-- Recovery policy: auto-restart with 0-second delay, 3 retries
+- Windows restarts a service that ends unexpectedly after 5, 10 and then every 30 seconds
 
 ---
 
@@ -854,7 +866,18 @@ A release is the four programs plus `update.json` (version and SHA-384 of each f
 4. Setup keeps the old programs and puts the new files in place while the filter still runs. Only then does it restart the service. The agent hands its list of allowed addresses to the new version, so open calls and downloads are not cut.
 5. The new version has 90 seconds to answer with its version and download through its own DNS and firewall, twice, 15 seconds apart. Otherwise the old programs come back and the dashboard shows `update_failed`. That version is not tried again for a day.
 
-New site names cannot be looked up while the service restarts. If the PC loses power during a failed update, the old programs are not put back by themselves.
+New site names cannot be looked up while the service restarts.
+
+**Power loss during an update** (`installer/src/update.rs`). Before the first file is replaced, setup keeps the old programs, registers a Windows service named `ContentFilterUpdate`, and writes `update\journal.json` in the data folder. Everything is written through to the disk first. The service is a copy of the setup program that is running, so it does not depend on the new agent or watchdog. If the PC restarts before the update is finished, Windows starts the service, which reads the journal:
+
+| The power failed while | At the next start |
+|---|---|
+| replacing files (old and new may be mixed) | The old programs come back |
+| checking the new version | The same check runs once more, for up to 5 minutes because the network may be slow. If it fails, or the PC goes down again, the old programs come back |
+| going back | The old programs are put back again from the start |
+| the result was already saved | Only the leftovers are removed |
+
+After 5 starts without a result it gives up, leaves the files as they are and reports the update as failed. The service and the journal are removed when the update is finished or undone. The agent does not start another update while the journal exists. The service does not run in Safe Mode, so there it waits for the next normal start.
 
 Setup makes the same signature and file checks before it installs anything.
 
@@ -972,8 +995,8 @@ The installer disables Windows features that provide isolated network stacks cap
 | **Network filtering** | WFP + LSP (LSP is deprecated since Vista, unreliable) | WFP only (modern, kernel-integrated, reliable, IPv4+IPv6) |
 | **DNS bypass protection** | Limited | Blocks DoH (21 providers), DoT, browser policies enforced, all external DNS |
 | **VPN blocking** | Varies | Blocks OpenVPN, WireGuard, L2TP, PPTP, IKEv2, SSH, SOCKS, WARP, Tor |
-| **Self-healing** | Basic watchdog | Dual-service mutual monitoring + WFP auto-repair + registry revert |
-| **File integrity** | Rare | SHA-256 binary verification every 30 seconds |
+| **Self-healing** | Basic watchdog | Two services that restart each other when stopped or hung + WFP auto-repair + registry revert |
+| **File integrity** | Rare | Agent program compared every 30 seconds and put back if changed |
 | **Config encryption** | Varies | AES-256-GCM with hardware-bound key (PBKDF2, 600K rounds on device) |
 | **Block page** | Basic | Branded (filter.shalomkarr.com) with dark mode + PIN API |
 | **Backend** | Proprietary | Open source Cloudflare Workers API with D1 database |

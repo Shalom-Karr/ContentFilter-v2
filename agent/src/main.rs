@@ -11,6 +11,8 @@ use windows_service::service::{
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 use windows_service::service_dispatcher;
 
+use content_filter_watchdog::heartbeat::{Beat, AGENT_BEAT};
+
 use content_filter_agent::config::FilterConfig;
 use content_filter_agent::dns::BlockedDomainCache;
 use content_filter_agent::shared_config::SharedConfig;
@@ -44,6 +46,8 @@ fn service_main(args: Vec<OsString>) {
 fn run_service(_args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     logging::init();
     info!("{SERVICE_NAME} starting");
+    // Before anything that could hang, so the watchdog knows to expect signs of life.
+    let beat = Beat::create(AGENT_BEAT).inspect_err(|e| error!("No heartbeat: {e}")).ok();
 
     let mut config = match FilterConfig::load_or_create() {
         Ok(c) => {
@@ -92,7 +96,7 @@ fn run_service(_args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
         .build()?;
 
     rt.block_on(async {
-        run_subsystems(shared, shutdown_rx).await;
+        run_subsystems(shared, beat, shutdown_rx).await;
     });
 
     status_handle.set_service_status(ServiceStatus {
@@ -109,7 +113,7 @@ fn run_service(_args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-async fn run_subsystems(shared: Arc<SharedConfig>, shutdown_rx: watch::Receiver<bool>) {
+async fn run_subsystems(shared: Arc<SharedConfig>, beat: Option<Beat>, shutdown_rx: watch::Receiver<bool>) {
     let mut tasks = Vec::new();
     let config = shared.current();
     wfp::gate::restore();
@@ -168,11 +172,10 @@ async fn run_subsystems(shared: Arc<SharedConfig>, shutdown_rx: watch::Receiver<
     }
 
     // Heartbeat
-    {
-        let cfg = config.clone();
+    if let Some(beat) = beat {
         let mut rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
-            heartbeat::run(cfg, &mut rx).await;
+            heartbeat::run(beat, &mut rx).await;
         }));
     }
 

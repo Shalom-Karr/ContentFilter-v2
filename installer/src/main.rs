@@ -845,6 +845,7 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<(), String> {
     }
     next(hwnd_raw);
 
+    let setup_lock = content_filter_watchdog::files::hold_setup_lock();
     // The watchdog goes first: it would restart the agent and put the filter's DNS back.
     stop_service("ContentFilterWatchdog", "content-filter-watchdog.exe")?;
     stop_service("ContentFilterAgent", "content-filter-agent.exe")?;
@@ -859,7 +860,7 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<(), String> {
     }
     next(hwnd_raw);
 
-    for name in ["ContentFilterAgent", "ContentFilterWatchdog"] {
+    for name in ["ContentFilterAgent", "ContentFilterWatchdog", update::RESUME_SERVICE] {
         let _ = hidden_command("sc").args(["delete", name]).output();
     }
     next(hwnd_raw);
@@ -872,6 +873,7 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<(), String> {
 
     reg_delete(&[r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "/v", "ShalomKarrFilter"]);
     let _ = std::fs::remove_dir_all(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\ShalomKarr Filter");
+    drop(setup_lock);
     std::fs::remove_dir_all(DATA_DIR)
         .or_else(|e| if Path::new(DATA_DIR).exists() { Err(e) } else { Ok(()) })
         .map_err(|e| format!("Could not remove {DATA_DIR}: {e}"))?;
@@ -1421,6 +1423,9 @@ fn main() {
         if flag == "/apply-update" {
             return update::run(version);
         }
+    }
+    if args == ["/finish-update"] {
+        return update::run_resume_service();
     }
     if !is_elevated() {
         relaunch_as_admin();

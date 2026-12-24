@@ -6,7 +6,6 @@ edition = "2021"
 [dependencies]
 windows-service = "0.7"
 sha2 = { workspace = true }
-hex = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
@@ -14,8 +13,6 @@ tracing-subscriber = { workspace = true }
 version = "0.58"
 features = [
     "Win32_Foundation",
-    "Win32_System_Services",
     "Win32_System_Threading",
     "Win32_Security",
-    "Win32_Storage_FileSystem",
 ]
