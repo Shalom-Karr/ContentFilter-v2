@@ -1,6 +1,6 @@
 # Issues
 
-Fixable problems only. Each gets fixed, tested, then marked done with the commit. Things that cannot be fixed in this repo (a code-signing certificate, browser-store signing, real-hardware and soak testing, an outside security review) live in PROOF.md's owner list, not here.
+Fixable problems only. Each gets fixed, tested, then marked done with the commit. Things that cannot be fixed in this repo (a code-signing certificate, browser-store signing, real-hardware and soak testing, an outside security review) are tracked in `UNFIXABLE.md` in the private repo, not here.
 
 Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, kept only if someone might expect it fixed).
 
@@ -38,9 +38,9 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 
 | # | Issue | Status |
 |---|---|---|
-| A1 | Admin could stop/disable/delete the services | DOING (lockdown.rs exists; tests/vm/admin.ps1 proving it, hardening any gap) |
-| A2 | Integrity check only logged a changed binary | DONE 5c13482 (agent ae79abd9, pending merge) |
-| A3 | Heartbeat manual-reset events never reset | DONE 5c13482 (agent ae79abd9, pending merge) |
+| A1 | Admin could stop/disable/delete the services | DONE (pending commit) tests/vm/admin.ps1 verdict PROTECTED on the VM: every sc stop/disable/delete/sdset denied, killed processes recover. Limit: admin can `takeown` files, so the filtered user must be a standard account (documented) |
+| A2 | Integrity check only logged a changed binary | DOING (commit 5c13482 in worktree ae79abd9, not yet merged/pushed) |
+| A3 | Heartbeat manual-reset events never reset | DOING (commit 5c13482 in worktree ae79abd9, not yet merged/pushed) |
 | A4 | No rollback if power is lost mid-update | DOING (agent ae79abd9) |
 | A5 | Config key derived from readable serials | DOING (agent ade16f8b, DPAPI) |
 | A6 | Everything polled where Windows has change notifications | DOING (agent ade16f8b) |
@@ -53,10 +53,10 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 
 | # | Issue | Status |
 |---|---|---|
-| E1 | Package was CRX2 with a wrongly computed ID | DONE acb46c9 (agent aa0c6f81, CRX3, correct ID; pending merge) |
-| E2 | background.js computed an unused domain, called localhost every page load | DONE acb46c9 (once a minute) |
-| E3 | "Request Unblock" enabled on sites not blocked | DONE acb46c9 (only on our block page) |
-| E4 | Description promised per-tab status it did not give | DONE acb46c9 (corrected) |
+| E1 | Package was CRX2 with a wrongly computed ID | DOING (commit acb46c9 in worktree aa0c6f81, not yet merged/pushed) |
+| E2 | background.js computed an unused domain, called localhost every page load | DOING (commit acb46c9, not yet merged) |
+| E3 | "Request Unblock" enabled on sites not blocked | DOING (commit acb46c9, not yet merged) |
+| E4 | Description promised per-tab status it did not give | DOING (commit acb46c9, not yet merged) |
 
 ## Docs / repo
 
@@ -80,6 +80,17 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 | P4 | PROOF "21 attempts" no longer matches kid.ps1 (24 lines) | DONE (pending commit) number dropped, output to be saved |
 | P5 | No VM output saved in the repo; every Run A-E is an assertion beside a script | DOING capturing this run into tests/vm/out/ and PROOF |
 | P6 | No PROOF entry for the release build, a fresh public-download install, or any 0.5.0 feature on a PC | DOING this VM run + the 0.5.0 run |
-| P7 | Live server runs only auth-fix-1; the challenge fix is not live | DOING deploy main (back up DB, apply 0005+0006+0007) |
+| P7 | Live server runs only auth-fix-1; the challenge fix is not live | DOING deploy ONLY after the dashboard agent commits are merged into main (the new server needs the new pages, or sign-in breaks for everyone). Then back up DB, apply 0005+0006+0007 |
 | P8 | Empty v0.3.0 release published 42 s after v0.4.0 | TODO investigate, likely delete |
 | P9 | "6 of 7 failed on old code", not "5 of 6" (commit 767ee5c message) | WON'T commit message is pushed and immutable; PROOF will state 6 of 7 |
+
+## Work-order item 5 details still open
+
+| # | Issue | Status |
+|---|---|---|
+| W5a | Registry guard logs spam | TODO |
+| W5b | Local CA key/cert limits and cache | DOING (agent ade16f8b) |
+| W5c | Category order not stable | TODO |
+| W5d | DoH blocklist IPv4-only | TODO |
+| W5e | Dead code and duplication in the agent | TODO |
+| W5f | Shell-outs to reg.exe/sc.exe/icacls instead of APIs | TODO (large; keep for its own pass) |

@@ -29,7 +29,9 @@ Fresh Windows 11 Enterprise Evaluation (build 26100) in VirtualBox, restored fro
 Changes were sent through the API the dashboard uses, not by clicking. Not run: PIN changes.
 
 ### Run B: attacks, reboot, uninstall (build: the commit that adds this section)
-- A standard account failed every attempt to stop, change, delete, rename or switch off the filter (`tests/vm/kid.ps1`, one check per line). All 13 encrypted DNS services tested were blocked. The saved output is in `tests/vm/out/`.
+- An **administrator** could not stop, disable, delete or rewrite the rights of either service (`tests/vm/admin.ps1`, every `sc.exe` call returned "Access is denied"), nor open the data folder, read the config, grant itself access, delete the agent program or rename the program folder. Killing a process with `taskkill /F` succeeded but both services were Running again within seconds (service recovery plus the watchdog). Verdict PROTECTED, exit 0. Saved output: private repo `tests/vm/results/2026-12-23-0.4.0/admin-tamper.txt`.
+  - One admin capability remains: `takeown` can take ownership of the data folder (Windows lets an administrator do this), after which its permissions could be changed. The filtered person must therefore have a standard Windows account, not an administrator one. This does not stop, disable or delete a service.
+- A standard account failed every attempt to stop, change, delete, rename or switch off the filter (`tests/vm/kid.ps1`, one check per line). All 13 encrypted DNS services tested were blocked.
 - After a reboot both services ran and sites were still blocked.
 - Uninstall from the Start Menu entry: a wrong code was refused and the filter kept running; the dashboard code removed it.
 - Before and after comparison of services, DNS, certificates, hosts file, tasks, Windows features, program folders, Start Menu, policies and firewall filters: 4 differences, none with our name. Two are public root certificates (SSL.com, GlobalSign), two are empty Microsoft policy keys (`PeerDist`, `IPSec\Policy\Local`). They look like Windows' own activity; a control run without the filter has not been done.
