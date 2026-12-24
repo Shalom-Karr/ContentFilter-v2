@@ -1,4 +1,6 @@
-use std::time::Instant;
+use std::io;
+use std::process::{Command, ExitStatus};
+use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
 use windows::Win32::Foundation::CloseHandle;
@@ -123,6 +125,23 @@ fn is_unexpected(exit_code: u32) -> bool {
     exit_code != 0 && exit_code != RESTART_EXIT as u32
 }
 
+/// Runs a program and ends it after `limit`. A damaged one can hang, and the watchdog must go on.
+pub fn finish_within(command: &mut Command, limit: Duration) -> io::Result<ExitStatus> {
+    let mut child = command.spawn()?;
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if started.elapsed() >= limit {
+            child.kill()?;
+            child.wait()?;
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,5 +165,14 @@ mod tests {
             peer.follow_process();
             assert_eq!((peer.take_unexpected_exit(), peer.take_unexpected_exit()), (told, None));
         }
+    }
+
+    #[test]
+    fn a_program_that_hangs_is_ended_and_does_not_hold_up_the_watchdog() {
+        let started = Instant::now();
+        let hangs = finish_within(Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()), Duration::from_millis(500));
+        assert_eq!(hangs.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(finish_within(Command::new("cmd").args(["/c", "exit 3"]), Duration::from_secs(30)).unwrap().code(), Some(3));
     }
 }

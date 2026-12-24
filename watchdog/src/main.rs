@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use content_filter_watchdog::ended;
 use content_filter_watchdog::files::setup_is_running;
 use content_filter_watchdog::heartbeat::{Beat, INTERVAL, WATCHDOG_BEAT};
-use content_filter_watchdog::service_monitor::Peer;
+use content_filter_watchdog::service_monitor::{finish_within, Peer};
 use tracing::{error, info};
 use windows_service::define_windows_service;
 use windows_service::service::{
@@ -20,13 +20,14 @@ const SERVICE_NAME: &str = "ContentFilterWatchdog";
 
 /// Leaves the filter's folders and services to SYSTEM alone, until an uninstall code is accepted.
 fn lock_filter() {
-    match std::process::Command::new(AGENT_EXE_PATH).arg("--lock").status() {
+    match finish_within(std::process::Command::new(AGENT_EXE_PATH).arg("--lock"), LOCK_TIME) {
         Ok(s) if s.success() => info!("Filter locked to SYSTEM"),
         result => tracing::warn!("Failed to lock the filter: {result:?}"),
     }
 }
 
 const INTEGRITY_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+const LOCK_TIME: Duration = Duration::from_secs(30);
 const AGENT_EXE_PATH: &str = r"C:\Program Files\ShalomKarr Filter\content-filter-agent.exe";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
