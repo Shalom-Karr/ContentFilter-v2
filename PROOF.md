@@ -133,6 +133,19 @@ Unsigned test build with a test key and a local test server. Saved output, with 
 - **GAP:** ending either process works. The agent ran again after 1.3 to 5.4 s when killed six times, the watchdog after about 30 s, and both after about 11 s when killed together.
 - **GAP:** after taking ownership an administrator can list, read and write the data folder and disable both services.
 
+### Run K: planted files, PIN lock, a broken update, restart, uninstall (2026-12-23, build 83359b5)
+
+Windows 11 VM, test key, local test server. Saved output: private repo, `tests/vm/results/2026-12-23-83359b5/`.
+
+- **Files planted before the install** (a data folder of our name with a link in it): setup installed, no problem was reported, and the file behind the link was not touched. The planted folder is put aside as `ContentFilter.old-…` and stays there after the uninstall.
+- **Setup started again on an installed PC:** the second key stayed unused and the filter kept running.
+- **PIN:** after ten wrong tries the right PIN was refused, also after the agent was ended and had started again. Not seen: that the right PIN works once the lock is over. The test script ran out of time there.
+- **A broken update** (signed 0.5.1, whose agent never answers): 0.5.0 was running again 1 minute 52 seconds after the broken agent had started, and blocked. The dashboard then showed "Version 0.5.1 did not work, version 0.5.0 is back". Not measured: how long lookups failed.
+- **Restart of the PC:** both services ran, no problem was reported, and a gambling site was blocked.
+- **Uninstall:** a wrong code changed nothing. The right one removed the services, programs and data, and sites opened again.
+
+The VM itself stood still twice for minutes, seen from outside: its processor did not move and the picture did not change. A first try of the broken update proved nothing because of that and was repeated.
+
 ## Gap list (2026-12-23, updated for 0.4.0)
 
 ### 1. Install

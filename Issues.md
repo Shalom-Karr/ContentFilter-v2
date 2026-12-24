@@ -116,7 +116,7 @@ Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and
 | V9 | 53, 54: the acceptance points that have never been run on a PC, and Windows 10 | TODO. Windows 11 first |
 | V10 | 57, 58: tests that could not fail | DONE. The harness finds only elements that exist, and a real browser runs in CI |
 | V11 | 59: installer in one file | See A10 |
-| V13 | 8: a broken update stopped new lookups for about three minutes, and no output shows the old version coming back | TODO. Limit for the next run: lookups work again within 2 minutes, and the dashboard names the version that came back. VM |
+| V13 | 8: a broken update stopped new lookups for about three minutes, and no output shows the old version coming back | PARTLY. Seen in the VM on 83359b5: the old version was back 1:52 after the broken agent started, and the dashboard named it. How long lookups fail still has to be measured; the limit is 2 minutes |
 | V14 | Owners could be denied, suspended or activated through the partner routes; suspend and activate left no audit entry | DONE, 1 test that fails before |
 | V15 | No limit on site requests and event uploads of one PC | DONE, 1 test that fails before. There is no limit on uploads per hour |
 | V16 | Wrong PIN tries were forgotten when the PC restarted | DOING. 1 test that fails before. VM: a real restart |

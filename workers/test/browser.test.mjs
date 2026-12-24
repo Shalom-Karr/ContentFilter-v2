@@ -69,7 +69,11 @@ const api = async (path, body, token, method = 'POST') => {
   });
   return { status: res.status, body: await res.json() };
 };
-const stored = async id => JSON.parse((await db.prepare('SELECT settings FROM devices WHERE id = ?').bind(id).first()).settings);
+const stored = async id => {
+  const read = () => db.prepare('SELECT settings FROM devices WHERE id = ?').bind(id).first();
+  // Miniflare's own connection may have been closed after a few idle seconds. Reading again changes nothing.
+  return JSON.parse((await read().catch(e => { if (e.message !== 'fetch failed') throw e; return read(); })).settings);
+};
 
 /** A PC that has its settings and says so. */
 async function pc(name, settings = {}, version = '0.5.0') {
