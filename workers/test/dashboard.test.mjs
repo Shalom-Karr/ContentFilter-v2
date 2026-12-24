@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import vm from 'node:vm';
+import { randomUUID } from 'node:crypto';
 
 const dir = new URL('../../dashboard/', import.meta.url);
 const read = name => readFileSync(new URL(name, dir), 'utf8');
@@ -29,16 +30,19 @@ function element(own = {}) {
 /** Runs a page's own scripts. `answer(method, path, body)` plays the server. */
 async function open(page, answer = () => ({ status: 401 })) {
   const byId = {}, calls = [], listeners = {};
+  // Only elements that are really in the page, or in what its scripts draw, can be found.
+  const markup = [page, ...scriptsOf(page)].map(read).join('');
+  const exists = id => new RegExp(`\\bid="${id}"`).test(markup) || new RegExp(`id="[\\w-]*\\$\\{`).test(markup);
   const location = { href: '', pathname: `/admin/${page}`, hash: '', search: '' };
   const document = element({
-    getElementById: id => (byId[id] ??= element()),
+    getElementById: id => exists(id) ? (byId[id] ??= element()) : null,
     addEventListener: (type, run) => { listeners[type] = run; },
     querySelector: selector => selector === '.toast-container' ? null : element(),
     querySelectorAll: () => [],
     cookie: '',
   });
   const context = vm.createContext({
-    document, location, URLSearchParams, console,
+    document, location, URL, URLSearchParams, console, crypto: { randomUUID },
     window: { location }, localStorage: element(), navigator: element(), history: element(), confirm: () => true,
     setInterval: () => 0, clearInterval() {}, setTimeout: () => 0,
     fetch: async (url, opts = {}) => {
@@ -180,7 +184,9 @@ test('the server makes the device ID', async () => {
   const page = await open('devices.html', server({}));
   page.el('new-device-name').value = 'Office PC';
   await page.act('addDevice');
-  assert.deepEqual(page.calls.find(c => c.method === 'POST').body, { name: 'Office PC' });
+  const { request_id, ...asked } = page.calls.find(c => c.method === 'POST').body;
+  assert.deepEqual(asked, { name: 'Office PC' });
+  assert.match(request_id, /^[0-9a-f-]{36}$/);
   for (const name of scripts) assert.doesNotMatch(read(name), /getRandomValues|Math\.random/, name);
 });
 
@@ -245,10 +251,15 @@ test('no page says a PC is filtering before the PC said so', async () => {
 });
 
 test('a code that could not be sent again is not called sent', async () => {
-  const answer = status => (method, path) => path === '/auth/login' ? { body: { requires_otp: true, email: 'casey@example.test', challenge: 'c1' } }
-    : { status, body: status < 400 ? {} : { error: 'Too many codes were sent. Try again in an hour.' } };
-  for (const [status, message] of [[429, 'Too many codes were sent. Try again in an hour.'], [200, 'A new code was sent.']]) {
-    const page = await open('login.html', answer(status));
+  const answer = (status, sent) => (method, path) => path === '/auth/login' ? { body: { requires_otp: true, email: 'casey@example.test', challenge: 'c1' } }
+    : { status, body: status < 400 ? { success: true, sent } : { error: 'Too many codes were sent. Try again in an hour.' } };
+  for (const [status, message, sent] of [
+    [429, 'Too many codes were sent. Try again in an hour.'],
+    [200, 'A new code was sent.', true],
+    [200, 'The code could not be emailed. Wait a minute, then press Resend code.', false],
+    [200, 'If this address is waiting for a code, a new one is on its way.'],
+  ]) {
+    const page = await open('login.html', answer(status, sent));
     page.run("let said = ''; say = text => { said = text }");
     await page.act('signIn');
     await page.act('resendCode');

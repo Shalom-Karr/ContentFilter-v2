@@ -1,12 +1,7 @@
 target/
-bin/
-obj/
 *.exe
 *.dll
 *.pdb
-*.o
-*.a
-go.sum
 .vs/
 *.user
 *.suo

@@ -13,7 +13,7 @@ registerActions({ applyFilters });
 
 async function loadDeviceFilter() {
   try {
-    const devices = await API.get('/devices');
+    const devices = await API.get('/devices?limit=200');
     const list = Array.isArray(devices) ? devices : (devices.items || []);
     const sel = document.getElementById('filter-device');
     list.forEach(d => {

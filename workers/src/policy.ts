@@ -88,7 +88,7 @@ export function normalizeDomain(input: string): string {
     .replace(/\.$/, '');
 }
 
-export async function buildPolicy(env: Env, device: Device): Promise<{ revision: string; policy: DevicePolicy; pause: PauseCommand | null }> {
+export async function buildPolicy(env: Env, device: Device): Promise<{ revision: string; policy: DevicePolicy; pause: PauseCommand | null; pauseAskedAt: string | null }> {
   const settings = JSON.parse(device.settings || '{}') as Record<string, unknown>;
 
   const approved = await queryAll<{ domain: string }>(
@@ -122,12 +122,12 @@ export async function buildPolicy(env: Env, device: Device): Promise<{ revision:
     pin_permissions: strings(JSON.parse(device.pin_permissions || '[]')).filter(p => p === 'pause'),
   };
 
-  const last = await queryOne<{ id: string; expires_at: string; cancelled: number }>(
+  const last = await queryOne<{ id: string; started_at: string; expires_at: string; cancelled: number }>(
     env.DB,
-    'SELECT id, expires_at, cancelled FROM device_pauses WHERE device_id = ? ORDER BY rowid DESC LIMIT 1',
+    'SELECT id, started_at, expires_at, cancelled FROM device_pauses WHERE device_id = ? ORDER BY rowid DESC LIMIT 1',
     [device.id]
   );
   const pause = last ? { id: `${last.id}:${last.cancelled}`, expires_at: last.cancelled ? null : last.expires_at } : null;
 
-  return { revision: await sha256Hex(JSON.stringify({ policy, pause })), policy, pause };
+  return { revision: await sha256Hex(JSON.stringify({ policy, pause })), policy, pause, pauseAskedAt: last?.started_at ?? null };
 }

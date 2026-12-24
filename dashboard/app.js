@@ -45,7 +45,7 @@ const API = {
   get(path) { return this.request('GET', path); },
   post(path, body) { return this.request('POST', path, body); },
   put(path, body) { return this.request('PUT', path, body); },
-  delete(path) { return this.request('DELETE', path); },
+  delete(path, body) { return this.request('DELETE', path, body); },
 
   async logout() {
     try {
@@ -148,22 +148,37 @@ const ToastManager = {
   info(msg) { this.show(msg, 'info'); }
 };
 
-// Modal
+// Modal. The page behind it is switched off, so the keyboard stays inside, and gets its place back at the end.
+let modalOpenedFrom = null;
 function openModal(id) {
-  document.getElementById(id)?.classList.add('open');
+  const overlay = document.getElementById(id);
+  modalOpenedFrom = document.activeElement;
+  overlay.classList.add('open');
+  document.querySelector('.layout').inert = true;
+  overlay.querySelector('.modal-body input, .modal-body button, .modal-body textarea, button')?.focus();
 }
 function closeModal(id) {
-  document.getElementById(id)?.classList.remove('open');
+  document.getElementById(id).classList.remove('open');
+  document.querySelector('.layout').inert = false;
+  modalOpenedFrom?.focus();
 }
 function initModals() {
   document.querySelectorAll('.modal-overlay').forEach(overlay => {
+    const dialog = overlay.querySelector('.modal');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-label', overlay.querySelector('h3').textContent);
     overlay.addEventListener('click', e => {
-      if (e.target === overlay) overlay.classList.remove('open');
+      if (e.target === overlay) closeModal(overlay.id);
     });
+  });
+  document.addEventListener('keydown', e => {
+    const open = e.key === 'Escape' && document.querySelector('.modal-overlay.open');
+    if (open) closeModal(open.id);
   });
   document.querySelectorAll('[data-close-modal]').forEach(btn => {
     btn.addEventListener('click', () => {
-      btn.closest('.modal-overlay').classList.remove('open');
+      closeModal(btn.closest('.modal-overlay').id);
     });
   });
 }
@@ -235,6 +250,26 @@ function renderPagination(container, page, totalPages, onChange) {
   next.disabled = page >= totalPages;
   next.addEventListener('click', () => onChange(page + 1));
   container.appendChild(next);
+}
+
+/** Loads one page of a list and draws its page buttons. Null when `go` went to another page instead. */
+async function loadPage(path, limit, page, pager, go) {
+  const { list, total } = await API.page(`${path}${path.includes('?') ? '&' : '?'}limit=${limit}&offset=${(page - 1) * limit}`);
+  const pages = Math.max(1, Math.ceil(total / limit));
+  // The last rows of the last page can be gone by now.
+  if (page > pages) { go(pages); return null; }
+  renderPagination(document.getElementById(pager), page, pages, go);
+  return list;
+}
+
+/** The site in what someone typed. Throws in plain words when it is a single page or no site at all. */
+function siteOf(text) {
+  const typed = text.trim().replace(/^\*\./, '');
+  let url;
+  try { url = new URL(/^[a-z]+:\/\//i.test(typed) ? typed : `https://${typed}`); } catch { /* reported below */ }
+  if (!url?.hostname.includes('.')) throw new Error(`"${text.trim()}" is not a site. Write it like example.com.`);
+  if (url.pathname !== '/' || url.search) throw new Error(`"${text.trim()}" is one page. This list is for whole sites: write ${url.hostname}.`);
+  return url.hostname.replace(/\.$/, '');
 }
 
 // SVG icons

@@ -4,10 +4,17 @@ const KINDS = {
   other: ['Other problem', 'badge-muted'],
 };
 
+const REPORT_LIMIT = 50;
+let reportPage = 1;
+
 async function loadReports() {
   const box = document.getElementById('reports');
   try {
-    const list = await API.get('/reports');
+    const list = await loadPage('/reports', REPORT_LIMIT, reportPage, 'report-pagination', page => {
+      reportPage = page;
+      loadReports();
+    });
+    if (!list) return;
     box.innerHTML = list.map(r => {
       const [kind, badge] = KINDS[r.kind] || KINDS.other;
       return `<article class="card report ${r.done_at ? 'done' : ''}">

@@ -18,9 +18,9 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 | S8 | Uninstall code generator had modulo bias | DONE 9acba5f (shared unbiased randomCode) |
 | S9 | Partners "Devices" column hardcoded `--` | DONE 9acba5f (device_count from a subquery) |
 | S10 | Log type filter only client-side on one page | DONE 9acba5f (server filter + paging + X-Total-Count) |
-| S11 | Page serving redirected .html, two code paths | DONE (pending commit) one `page()` router, every address tested |
+| S11 | Page serving redirected .html, two code paths | DONE 9acba5f. One `page()` router, every address tested |
 | S12 | Dead `deviceEnrolledEmail` | DONE 9acba5f (removed) |
-| S13 | No dashboard tests | DOING (agent a02ecb50) |
+| S13 | No dashboard tests | DONE. Page scripts in a small harness, and the real pages in Chrome against the real server |
 
 ## Dashboard
 
@@ -51,7 +51,7 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 | A9 | Seed malware list blocked security-research sites | DOING. List removed. PCs keep the old one until new signed lists are published |
 | A11 | Killing the agent opened every address known to a program until it ran again | DOING. Blocking rules now persistent, 1 test on the rules. The VM run with admin.ps1 before and after is still to do |
 | A12 | Nobody was told when the filter was killed | DOING. Watchdog notes it, dashboard alert after 3 in 5 minutes, 5 tests. Not yet seen on a PC |
-| A10 | Installer is one 1,523-line main.rs | TODO |
+| A10 | Installer is one 1,523-line main.rs | DOING. Activation, Windows features, health check and browser policies have their own files. The rest is still in main.rs |
 
 ## Extension
 
@@ -66,22 +66,22 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 
 | # | Issue | Status |
 |---|---|---|
-| R1 | architecture.md said sync every 2 min and every 30 s | TODO |
+| R1 | architecture.md said sync every 2 min and every 30 s | DONE. The text says every 30 seconds |
 | R2 | Comparison table: "21 DoH providers", "2-5 MB memory", never measured | DONE 22c81ed |
-| R3 | test.md skips Test 20, stale tray/table items | TODO |
-| R4 | WiX stub in installer/ unused | TODO |
-| R5 | .gitignore carries go.sum/bin/obj (no Go here) | TODO |
-| R6 | 54 screenshots incl. cleared.png/2/3, many unused | TODO |
-| R7 | CI has no clippy/fmt/audit; artifact named "unsigned-…" | TODO |
+| R3 | test.md skips Test 20, stale tray/table items | DONE. Tests renumbered 1 to 25. The tray steps have not been walked through again |
+| R4 | WiX stub in installer/ unused | DONE. Removed |
+| R5 | .gitignore carries go.sum/bin/obj (no Go here) | DONE |
+| R6 | 54 screenshots incl. cleared.png/2/3, many unused | DONE. Pictures removed, the withdrawn report is named in PROOF |
+| R7 | CI has no clippy/fmt/audit; artifact named "unsigned-…" | DOING. Clippy runs in CI with warnings as errors. No `cargo fmt` check and no dependency audit yet |
 
 ## From the 2026-12-23 PROOF audit (second reviewer)
 
 | # | Issue | Status |
 |---|---|---|
-| P1 | Agent offline/initial categories were the old 5, not the server's 7 (no Dating/Violence) | DONE (pending commit) config.rs + installer + test tying them to the server |
+| P1 | Agent offline/initial categories were the old 5, not the server's 7 (no Dating/Violence) | DONE 1 test ties the lists together |
 | P2 | CHANGELOG said update outage "a few seconds"; VM showed 7 failed lookups 8-11 s after the request on a normal update, and about 3 min without lookups on a failed version | DONE wording matched to the saved log (PROOF run G). Still open: the 3-minute outage itself, and no output shows the rollback |
-| P3 | PROOF said "signed lists not published yet"; they are in v0.4.0 | DONE (pending commit) |
-| P4 | PROOF "21 attempts" no longer matches kid.ps1 (24 lines) | DONE (pending commit) number dropped, output to be saved |
+| P3 | PROOF said "signed lists not published yet"; they are in v0.4.0 | DONE |
+| P4 | PROOF "21 attempts" no longer matches kid.ps1 (24 lines) | DONE. Number dropped |
 | P5 | No VM output saved; every Run A-E is an assertion beside a script | DOING. Two outputs are saved in the private repo under tests/vm/results/ (PROOF runs F and G). Runs A-E have none, and no output records its build |
 | P6 | No PROOF entry for the release build, a fresh public-download install, or any 0.5.0 feature on a PC | DOING this VM run + the 0.5.0 run |
 | P7 | Live server runs only auth-fix-1; the challenge fix is not live | DOING deploy ONLY after the dashboard agent commits are merged into main (the new server needs the new pages, or sign-in breaks for everyone). Then back up DB, apply 0005+0006+0007 |
@@ -98,3 +98,28 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 | W5d | DoH blocklist IPv4-only | DONE in the agent cleanup merge. Unit tests only |
 | W5e | Dead code and duplication in the agent | TODO |
 | W5f | Shell-outs to reg.exe/sc.exe/icacls instead of APIs | TODO (large; keep for its own pass) |
+
+## From the outside review of bec175d (60 findings)
+
+Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and page tests failed. "VM" means it has not been seen on a PC yet.
+
+| # | Finding | Status |
+|---|---|---|
+| V1 | 1 to 7, 13 to 17, 22 to 29, 34 to 39, 41 to 43, 47 to 50: answers and settings of one PC under another, removal, status, lists, approvals, setup, presets, keyboard, paging | DONE, tests in `browser.test.mjs` and `device-link.test.mjs` |
+| V2 | 9, 10, 33: an update counts only when the new version blocks, and going back only when the old one does | DOING. Unit tests. VM |
+| V3 | 11, 32: Windows features named first, checked after, restored | DOING. Unit tests. VM |
+| V4 | 12: browser policies put back on uninstall | DOING. Unit tests. VM |
+| V5 | 30, 31: setup can go on with a used key, and says only what it saw | DOING. Unit tests. VM |
+| V6 | 18 to 21: the PC reports pause and problems, retries a failed save, recovers damaged settings | DOING. Unit tests. VM |
+| V7 | 40, 44 to 46, 51: events once, refused reports kept, commands behind a restart, lost events counted, extension says "not known" | DOING. Unit tests. VM |
+| V8 | 52, 55, 56: documents that said something else than the program | DONE |
+| V9 | 53, 54: the acceptance points that have never been run on a PC, and Windows 10 | TODO. Windows 11 first |
+| V10 | 57, 58: tests that could not fail | DONE. The harness finds only elements that exist, and a real browser runs in CI |
+| V11 | 59: installer in one file | See A10 |
+| V13 | 8: a broken update stopped new lookups for about three minutes, and no output shows the old version coming back | TODO. Limit for the next run: lookups work again within 2 minutes, and the dashboard names the version that came back. VM |
+| V14 | Owners could be denied, suspended or activated through the partner routes; suspend and activate left no audit entry | DONE, 1 test that fails before |
+| V15 | No limit on site requests and event uploads of one PC | DONE, 1 test that fails before. There is no limit on uploads per hour |
+| V16 | Wrong PIN tries are forgotten when the PC restarts | DOING |
+| V17 | The saved DNS servers are deleted even when putting them back failed | DOING |
+| V18 | Checked and not a fault: the list of banks loads (it is in the signed release, and without it no page is read); a page can only reach the block page's addresses under its own name; a new key for each block page certificate costs little and nothing is kept | WON'T |
+| V12 | 60: one record per release | TODO with the 0.5.0 release |

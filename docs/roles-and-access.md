@@ -19,7 +19,6 @@ The organization owner. Full control over everything.
 |-----------|---------|
 | Manage IT Partners | Approve/deny/suspend partner applications |
 | Manage all devices | View and configure any device in the org |
-| Org-wide blocklists | Add/remove domains across all devices |
 | View all logs | Activity across every device |
 | Handle uninstalls | One-time uninstall codes for any device |
 
@@ -39,7 +38,6 @@ A managed administrator account. Must be **manually approved** by a Super Admin 
 **Cannot:**
 - See other partners' devices
 - Create other IT Partner accounts
-- Modify org-wide blocklists
 - Access org settings
 - Delete the organization
 
@@ -143,13 +141,15 @@ GET    /api/devices                     — List own devices (admin sees all)
 POST   /api/devices                     — Create/enroll a device
 GET    /api/devices/:id                 — Get device details
 PUT    /api/devices/:id                 — Update device config
-DELETE /api/devices/:id                 — Remove device
+DELETE /api/devices/:id                 — Remove from the list, or delete for good
+POST   /api/devices/:id/restore         — Put a removed device back
 PUT    /api/devices/:id/pin             — Set device PIN
 GET    /api/devices/:id/logs            — View device logs
 POST   /api/devices/:id/pause           — Pause filtering
 DELETE /api/devices/:id/pause           — Resume filtering
 POST   /api/devices/:id/commands        — Remote console
 POST   /api/devices/:id/uninstall-code  — One-time uninstall code
+GET    /api/updates                     — PCs that can be updated
 POST   /api/updates                     — Update chosen or all PCs
 ```
 
@@ -164,9 +164,11 @@ PUT /api/devices/:id/pin
 {
   "pin": "4829",
   "max_pause_minutes": 60,
-  "permissions": ["pause", "request_unblock"]
+  "pin_permissions": ["pause"]
 }
 ```
+
+A PIN has 4 to 8 digits. The longest pause is 0 to 1440 minutes, and 0 means that the PIN cannot pause.
 
 ### Device user enters the PIN
 

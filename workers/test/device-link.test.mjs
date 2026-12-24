@@ -321,6 +321,8 @@ test('remote commands come from a fixed list, run once, and answer only their ow
 test('one request updates many PCs, but only the account\'s own', async () => {
   const [a, b, c] = [await newDevice('up-a'), await newDevice('up-b'), await newDevice('up-c')];
   const asked = async d => (await sync(d.token)).body.policy.update_requested;
+  // Only a PC with a running filter can update.
+  for (const d of [a, b, c]) await call('POST', '/devices/sync', d.token, { version: '0.5.0' });
   const ask = (who, body) => call('POST', '/updates', as(who), body);
   await save(a.id, { settings: { blacklisted_domains: ['x.example'] } });
   assert.equal(await asked(a), null);
@@ -379,7 +381,7 @@ test('watch-only is off unless the manager turns it on, and the change is record
   assert.equal(await shown(), 1, 'stays until the PC says it blocks again');
   await report({ unprotected: false });
   assert.equal(await shown(), 0);
-  const { results } = await db.prepare('SELECT action FROM audit_log WHERE target_id = ? ORDER BY rowid').bind(d.id).all();
+  const { results } = await db.prepare("SELECT action FROM audit_log WHERE target_id = ? AND action LIKE 'watch_only%' ORDER BY rowid").bind(d.id).all();
   assert.deepEqual(results.map(r => r.action), ['watch_only_on', 'watch_only_off']);
 });
 
@@ -453,4 +455,133 @@ test('a PIN can only pause, and the work and call switches reach the PC', async 
   assert.equal((await call('PUT', `/devices/${d.id}/pin`, as('owner'), { pin_permissions: 'pause' })).status, 400);
   assert.equal((await call('PUT', `/devices/${d.id}/pin`, as('owner'), { pin_permissions: '["pause","uninstall"]' })).status, 200);
   assert.deepEqual((await sync(d.token)).body.policy.pin_permissions, ['pause']);
+});
+
+const audited = async id => (await db.prepare('SELECT action, details FROM audit_log WHERE target_id = ? ORDER BY rowid').bind(id).all()).results;
+
+test('setup that was closed after using its key can go on with the token it chose', async () => {
+  const { body: created } = await call('POST', '/devices', as('owner'), { name: 'half-installed' });
+  const device_token = 'a1'.repeat(32), ask = more => call('POST', '/devices/activate', null, { activation_key: created.activation_key, ...more });
+  const first = await ask({ device_token });
+  assert.equal(first.body.device_token, device_token);
+  assert.deepEqual(await ask({ device_token }), first);
+  assert.equal((await ask({ device_token: 'b2'.repeat(32) })).status, 404, 'the key itself still works once');
+  assert.equal((await ask({ device_token: 'short' })).status, 404);
+  assert.equal((await sync(device_token)).status, 200);
+});
+
+test('an event sent twice counts once', async () => {
+  const [d, other] = [await newDevice('twice'), await newDevice('twice-other')];
+  const id = 'cd'.repeat(16), send = (token, logs) => call('POST', '/devices/logs', token, { logs });
+  for (let i = 0; i < 2; i++) assert.equal((await send(d.token, [{ id, event_type: 'blocked', details: '{"domain":"x.example"}' }])).body.received, 1);
+  await send(other.token, [{ id, event_type: 'blocked' }]);
+  await send(d.token, [{ event_type: 'blocked' }, { event_type: 'blocked' }]);
+  const count = async x => (await call('GET', `/devices/${x.id}/logs?event_type=blocked`, as('owner'))).body.length;
+  assert.deepEqual([await count(d), await count(other)], [3, 1]);
+});
+
+test('a restart does not swallow the commands behind it', async () => {
+  const d = await newDevice('restart-queue');
+  const take = async () => (await call('POST', '/devices/sync', d.token, { take_commands: true })).body.commands.map(c => c.command);
+  for (const line of ['status', 'restart-filter', 'network', 'restart-pc', 'events']) await call('POST', `/devices/${d.id}/commands`, as('owner'), { line });
+  assert.deepEqual([await take(), await take(), await take(), await take()], [['status', 'restart-filter'], ['network', 'restart-pc'], ['events'], []]);
+});
+
+test('PINs and longest pauses follow one rule everywhere', async () => {
+  const d = await newDevice('pin-rule');
+  const set = async body => (await call('PUT', `/devices/${d.id}/pin`, as('owner'), body)).status;
+  const add = async body => (await call('POST', '/devices', as('owner'), { name: 'pin-rule-2', ...body })).status;
+  for (const [pin, good] of [['123', 0], ['1234', 1], ['12345678', 1], ['123456789', 0], ['12a4', 0]]) {
+    assert.deepEqual([await set({ pin }), await add({ pin })], good ? [200, 201] : [400, 400], pin);
+  }
+  for (const [max_pause_minutes, good] of [[-1, 0], [0, 1], [1, 1], [120, 1], [121, 1], [1440, 1], [1441, 0], [1.5, 0]]) {
+    assert.deepEqual([await set({ max_pause_minutes }), await add({ max_pause_minutes })], good ? [200, 201] : [400, 400], String(max_pause_minutes));
+  }
+});
+
+test('a PC without a filter cannot be paused, and old filters cannot get settings they do not know', async () => {
+  const d = await newDevice('old');
+  const pause = () => call('POST', `/devices/${d.id}/pause`, as('owner'), { minutes: 15 });
+  assert.equal((await pause()).status, 409);
+  await call('POST', '/devices/sync', d.token, { version: '0.4.0' });
+  assert.equal((await pause()).status, 201);
+  assert.equal((await save(d.id, { settings: { strict_udp: true } })).status, 409);
+  assert.equal((await save(d.id, { settings: { allow_work_tools: true } })).status, 409);
+  assert.equal((await save(d.id, { settings: { safe_search: false } })).status, 200);
+  await call('POST', '/devices/sync', d.token, { version: '0.5.0' });
+  assert.equal((await save(d.id, { settings: { strict_udp: true } })).status, 200);
+});
+
+test('the audit log says who changed what on a PC, without secrets', async () => {
+  const d = await newDevice('audited');
+  await sync(d.token);
+  await save(d.id, { settings: { blacklisted_domains: ['x.example'] } });
+  await call('PUT', `/devices/${d.id}/pin`, as('owner'), { pin: '4821' });
+  const { code } = (await call('POST', `/devices/${d.id}/uninstall-code`, as('owner'))).body;
+  await call('DELETE', `/devices/${d.id}`, as('owner'));
+  await call('POST', `/devices/${d.id}/restore`, as('owner'));
+  const rows = await audited(d.id);
+  assert.deepEqual(rows.map(r => r.action), ['device_added', 'settings_changed', 'pin_changed', 'uninstall_code_created', 'device_removed', 'device_restored']);
+  const change = JSON.parse(rows[1].details);
+  assert.deepEqual([change.name, change.changed], ['audited', ['blacklisted_domains']]);
+  assert.match(change.revision, /^[0-9a-f]{12}$/);
+  assert.doesNotMatch(JSON.stringify(rows), new RegExp(`4821|${code}`));
+});
+
+test('removing a PC keeps it linked, and only its manager can delete it for good', async () => {
+  const d = await newDevice('retired');
+  const remove = (who, body) => call('DELETE', `/devices/${d.id}`, as(who), body);
+  const listed = async (path = '/devices') => (await call('GET', path, as('owner'))).body.some(x => x.id === d.id);
+  assert.equal((await remove('stranger')).status, 403);
+  assert.equal((await call('POST', `/devices/${d.id}/restore`, as('stranger'))).status, 403);
+  assert.equal((await remove('owner', { forever: true, name: 'retired' })).status, 409, 'not in one step');
+  assert.equal((await remove('owner')).status, 200);
+  assert.deepEqual([await listed(), await listed('/devices?removed=1')], [false, true]);
+  assert.equal((await sync(d.token)).status, 200);
+  assert.equal((await call('POST', `/devices/${d.id}/uninstall-code`, as('owner'))).status, 201);
+  assert.equal((await remove('owner', { forever: true, name: 'other' })).status, 400);
+  assert.equal((await remove('owner', { forever: true, name: 'retired' })).status, 200);
+  assert.equal((await sync(d.token)).status, 401);
+});
+
+test('the list of PCs comes in pages and without their settings', async () => {
+  const devices = await call('GET', '/devices?limit=2', as('owner'));
+  assert.equal(devices.body.length, 2);
+  assert.equal(devices.body[0].settings, undefined);
+  assert.equal(devices.body[0].token_hash, undefined);
+});
+
+test('only partner accounts can be denied, suspended or activated, and every decision is recorded', async () => {
+  for (const [id, role, status] of [['boss', 'super_admin', 'approved'], ['boss2', 'super_admin', 'approved'], ['helper', 'it_partner', 'pending']]) {
+    await db.prepare("INSERT INTO accounts (id, email, password_hash, name, role, status) VALUES (?, ?, 'x', 'Casey Morgan', ?, ?)").bind(id, `${id}@example.test`, role, status).run();
+  }
+  await db.prepare("INSERT INTO sessions (token_hash, account_id, expires_at) VALUES (?, 'boss', datetime('now', '+1 hour'))")
+    .bind(createHash('sha256').update('boss-session').digest('hex')).run();
+  const put = (id, what) => call('PUT', `/partners/${id}/${what}`, as('boss'));
+  const status = async id => (await db.prepare('SELECT status FROM accounts WHERE id = ?').bind(id).first()).status;
+  for (const what of ['approve', 'deny', 'suspend', 'activate']) assert.equal((await put('boss2', what)).status, 400, what);
+  assert.equal(await status('boss2'), 'approved');
+  for (const [what, now] of [['approve', 'approved'], ['suspend', 'suspended'], ['activate', 'approved'], ['deny', 'denied']]) {
+    assert.equal((await put('helper', what)).status, 200);
+    assert.equal(await status('helper'), now);
+  }
+  assert.deepEqual((await audited('helper')).map(r => r.action), ['partner_approved', 'partner_suspended', 'partner_activated', 'partner_denied']);
+});
+
+test('one PC cannot flood the server with requests or events', async () => {
+  const d = await newDevice('flood');
+  const ask = domain => call('POST', '/devices/unblock-request', d.token, { domain });
+  for (let i = 0; i < 20; i++) assert.equal((await ask(`site${i}.example`)).status, 201);
+  assert.equal((await ask('one-more.example')).status, 429);
+  assert.equal((await ask('site3.example')).status, 200, 'one that is already waiting is not a new one');
+
+  const send = logs => call('POST', '/devices/logs', d.token, { logs });
+  const event = { event_type: 'blocked', details: 'x'.repeat(9000) };
+  assert.equal((await send(Array(400).fill({ event_type: 'blocked' }))).status, 200, 'what the agent sends at most');
+  assert.equal((await send(Array(1001).fill({ event_type: 'blocked' }))).status, 413);
+  assert.equal((await send(Array(300).fill(event))).status, 413);
+  assert.equal((await send([{ event_type: 5 }])).status, 400);
+  assert.equal((await send([event])).status, 200);
+  const { n } = await db.prepare('SELECT MAX(LENGTH(details)) AS n FROM activity_log WHERE device_id = ?').bind(d.id).first();
+  assert.equal(n, 4000);
 });

@@ -11,6 +11,10 @@
   <div class="main">
     <div class="content">
       <div id="alerts" role="alert"></div>
+      <div class="card" id="stats-failed" role="alert" style="display:none;margin-bottom:1.5rem;padding:1rem">
+        <p id="stats-failed-text"></p>
+        <button class="btn btn-outline btn-sm" data-action="loadStats" style="margin-top:.75rem">Try again</button>
+      </div>
       <div class="stats" id="stats">
         <div class="stat-card">
           <div class="label">Total Devices</div>
@@ -22,8 +26,9 @@
           <div class="sub">Online in last 5 min</div>
         </div>
         <div class="stat-card">
-          <div class="label">Blocked Today</div>
+          <div class="label">Blocked Lookups</div>
           <div class="value" id="stat-blocked">--</div>
+          <div class="sub">Last 24 hours. One visit can count several times</div>
         </div>
         <div class="stat-card">
           <div class="label">Pending Unblock Requests</div>

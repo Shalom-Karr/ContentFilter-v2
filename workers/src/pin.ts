@@ -1,13 +1,23 @@
 import { Env, Account, Device } from './types';
 import { generateId, execute } from './db';
 import { jsonResponse, ownDevice } from './middleware';
+import { getClientIp, logAudit } from './audit';
 
 /** Pausing is the only thing a PIN can do. */
 const pinPermissions = (value: unknown) => (Array.isArray(value) && value.includes('pause') ? ['pause'] : []);
 
 const encoder = new TextEncoder();
 
-async function hashPin(pin: string): Promise<string> {
+/** What is wrong with a PIN or longest pause, in words for the manager. The PC's own field takes 4 to 8 digits. */
+export function pinProblem({ pin, max_pause_minutes: longest }: { pin?: unknown; max_pause_minutes?: unknown }): string | null {
+  if (pin && !/^\d{4,8}$/.test(String(pin))) return 'The PIN must be 4 to 8 digits';
+  if (longest !== undefined && !(Number.isInteger(longest) && (longest as number) >= 0 && (longest as number) <= 1440)) {
+    return 'The longest pause must be 0 to 1440 minutes';
+  }
+  return null;
+}
+
+export async function hashPin(pin: string): Promise<string> {
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const keyMaterial = await crypto.subtle.importKey(
     'raw',
@@ -39,19 +49,16 @@ export async function setPin(request: Request, env: Env, deviceId: string): Prom
   const updates: string[] = [];
   const params: unknown[] = [];
 
+  const problem = pinProblem(body);
+  if (problem) return jsonResponse({ error: problem }, 400);
+
   if (body.pin) {
-    if (body.pin.length < 4) {
-      return jsonResponse({ error: 'PIN must be at least 4 characters' }, 400);
-    }
     const pinHash = await hashPin(body.pin);
     updates.push('pin_hash = ?');
     params.push(pinHash);
   }
 
   if (body.max_pause_minutes !== undefined) {
-    if (!Number.isInteger(body.max_pause_minutes) || body.max_pause_minutes < 0 || body.max_pause_minutes > 1440) {
-      return jsonResponse({ error: 'The longest pause must be 0 to 1440 minutes' }, 400);
-    }
     updates.push('max_pause_minutes = ?');
     params.push(body.max_pause_minutes);
   }
@@ -72,8 +79,15 @@ export async function setPin(request: Request, env: Env, deviceId: string): Prom
 
   params.push(deviceId);
   await execute(env.DB, `UPDATE devices SET ${updates.join(', ')} WHERE id = ?`, params);
+  await audited(env, request, owned, 'pin_changed', { changed: updates.map(u => u.split(' ')[0]) });
 
   return jsonResponse({ success: true });
+}
+
+function audited(env: Env, request: Request, { account, device }: { account: Account; device: Device }, action: string, more: object): Promise<void> {
+  return logAudit(env, action, {
+    accountId: account.id, targetType: 'device', targetId: device.id, details: JSON.stringify({ name: device.name, ...more }), ip: getClientIp(request),
+  });
 }
 
 async function recordPause(env: Env, device: Device, account: Account, expiresAt: string, cancelled: boolean): Promise<void> {
@@ -89,6 +103,7 @@ export async function pauseDevice(request: Request, env: Env, deviceId: string):
   const owned = await ownDevice(request, env, deviceId);
   if (owned instanceof Response) return owned;
   const { account, device } = owned;
+  if (!device.last_heartbeat) return jsonResponse({ error: 'The filter is not installed on this PC yet.' }, 409);
 
   const { minutes } = await request.json<{ minutes: number }>();
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
@@ -97,6 +112,7 @@ export async function pauseDevice(request: Request, env: Env, deviceId: string):
 
   const expiresAt = new Date(Date.now() + minutes * 60000).toISOString();
   await recordPause(env, device, account, expiresAt, false);
+  await audited(env, request, owned, 'filter_paused', { minutes });
   return jsonResponse({ expires_at: expiresAt }, 201);
 }
 
@@ -106,5 +122,6 @@ export async function resumeDevice(request: Request, env: Env, deviceId: string)
   const { account, device } = owned;
 
   await recordPause(env, device, account, new Date().toISOString(), true);
+  await audited(env, request, owned, 'filter_resumed', {});
   return jsonResponse({ success: true });
 }

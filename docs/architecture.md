@@ -561,14 +561,20 @@ Versions before 0.5.0 wrote `config.enc`, encrypted with a key made from the ser
 
 The installer writes `config.json` (plaintext) to the install directory. On first boot, the agent:
 1. Tries to load `config.enc`, then `config.dat` (encrypted config)
-2. If both are missing, tries `config.json` (plaintext from installer)
-3. Parses the JSON, encrypts it via `save()`, and deletes the plaintext file
+2. If both are missing or cannot be read, tries `config.json` (plaintext from installer), encrypts it and deletes the plaintext file
+3. If that is missing too, reads `config-copy.dat`, the last settings that could be read, encrypted the same way
 
 This bridges the gap between installer (writes plaintext) and agent (reads encrypted).
 
 ### Safe defaults
 
-If the config file is missing, corrupt, or cannot be decrypted, the agent falls back to safe defaults: **all categories blocked, no whitelist, all bypass tools blocked**. This prevents a "delete the config to disable filtering" attack.
+If no settings file can be read, the agent runs on safe defaults: the default categories, no whitelist, all bypass tools blocked. This prevents a "delete the config to disable filtering" attack.
+
+The defaults are never written over the damaged files, because the device token in them is what links the PC to its account. A damaged `config.dat` is kept as `config-damaged.dat`. While a PC runs on defaults it has no token, so it cannot tell the dashboard; the event stays in its own log.
+
+### Settings that could not be saved
+
+When a new policy cannot be written to disk, the PC still uses it and tells the server so. It tries the save again with every sync, also without internet. Until it works, a restart would bring the older settings back, and the dashboard says that.
 
 ### Config hot-reload
 
@@ -620,9 +626,9 @@ An optional per-device mode where **all** domains are blocked by default, and on
 
 Native Win32 GUI built in Rust using the `windows` crate (0.58). Statically linked CRT (no VC++ runtime dependency). Three-screen flow:
 
-1. **Key entry screen** — auto-focused text field for 32-character hex activation key; supports keyboard input and `/KEY=` command-line pre-fill
+1. **Key entry screen** — auto-focused text field for 32-character hex activation key; supports keyboard input and `/KEY=` command-line pre-fill. If Windows features have to be turned off, a box names them first. Cancel changes nothing and leaves the key unused
 2. **Progress screen** — validates key format, calls activation API, installs services, writes a first gambling list
-3. **Done screen** — shows success with link to `filter.shalomkarr.com/account`
+3. **Done screen** — says "protected" only after the filter was seen to have this PC's settings and to block. Otherwise it says what is not confirmed yet
 
 ### Activation key flow
 
@@ -636,7 +642,7 @@ Admin Dashboard                     Installer on Device
                                     4. User downloads installer
                                     5. Pastes activation key
                                     6. POST /api/devices/activate
-                                       { activation_key, hostname }
+                                       { activation_key, hostname, device_token }
                                     7. Server returns { device_id, account_id,
                                        device_token } and clears the key (single-use)
                                     8. Installer writes config.json with
@@ -645,7 +651,7 @@ Admin Dashboard                     Installer on Device
                                     10. Agent encrypts config on first boot
 ```
 
-The activation key is single-use — once consumed, it's set to NULL in the database. This prevents key reuse across multiple machines.
+The activation key works for one PC. Setup makes the device token itself and saves it in the locked data folder before it asks the server. If setup is closed or the answer is lost, starting it again with the same key sends the same token, and the server gives the same answer. With any other token a used key is refused. The saved token is deleted once the services are registered.
 
 ### What the installer does
 
@@ -668,8 +674,8 @@ The same EXE handles uninstall when invoked with `/uninstall` or `--uninstall`:
 2. Stops the watchdog, then the agent, and ends the tray app
 3. Runs `content-filter-agent.exe --cleanup`: original DNS back, firewall rules and certificate removed
 4. Deletes both services
-5. Removes our browser policies, and policy keys that are left empty
-6. Turns Windows features back on only if the installer turned them off
+5. Puts browser policies back to what they were before setup, unless someone changed them since. Setup saves the earlier values in our uninstall registry key. A PC that was set up by 0.4.0 or older has no saved values, so there ours are deleted
+6. Turns Windows features back on only if the installer turned them off, and names any it could not turn back on
 7. Removes the data folder, Start Menu entries and registry entries, and the install folder once its window closes
 
 It can be started from Windows Settings, the Start Menu or the tray menu.
@@ -680,7 +686,7 @@ It can be started from Windows Settings, the Start Menu or the tray menu.
 
 ### Admin-set device PIN
 
-The admin sets a PIN of at least 4 characters for each device via the dashboard. The PIN hash (PBKDF2-SHA512, 100K iterations) is stored in the device config (synced from backend). Five wrong tries lock PIN entry for a minute.
+The admin sets a PIN of 4 to 8 digits for each device via the dashboard. The PIN hash (PBKDF2-SHA512, 100K iterations) is stored in the device config (synced from backend). Five wrong tries lock PIN entry for a minute.
 
 ### What the PIN can do
 
@@ -742,8 +748,10 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 - **Buttons, switches and forms:** the HTML names an action, `data-action="removeApp" data-arg="2"`. The page lists its actions with `registerActions({ removeApp })`, and one listener in `app.js` runs them as `action(arg, element)`. A name that is not in the list does nothing.
 - **Session:** the server sets a cookie that scripts cannot read. `app.js` asks `/api/account/profile` who is signed in; nothing about the account is stored in the browser. Every request that changes something sends `X-Filter-Dashboard: 1`. An answer of 401 opens the sign-in page.
 - **Signing in:** `login.html` is the only place. It has the sign-in form, the code from the email with "Resend code", and the password reset. `register.html` sends new people there to confirm their email.
-- **Lists:** `/api/logs` filters on the server. The header `X-Total-Count` gives the number of matching rows, for the page buttons.
-- **Tests:** `workers/test/dashboard.test.mjs` runs the page scripts with a small stand-in for the browser. It does not replace looking at the pages in a browser.
+- **Lists:** filtered and cut into pages on the server. The header `X-Total-Count` gives the number of matching rows, for the page buttons.
+- **Saving settings:** one save at a time, each tied to the PC it was started for. An answer for a PC that is no longer open is thrown away. What the server refuses does not stay on the page.
+- **Status of a PC:** built only from what the PC reported: applied revision, pause, and problems (`settings_not_saved`, `lists`, `pages`, `firewall`). A pause that was asked for and one that the PC confirmed look different.
+- **Tests:** `workers/test/browser.test.mjs` opens the real pages in Chrome against the real Worker and database, holds answers back and reorders them, and checks what was stored. `workers/test/dashboard.test.mjs` runs the page scripts with a small stand-in for the browser, which finds only elements that exist in the page.
 
 ### Endpoints
 
@@ -760,25 +768,27 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 | `GET` | `/api/account/profile` | Session | Get user profile |
 | `PUT` | `/api/account/profile` | Session | Update profile |
 | `POST` | `/api/account/change-password` | Session | Change password |
-| `GET` | `/api/dashboard/stats` | Session | Dashboard stats (device count, active, blocked today, pending unblocks) |
+| `GET` | `/api/dashboard/stats` | Session | Dashboard stats (device count, active, blocked lookups in the last 24 hours, pending unblocks) |
 | `GET` | `/api/logs` | Session | Activity logs, filtered by device_id, event_type, from and before. `X-Total-Count` gives the number of matching rows |
-| `GET` | `/api/devices` | Session | List user's devices |
-| `POST` | `/api/devices` | Session | Create device → returns activation_key |
-| `POST` | `/api/devices/activate` | None | Installer activates with key → gets device_id, account_id and device_token |
+| `GET` | `/api/devices` | Session | List user's devices, without their settings. `limit`, `offset`, and `removed=1` for removed ones. `X-Total-Count` gives the number of all |
+| `POST` | `/api/devices` | Session | Create device → returns activation_key. Takes the name, settings, PIN and longest pause together. The same `request_id` again gives the same device |
+| `POST` | `/api/devices/activate` | None | Installer activates with key and its own `device_token` → gets device_id, account_id and device_token |
 | `GET` | `/api/devices/{id}` | Session | Get device details. `settings_revision` identifies the settings in the answer |
 | `PUT` | `/api/devices/{id}` | Session | Update device config (name, settings, pin_permissions, max_pause_minutes). `settings` replaces all settings and needs the `settings_revision` it was made from. If they changed since, the answer is 409 and nothing is saved; the page then reads them again and repeats its change |
-| `DELETE` | `/api/devices/{id}` | Session | Remove device |
+| `DELETE` | `/api/devices/{id}` | Session | Remove a device from the list. A linked PC keeps its token, history and uninstall codes. A removed one is deleted for good with `{"forever": true, "name": "<its name>"}` |
+| `POST` | `/api/devices/{id}/restore` | Session | Put a removed device back in the list |
+| `GET` | `/api/updates` | Session | The PCs that "Update all" would ask |
 | `POST` | `/api/updates` | Session | Ask PCs to update now: `{"device_ids": [...]}`, or `{}` for all of the account's PCs |
 | `PUT` | `/api/devices/{id}/pin` | Session | Set the PIN, whether it may pause, and the longest pause |
 | `GET` | `/api/devices/{id}/logs` | Session | Activity logs of one PC. Same filters and paging as `/api/logs`; `X-Total-Count` gives the number of all matches |
 | `GET` | `/api/devices/{id}/unblock-requests` | Session | Device-specific unblock requests |
-| `POST` | `/api/devices/sync` | Device | Send the applied revision, get the current policy, its revision and any pause command. Also marks the device as seen |
-| `POST` | `/api/devices/logs` | Device | Upload activity logs |
-| `POST` | `/api/devices/unblock-request` | Device | Ask the admin to allow a domain |
+| `POST` | `/api/devices/sync` | Device | Send the applied revision, the pause that is running and any problems; get the current policy, its revision and any pause command. Also marks the device as seen |
+| `POST` | `/api/devices/logs` | Device | Upload activity logs. An entry with an `id` is stored once, however often it is sent. At most 1000 entries and 2 MB at once |
+| `POST` | `/api/devices/unblock-request` | Device | Ask the admin to allow a domain. 20 per hour per PC |
 | `POST` | `/api/devices/reports` | Device | Send a problem report. The PC picks the id, so sending twice stores it once. 20 per hour per PC |
 | `GET` | `/api/reports` | Session | Problem reports from the account's PCs |
 | `PUT` | `/api/reports/{id}` | Session | `{"done": true}` or `false` |
-| `POST` | `/api/devices/{id}/pause` | Session | Pause filtering for `minutes` (1 to 1440) |
+| `POST` | `/api/devices/{id}/pause` | Session | Pause filtering for `minutes` (1 to 1440). 409 for a PC whose filter never reported |
 | `DELETE` | `/api/devices/{id}/pause` | Session | Resume filtering |
 | `POST` | `/api/devices/{id}/commands` | Session | Remote console: ask the PC to run one of the fixed commands |
 | `GET` | `/api/devices/{id}/commands` | Session | Commands and what the PC answered |
@@ -791,10 +801,7 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 | `PUT` | `/api/partners/{id}/suspend` | Super Admin | Suspend partner |
 | `PUT` | `/api/partners/{id}/activate` | Super Admin | Reactivate partner |
 | `GET` | `/api/unblock-requests` | Session | List all unblock requests (filterable by status) |
-| `PUT` | `/api/unblock-requests/{id}` | Session | Approve or deny unblock request |
-| `GET` | `/api/blocklist` | Session | List blocklist entries (filterable by category) |
-| `POST` | `/api/blocklist` | Super Admin | Add blocklist entry |
-| `DELETE` | `/api/blocklist/{id}` | Super Admin | Remove blocklist entry |
+| `PUT` | `/api/unblock-requests/{id}` | Session | Approve or deny an unblock request, or end an approval (`revoked`) |
 
 **Device auth:** `Authorization: Bearer <device_token>`. The token is issued once at activation and only its SHA-256 is stored. PINs are checked on the PC, so they work offline.
 
@@ -819,7 +826,7 @@ A forgotten password is replaced with an 8-digit code from an email. Someone who
 
 | Role | Permissions |
 |------|------------|
-| `super_admin` | Manage all accounts, approve/deny/suspend partners, global blocklist management |
+| `super_admin` | Manage all accounts, approve/deny/suspend partners |
 | `it_partner` | Manage own devices, view own device logs and unblock requests |
 
 **Registration flow:**
@@ -837,13 +844,13 @@ accounts            (id TEXT PK, email UNIQUE, name, organization, application_r
 devices             (id TEXT PK, device_id TEXT UNIQUE, name, managed_by FK→accounts,
                      pin_hash, max_pause_minutes DEFAULT 0, pin_permissions DEFAULT '[]',
                      settings DEFAULT '{}', activation_key, last_heartbeat, token_hash, applied_revision,
-                     applied_at, agent_version, update_state, created_at)
+                     applied_at, agent_version, update_state, reported, removed_at, request_id, created_at)
 device_commands     (id TEXT PK, device_id FK, command, argument, created_by, created_at, sent_at, output)
 device_pauses       (id TEXT PK, device_id FK, started_at, expires_at, cancelled DEFAULT 0, created_by)
 activity_log        (id TEXT PK, device_id FK, event_type, details, created_at)
 uninstall_challenges (id TEXT PK, device_id FK, challenge_code, response_code,
                      expires_at, used DEFAULT 0, created_at)
-blocklist_entries   (id TEXT PK, category, domain, added_by, created_at)
+blocklist_entries   (not used; no address reads or writes it)
 unblock_requests    (id TEXT PK, device_id FK, domain, reason, status DEFAULT 'pending',
                      reviewed_by, reviewed_at, created_at)
 problem_reports     (id TEXT PK, device_id FK, kind, domain, message, version, created_at, received_at, done_at)
@@ -874,13 +881,21 @@ SQLite database at `C:\ProgramData\ContentFilter\logs.db` with five tables:
 
 ### Retention
 
-- Records older than **30 days** are automatically deleted
-- Cleanup runs every **6 hours**
+**On the PC**
+
+- Records are deleted 30 days after they happened, sent or not. Cleanup runs when the agent starts and every 6 hours
+- When unsent events are deleted, an `events_dropped` event says how many. Cleanup at the start can come before the first upload, so a PC that was off for more than 30 days can lose its last events
+- Problem reports wait without a time limit, at most 20. One the server refuses is kept 30 days with the server's reason, which the status page shows
+
+**On the server**
+
+- Activity, reports, site requests and the audit log are kept until the PC is deleted for good. There is no automatic expiry
+- Console commands older than 30 days are deleted when the next one is added
 - Thread-safe access via `Mutex<rusqlite::Connection>`
 
 ### Backend upload
 
-Every minute the agent sends up to 100 waiting entries of each kind to `POST /api/devices/logs`, and marks them as sent once the server has them. They wait on the PC while there is no internet.
+Every minute the agent sends up to 100 waiting entries of each kind to `POST /api/devices/logs`, and marks them as sent once the server has them. Every entry has a random id, so one that is sent again after a lost answer is stored once. They wait on the PC while there is no internet.
 
 ---
 
@@ -889,7 +904,7 @@ Every minute the agent sends up to 100 waiting entries of each kind to `POST /ap
 The dashboard can run a fixed list of commands on a PC: `status`, `network`, `events`, `programs`, `check <site>`, `restart-filter`, `restart-pc`. There is no shell, and no port is opened on the PC.
 
 1. `POST /api/devices/:id/commands` stores the command. Only the PC's manager or a super admin can do this, and it is written to the audit log.
-2. The agent collects waiting commands with its normal sync (every 30 seconds, then every 3 seconds for 3 minutes). Each command is handed out once. One that is not collected within 10 minutes never runs.
+2. The agent collects waiting commands with its normal sync (every 30 seconds, then every 3 seconds for 3 minutes). Each command is handed out once. Those behind a restart are handed out after it. One that is not collected within 10 minutes never runs.
 3. The agent runs it (`agent/src/console.rs`) and sends the text back to `POST /api/devices/commands/:id`.
 
 Results are cut at 16,000 characters. Commands older than 30 days are deleted when the next one is added. `programs` shows program names only, and `events` leaves out websites.
@@ -910,7 +925,9 @@ A release is the four programs plus `update.json` (version and SHA-384 of each f
 2. It ignores versions that are not higher than its own, and refuses a list with a bad signature or a file that does not match. Refusals appear in the device activity as `update_rejected`.
 3. It downloads into the locked data folder and starts the new setup program with `/apply-update`.
 4. Setup keeps the old programs and puts the new files in place while the filter still runs. Only then does it restart the service. The agent hands its list of allowed addresses to the new version, so open calls and downloads are not cut.
-5. The new version has 90 seconds to answer with its version and download through its own DNS and firewall, twice, 15 seconds apart. Otherwise the old programs come back and the dashboard shows `update_failed`. That version is not tried again for a day.
+5. The new version has to show that it filters (`installer/src/health.rs`): it answers with its version and the same device ID, its DNS server blocks a name that is always blocked, and it reaches our server, twice, 15 seconds apart. In watch-only mode and during a pause the blocked name is not asked.
+6. It gets 90 seconds, and 5 minutes when it filters but nothing on the internet answers. On a PC without any network, a version that filters stays. Otherwise the old programs come back.
+7. The old version has to pass the same check. If it does, the dashboard shows `update_failed`. If not, it shows `update_unconfirmed`: go and look at that PC. The version is not tried again for a day.
 
 New site names cannot be looked up while the service restarts.
 
@@ -923,7 +940,7 @@ New site names cannot be looked up while the service restarts.
 | going back | The old programs are put back again from the start |
 | the result was already saved | Only the leftovers are removed |
 
-After 5 starts without a result it gives up, leaves the files as they are and reports the update as failed. The service and the journal are removed when the update is finished or undone. The agent does not start another update while the journal exists. The service does not run in Safe Mode, so there it waits for the next normal start.
+After 5 starts without a result it gives up, leaves the files as they are and reports the update as `update_unconfirmed`. If the result cannot be written, the journal stays and it is written at the next start. The service and the journal are removed when the update is finished or undone. The agent does not start another update while the journal exists. The service does not run in Safe Mode, so there it waits for the next normal start.
 
 Setup makes the same signature and file checks before it installs anything.
 
@@ -954,7 +971,7 @@ Keep the private key off GitHub and in more than one safe place. Without it, ins
 A small extension (Manifest V3) that shows the filter's status and asks for a blocked site to be opened. The filter does not need it: blocking happens in the agent.
 
 - **Badge:** nothing when the filter is on, `P` when paused, `!` when watch-only or not running. It is one status for the whole PC, read once a minute from `http://127.0.0.1/api/pause-status`
-- **Popup:** the status and the current site
+- **Popup:** the status and the current site. It says that a site is blocked or not blocked only when the filter on the PC says so, and "Not known" otherwise
 - **Request Unblock:** only for a tab that shows our block page, which the popup knows by the page's title. It sends the domain to `http://127.0.0.1/api/request-unblock`, and the agent passes it to the server. If the browser shows an error instead of the block page, the button stays off
 - **Permissions:** `activeTab`, `alarms`, and `http://127.0.0.1/*`
 
@@ -1027,8 +1044,9 @@ The installer disables Windows features that provide isolated network stacks cap
 | **Hyper-V** (`Microsoft-Hyper-V-All`) | Full hypervisor that creates VMs with independent networking |
 
 - Features are disabled via `dism /online /disable-feature /norestart` during install
-- Failures are silently ignored (some features aren't available on Windows Home)
-- The installer records which of them it turned off, and the uninstaller turns only those back on
+- Setup reads which of them are on and names those before it starts. Cancel changes nothing
+- It writes down what was on before it changes anything, and reads the state again afterwards. What could not be turned off is named on the last screen. Features that Windows Home does not have are left out
+- The uninstaller turns only those back on, and names any it could not
 - VirtualBox, VMware and similar programs are not blocked by this. Add them to the PC's blocked apps if needed
 
 ---

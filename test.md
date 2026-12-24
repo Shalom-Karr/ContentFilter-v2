@@ -1,6 +1,6 @@
 # ShalomKarr Filter v0.4.0 — End-to-End Test Plan
 
-Run every step in order on a **clean Windows 10/11 VM**. Take a **screenshot of the UI at every step** — every browser page, every dialog, every PowerShell output. Save screenshots to the `screenshots/` folder using the naming convention below, then update `screenshots/README.md` with PASS/FAIL results and commit + push everything.
+Run every step in order on a **clean Windows 10/11 VM**. Windows 10 has not been tested yet. Take a **screenshot of the UI at every step**. Keep the screenshots and results outside this public repo, because they can show keys, codes and addresses. Write what was observed, with date and build, in `PROOF.md`.
 
 ---
 
@@ -16,16 +16,7 @@ Run every step in order on a **clean Windows 10/11 VM**. Take a **screenshot of 
 
 ## Screenshot Instructions
 
-Save every screenshot as a `.png` in the `screenshots/` folder with the naming convention shown at each step (e.g., `01a-register-form.png`). After all tests:
-
-1. Update `screenshots/README.md` — fill in the **Result** column (PASS/FAIL) for each row
-2. Git add, commit, and push:
-   ```bash
-   cd ContentFilter-v2
-   git add screenshots/
-   git commit -m "test: v0.4.0 e2e test results with screenshots"
-   git push origin main
-   ```
+Name every screenshot as shown at each step (for example `01a-register-form.png`).
 
 ---
 
@@ -470,33 +461,33 @@ The installer sets Chrome/Edge `ExtensionInstallForcelist` registry policy to au
 
 ---
 
-## Test 21: Add/Remove Programs Entry
+## Test 20: Add/Remove Programs Entry
 
 1. Open **Settings → Apps → Installed apps** (or Control Panel → Programs)
 2. Search for "ShalomKarr"
-3. **Screenshot** the entry → `21a-add-remove-programs.png`
+3. **Screenshot** the entry → `20a-add-remove-programs.png`
 
 **Expected**: "ShalomKarr Filter" appears with correct publisher, version, and uninstall option.
 
 ---
 
-## Test 22: Start Menu Entries
+## Test 21: Start Menu Entries
 
 1. Open Start Menu, search for "ShalomKarr"
-2. **Screenshot** the search results → `22a-start-menu.png`
+2. **Screenshot** the search results → `21a-start-menu.png`
 
 **Expected**: Dashboard shortcut appears in Start Menu.
 
 ---
 
-## Test 23: Seed Blocklists
+## Test 22: Seed Blocklists
 
 1. Check that curated blocklists were seeded at install:
    ```powershell
    Get-ChildItem "C:\ProgramData\ContentFilter\blocklists\"
    Get-Content "C:\ProgramData\ContentFilter\blocklists\gambling.txt" | Select-Object -First 20
    ```
-   **Screenshot** → `23a-seed-blocklists.png`
+   **Screenshot** → `22a-seed-blocklists.png`
 
 **Expected**:
 - gambling.txt exists right after setup; the lists of the other categories in use follow within minutes
@@ -504,17 +495,17 @@ The installer sets Chrome/Edge `ExtensionInstallForcelist` registry policy to au
 
 ---
 
-## Test 24: Proper Uninstall
+## Test 23: Proper Uninstall
 
 1. From **Add/Remove Programs**, click Uninstall on "ShalomKarr Filter"
    — OR run from elevated PowerShell:
    ```powershell
    & "C:\Program Files\ShalomKarr Filter\ShalomKarrFilterSetup.exe" /uninstall
    ```
-2. **Screenshot** the uninstall dialog → `24a-uninstall-dialog.png`
+2. **Screenshot** the uninstall dialog → `23a-uninstall-dialog.png`
 3. If challenge code is required, enter the code from Test 15
-4. **Screenshot** the uninstall progress → `24b-uninstall-progress.png`
-5. **Screenshot** the completion message → `24c-uninstall-done.png`
+4. **Screenshot** the uninstall progress → `23b-uninstall-progress.png`
+5. **Screenshot** the completion message → `23c-uninstall-done.png`
 
 6. Verify cleanup:
    ```powershell
@@ -542,13 +533,13 @@ The installer sets Chrome/Edge `ExtensionInstallForcelist` registry policy to au
    # DNS restored
    nslookup google.com
    ```
-   **Screenshot** → `24d-uninstall-verify.png`
+   **Screenshot** → `23d-uninstall-verify.png`
 
 7. Open browser → `https://google.com`
-   **Screenshot** → `24e-internet-restored.png`
+   **Screenshot** → `23e-internet-restored.png`
 
 8. Open browser → previously blocked site (e.g., `http://pornhub.com`)
-   **Screenshot** → `24f-unblocked.png`
+   **Screenshot** → `23f-unblocked.png`
 
 **Expected**:
 - Uninstaller shows GUI flow (no visible PowerShell windows)
@@ -563,21 +554,21 @@ The installer sets Chrome/Edge `ExtensionInstallForcelist` registry policy to au
 
 ---
 
-## Test 25: Dashboard Logs
+## Test 24: Dashboard Logs
 
 1. Go to `https://filter.shalomkarr.com/admin/logs.html`
-2. **Screenshot** the activity logs page → `25a-logs.png`
+2. **Screenshot** the activity logs page → `24a-logs.png`
 3. Use the device filter dropdown
-4. **Screenshot** filtered results → `25b-logs-filtered.png`
+4. **Screenshot** filtered results → `24b-logs-filtered.png`
 
 **Expected**: Logs load, show device_activated, blocked/allowed events, config sync events from the test session.
 
 ---
 
-## Test 26: Block Page from Filtered Machine
+## Test 25: Block Page from Filtered Machine
 
 1. On the filtered VM (before uninstall), open browser → `https://filter.shalomkarr.com`
-2. **Screenshot** → `26a-filter-homepage.png`
+2. **Screenshot** → `25a-filter-homepage.png`
 
 **Expected**: Shows a block page or status page, NOT the admin login. The admin dashboard is at `/admin/login.html` — the root URL serves differently for filtered devices.
 
@@ -585,11 +576,4 @@ The installer sets Chrome/Edge `ExtensionInstallForcelist` registry policy to au
 
 ## After All Tests
 
-1. Fill in the PASS/FAIL results in `screenshots/README.md`
-2. Commit and push everything:
-   ```bash
-   cd ContentFilter-v2
-   git add screenshots/
-   git commit -m "test: v0.4.0 e2e test results with screenshots"
-   git push origin main
-   ```
+Write the results in `PROOF.md`: date, build, what was seen, and what was not run.

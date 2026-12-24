@@ -10,21 +10,24 @@ const messageEl = document.getElementById('message');
 // Same as in agent/src/blockpage/page.html.
 const BLOCK_PAGE_TITLE = 'Site Blocked - ShalomKarr Filter';
 
+const NOT_KNOWN = 'Not known if this site is blocked';
+
 let blockedDomain = '';
 
 async function init() {
+  let site = '';
+  let showsBlockPage = false;
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab && tab.url) {
     const { protocol, hostname } = new URL(tab.url);
     domainEl.textContent = hostname || 'N/A';
-    // shortcut: a site could copy this title, which only lets someone ask for a site that is open.
-    // Needs an answer from the filter if a request ever does more than ask.
-    if (/^https?:$/.test(protocol) && tab.title === BLOCK_PAGE_TITLE) blockedDomain = hostname;
+    if (/^https?:$/.test(protocol)) site = hostname;
+    showsBlockPage = tab.title === BLOCK_PAGE_TITLE;
   }
 
   // Check filter status
   try {
-    const resp = await fetch(`${FILTER_API}/api/pause-status`);
+    const resp = await fetch(`${FILTER_API}/api/pause-status${site && `?site=${encodeURIComponent(site)}`}`);
     if (resp.ok) {
       const data = await resp.json();
       if (data.watch_only) {
@@ -37,14 +40,18 @@ async function init() {
         dot.className = 'dot active';
         statusText.textContent = 'Active';
       }
+      // shortcut: when the filter does not know, the title is enough. A site could copy it, which only lets
+      // someone ask for a site that is open. Drop it if a request ever does more than ask.
+      if (data.blocked ?? showsBlockPage) blockedDomain = site;
       unblockBtn.disabled = !blockedDomain;
-      if (!blockedDomain) unblockBtn.textContent = 'This site is not blocked';
+      if (!blockedDomain) unblockBtn.textContent = data.blocked === false ? 'This site is not blocked' : NOT_KNOWN;
     } else {
       throw new Error('API error');
     }
   } catch {
     dot.className = 'dot error';
     statusText.textContent = 'Filter not running';
+    unblockBtn.textContent = NOT_KNOWN;
   }
 }
 

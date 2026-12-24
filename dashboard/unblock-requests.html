@@ -13,13 +13,14 @@
       <h2 class="page-title">Unblock Requests</h2>
 
       <div class="card" style="margin-bottom:1.5rem">
-        <div class="card-header"><h2>Pending Requests</h2></div>
+        <div class="card-header"><h2>Pending Requests, oldest first</h2></div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Device</th><th>Domain</th><th>Reason</th><th>Requested</th><th>Actions</th></tr></thead>
             <tbody id="pending-list"><tr class="loading-row"><td colspan="5"><span class="spinner"></span></td></tr></tbody>
           </table>
         </div>
+        <div class="pagination" id="pending-pagination" style="padding:1rem"></div>
       </div>
 
       <div class="card">

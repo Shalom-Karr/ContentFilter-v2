@@ -106,6 +106,18 @@ The pages and the Worker together in `wrangler dev` with a clean database, in Ch
 - Two tabs that each added a site at the same moment: both sites were kept, and a category change too.
 - Not run: other browsers, real emails, a real PC.
 
+### Run I: 0.5.0 on Windows 11, updated from 0.4.0 (2026-12-23, build 4e3eaa4)
+Unsigned test build with a test key and a local test server. Saved output, with the hash of every program: private repo, `tests/vm/results/2026-12-23-0.5.0-4e3eaa4/`. This build is older than the fixes for the 60 review findings, so the release build needs its own run.
+- **Update 0.4.0 to 0.5.0:** the category, blocked site and blocked app chosen on 0.4.0 still worked afterwards.
+- **Watch-only on:** refused by the server while the PC ran 0.4.0. On 0.5.0 it was in effect at the first check, 30 s after the switch: a gambling site, a blocked site and a blocked program all opened, no filter rule was left in the firewall, and all of them were listed as "would have been blocked". It was still on after a restart of the PC.
+- **Watch-only without our server:** blocking came back by itself after 599 s. Watch-only returned 22 s after the server did.
+- **Watch-only off:** everything was blocked again after 25 s.
+- **A standard user** could not turn it on: a changed pause request was refused, the settings files could not be read or replaced, the server asked for a sign-in, and the service could not be stopped.
+- **Report a problem** without internet: kept on the PC, on the dashboard 12 s after plugging in. A name, email address, phone number and street address were replaced before sending.
+- **Presets, saved by clicking in the dashboard:** Work blocked Facebook and Twitch and left an ordinary site open. Child closed every site, because it was 21:03 and its no-internet hours start at 20:00. So this run does not show that the learning sites open.
+- **Uninstall:** a wrong code was refused and the filter kept running; the right code removed it. In the before and after comparison nothing has our name. New are Windows' own proxy values under `Internet Settings`, which appear once a PC-wide proxy setting has been used.
+- **Not shown:** settings kept on a PC without internet. The check asked for names in a way that fails without internet for every site. The check for the tray icon was wrong too, so the tray menu is unproven.
+
 ## Gap list (2026-12-23, updated for 0.4.0)
 
 ### 1. Install
@@ -120,7 +132,7 @@ The pages and the Worker together in `wrangler dev` with a clean database, in Ch
 - Safe Mode with Networking, the process monitor and the proxy guard are part of the 0.4.0 VM run, which is not finished.
 
 ### 4. Uninstall
-- Uninstall needs the server. A PC whose device was deleted from the dashboard cannot be uninstalled with a code.
+- Uninstall needs the server. From 0.5.0 a PC that was removed from the list can still get a code. One that was deleted for good cannot.
 
 ### 5. Self-update
 - A release with a changed file has not been proven to be refused on a PC.
@@ -166,4 +178,4 @@ That report says all 12 tests passed. These results do not support that:
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push. Both jobs (Windows build and tests, Worker tests) must pass before a release.
+`.github/workflows/ci.yml` runs on every push. All three jobs must pass before a release: Windows (lints, tests, build), the browser extension, and the server with the dashboard in a real Chrome.

@@ -131,9 +131,10 @@ export async function login(request: Request, env: Env): Promise<Response> {
   }
 
   if (account.status === 'pending_verification') {
-    if (!(await sendOtp(env, account.id, account.email, account.name, 'verify_email'))) return codesUsedUp();
+    const mail = await sendOtp(env, account.id, account.email, account.name, 'verify_email');
+    if (mail === 'limit') return codesUsedUp();
     await logAudit(env, 'login_pending_verification', { accountId: account.id, ip });
-    return jsonResponse({ requires_verification: true, email: account.email }, 200);
+    return jsonResponse({ requires_verification: true, email: account.email, sent: mail === 'sent' }, 200);
   }
 
   if (account.status === 'denied' || account.status === 'suspended') {
@@ -147,10 +148,11 @@ export async function login(request: Request, env: Env): Promise<Response> {
   await clearRateLimit(request, env, 'login', email);
   await execute(env.DB, 'DELETE FROM rate_limits WHERE key = ?', [`password:${account.id}`]);
   const challenge = generateId() + generateId();
-  if (!(await sendOtp(env, account.id, account.email, account.name, 'login', await sha256Hex(challenge)))) return codesUsedUp();
-  await logAudit(env, 'otp_sent', { accountId: account.id, details: 'login OTP', ip });
+  const mail = await sendOtp(env, account.id, account.email, account.name, 'login', await sha256Hex(challenge));
+  if (mail === 'limit') return codesUsedUp();
+  await logAudit(env, mail === 'sent' ? 'otp_sent' : 'otp_not_sent', { accountId: account.id, details: 'login OTP', ip });
 
-  return jsonResponse({ requires_otp: true, email: account.email, challenge });
+  return jsonResponse({ requires_otp: true, email: account.email, challenge, sent: mail === 'sent' });
 }
 
 export async function register(request: Request, env: Env): Promise<Response> {
@@ -304,18 +306,19 @@ export async function resendOtp(request: Request, env: Env): Promise<Response> {
   if (body.purpose === 'login') {
     const open = account && await openLogin(env, account.id, body.challenge);
     if (!open) return jsonResponse({ error: 'Sign in again to get a new code' }, 401);
-    if (!(await sendOtp(env, account.id, account.email, account.name, 'login', open.challenge_hash))) return codesUsedUp();
-    return jsonResponse({ success: true });
+    const mail = await sendOtp(env, account.id, account.email, account.name, 'login', open.challenge_hash);
+    return mail === 'limit' ? codesUsedUp() : jsonResponse({ success: true, sent: mail === 'sent' });
   }
 
   if (await tooMuchOpenMail(env)) return mailUsedUp();
   if (account?.status !== 'pending_verification') return jsonResponse({ success: true });
-  if (!(await sendOtp(env, account.id, account.email, account.name, 'verify_email'))) return codesUsedUp();
+  // No `sent` here: anyone can ask, and it would tell them which addresses have an account.
+  if (await sendOtp(env, account.id, account.email, account.name, 'verify_email') === 'limit') return codesUsedUp();
   return jsonResponse({ success: true });
 }
 
-async function sendOtp(env: Env, accountId: string, email: string, name: string, purpose: string, challengeHash: string | null = null): Promise<boolean> {
-  if (await tooManyCodes(env, 'email_otps', accountId, purpose)) return false;
+async function sendOtp(env: Env, accountId: string, email: string, name: string, purpose: string, challengeHash: string | null = null): Promise<'sent' | 'failed' | 'limit'> {
+  if (await tooManyCodes(env, 'email_otps', accountId, purpose)) return 'limit';
   const code = randomCode(6);
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
@@ -329,7 +332,7 @@ async function sendOtp(env: Env, accountId: string, email: string, name: string,
     login: 'Login verification code - ShalomKarr Filter',
   };
 
-  await sendEmail(env, {
+  const sent = await sendEmail(env, {
     to: email,
     subject: subjectMap[purpose] ?? 'Verification code - ShalomKarr Filter',
     html: `
@@ -342,7 +345,7 @@ async function sendOtp(env: Env, accountId: string, email: string, name: string,
         <p style="color:#888; font-size:13px;">If you didn't request this, you can ignore this email. — ShalomKarr Filter</p>
       </div>`,
   });
-  return true;
+  return sent ? 'sent' : 'failed';
 }
 
 export async function forgotPassword(request: Request, env: Env): Promise<Response> {

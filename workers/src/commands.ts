@@ -70,7 +70,10 @@ export async function listCommands(request: Request, env: Env, deviceId: string)
 /** Hands each command out once, so a lost reply cannot restart a PC twice. */
 export async function takeCommands(env: Env, device: Device): Promise<Command[]> {
   const { results } = await env.DB
-    .prepare(`UPDATE device_commands SET sent_at = datetime('now') WHERE device_id = ? AND sent_at IS NULL AND ${FRESH} RETURNING rowid AS place, id, command, argument`)
+    // Nothing after a restart: the filter would be gone before it got there. The rest waits for the next sync.
+    .prepare(`UPDATE device_commands SET sent_at = datetime('now') WHERE device_id = ?1 AND sent_at IS NULL AND ${FRESH}
+      AND rowid <= COALESCE((SELECT MIN(rowid) FROM device_commands
+        WHERE device_id = ?1 AND sent_at IS NULL AND ${FRESH} AND command LIKE 'restart-%'), rowid) RETURNING rowid AS place, id, command, argument`)
     .bind(device.id).all<Command & { place: number }>();
   return results.sort((a, b) => a.place - b.place).map(({ id, command, argument }) => ({ id, command, argument }));
 }

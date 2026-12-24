@@ -23,6 +23,8 @@ async function busy(button, work) {
 
 async function send(path, body) { return (await API.fetch('POST', `/auth/${path}`, body)).data; }
 
+const NOT_SENT = 'The code could not be emailed. Wait a minute, then press Resend code.';
+
 function askForCode(email, purpose, challenge) {
   codeFor = { email, purpose, challenge };
   field('code-title').textContent = purpose === 'login' ? 'Enter your code' : 'Verify your email';
@@ -38,6 +40,7 @@ registerActions({
     const data = await send('login', { email: field('email').value.trim(), password: field('password').value });
     field('password').value = '';
     askForCode(data.email, data.requires_otp ? 'login' : 'verify_email', data.challenge);
+    if (data.sent === false) say(NOT_SENT);
   }),
 
   checkCode: (_, form) => busy(form.querySelector('[type=submit]'), async () => {
@@ -50,8 +53,10 @@ registerActions({
   }),
 
   resendCode: (_, button) => busy(button, async () => {
-    await send('resend-otp', codeFor);
-    say('A new code was sent.', 'success');
+    const { sent } = await send('resend-otp', codeFor);
+    // Without a password the server does not say whether anything went out.
+    if (sent === undefined) say('If this address is waiting for a code, a new one is on its way.', 'success');
+    else sent ? say('A new code was sent.', 'success') : say(NOT_SENT);
   }),
 
   sendResetCode: (_, form) => busy(form.querySelector('[type=submit]'), async () => {

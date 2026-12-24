@@ -15,7 +15,7 @@ const LEARNING_SITES = [
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
 const PRESETS = {
   child: {
-    name: 'Child', about: 'Only learning sites open. Shopping, games, videos and everything else are blocked. No internet 8 PM to 7 AM.',
+    name: 'Child', about: 'Only learning sites, and sites you allowed yourself, open. Shopping, games, videos and everything else are blocked. No internet 8 PM to 7 AM.',
     settings: {
       categories: [...ALWAYS, 'SocialMedia', 'Streaming', 'Gaming', 'Chat'],
       safe_search: true, whitelist_only: true, schedules: [{ days: EVERY_DAY, start: 20 * 60, end: 7 * 60 }],
@@ -55,10 +55,16 @@ function presetForm(box, current) {
     <label class="toggle rule"><input type="checkbox" data-allowed-only><span class="toggle-track"></span>
       <span><strong>Allowed sites only</strong><small>Blocks every site that is not in the list below.</small></span></label>
     <label class="preset-sites">Allowed sites, one on each line<textarea class="form-input" data-allowed rows="6" spellcheck="false" autocapitalize="none"></textarea></label>
+    <p class="hint" data-sites-note role="status"></p>
     <h4>No-internet hours</h4>
     <div class="preset-hours"></div>
     <button type="button" class="btn btn-outline btn-sm" data-add-hours>${Icons.plus} Add hours</button>
     <p class="hint">Times use your time zone: ${escapeHtml((current.timezone || PRESET_ZONE).replace(/_/g, ' '))}.</p>`;
+
+  // Sites a preset filled in. Settings saved before this was recorded have all of them, or the person's own choice.
+  const listed = current.whitelisted_domains || [];
+  let fromPreset = current.preset_sites || (LEARNING_SITES.every(site => listed.includes(site)) ? LEARNING_SITES : []);
+  const own = listed.filter(site => !fromPreset.includes(site));
 
   const hours = box.querySelector('.preset-hours');
   function addHours(s) {
@@ -86,8 +92,14 @@ function presetForm(box, current) {
   box.querySelectorAll('.preset').forEach(button => {
     button.onclick = () => {
       const { settings } = PRESETS[button.dataset.preset];
-      const own = (current.whitelisted_domains || []).filter(site => !LEARNING_SITES.includes(site));
-      fill({ ...settings, whitelisted_domains: settings.whitelist_only ? [...own, ...LEARNING_SITES] : own });
+      const removed = settings.whitelist_only ? [] : listed.filter(site => fromPreset.includes(site) && !own.includes(site));
+      if (settings.whitelist_only) fromPreset = LEARNING_SITES.filter(site => !own.includes(site));
+      fill({ ...settings, whitelisted_domains: settings.whitelist_only ? [...own, ...fromPreset] : own });
+      box.querySelector('[data-sites-note]').textContent = [
+        own.length && `You allowed these yourself, so they stay: ${own.join(', ')}.`,
+        settings.whitelist_only && `The preset adds ${fromPreset.length} learning sites.`,
+        removed.length && `The ${removed.length} learning sites from the Child preset are taken out.`,
+      ].filter(Boolean).join(' ');
       press(button.dataset.preset);
     };
   });
@@ -104,12 +116,13 @@ function presetForm(box, current) {
         if (!start || !end || start === end) throw new Error('The no-internet hours need two different times.');
         return { days, start: toMinutes(start), end: toMinutes(end) };
       });
+      const sites = [...new Set(box.querySelector('[data-allowed]').value.split(/[\s,]+/).filter(Boolean).map(siteOf))];
       return {
         categories: [...box.querySelectorAll('[data-category]:checked')].map(input => input.dataset.category),
         safe_search: box.querySelector('[data-safe-search]').checked,
         whitelist_only: box.querySelector('[data-allowed-only]').checked,
-        whitelisted_domains: [...new Set(box.querySelector('[data-allowed]').value.split(/[\s,]+/)
-          .map(site => site.toLowerCase().replace(/^https?:\/\//, '').replace(/[/?#:].*$/, '')).filter(Boolean))],
+        whitelisted_domains: sites,
+        preset_sites: sites.filter(site => fromPreset.includes(site)),
         schedules,
         timezone: current.timezone || PRESET_ZONE,
       };

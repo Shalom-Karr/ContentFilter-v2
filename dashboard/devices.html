@@ -43,17 +43,26 @@
         </div>
       </div>
       <div class="pagination" id="device-pagination"></div>
+      <button class="link-btn" id="toggle-removed" data-action="toggleRemoved" aria-pressed="false">Show removed PCs</button>
 
       <!-- Device detail panel -->
       <div id="device-detail" class="detail-panel" style="display:none">
         <div class="detail-section" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem">
           <div>
-            <h3 id="detail-name" style="margin-bottom:.25rem"></h3>
+            <h3 id="detail-name" tabindex="-1" style="margin-bottom:.25rem"></h3>
             <span id="detail-id" style="font-size:.8125rem;color:var(--text-muted);font-family:monospace"></span>
           </div>
           <div style="display:flex;gap:.5rem">
             <button class="btn btn-outline btn-sm" data-action="closeDetail">Close</button>
-            <button class="btn btn-danger btn-sm" data-action="removeDevice">Remove Device</button>
+            <button class="btn btn-danger btn-sm" id="remove-btn" data-action="removeDevice">Remove Device</button>
+          </div>
+        </div>
+
+        <div class="detail-section not-protected" id="removed-note" style="display:none">
+          <div><strong>Removed from your list</strong><p>The filter stays on this PC and keeps blocking until it is uninstalled there. Its uninstall code is further down this page.</p></div>
+          <div style="display:flex;flex-wrap:wrap;gap:.5rem">
+            <button class="btn btn-primary" data-action="restoreDevice">Put back in the list</button>
+            <button class="btn btn-outline" data-action="deleteForever">Delete for good</button>
           </div>
         </div>
 
@@ -101,9 +110,9 @@
           <label class="toggle rule"><input type="checkbox" id="watch-only" data-action="toggleWatchOnly"><span class="toggle-track"></span>
             <span><strong>Watch-only mode</strong><small id="watch-only-hint"></small></span></label>
           <label class="toggle rule"><input type="checkbox" id="allow-work-tools" data-action="toggleSetting" data-arg="allow_work_tools"><span class="toggle-track"></span>
-            <span><strong>Work tools</strong><small>Allows SSH, work VPNs (IKEv2, L2TP). Turn on only for someone you trust: a VPN can get around the filter.</small></span></label>
+            <span><strong>Work tools</strong><small>Allows SSH, work VPNs (IKEv2, L2TP). Turn on only for someone you trust: a VPN can get around the filter.<span class="needs-update"> Needs filter version 0.5.0 on this PC.</span></small></span></label>
           <label class="toggle rule"><input type="checkbox" id="strict-udp" data-action="toggleSetting" data-arg="strict_udp"><span class="toggle-track"></span>
-            <span><strong>Block unknown calls</strong><small>Also blocks apps that connect without looking up a name first. Stricter, but video calls and some games stop working.</small></span></label>
+            <span><strong>Block unknown calls</strong><small>Also blocks apps that connect without looking up a name first. Stricter, but video calls and some games stop working.<span class="needs-update"> Needs filter version 0.5.0 on this PC.</span></small></span></label>
         </div>
 
         <div class="detail-section">
@@ -131,7 +140,7 @@
 
         <div class="detail-section">
           <h3>No-internet hours</h3>
-          <p class="hint">Sites on the Whitelist still open during these hours. Times use your time zone: <span id="time-zone"></span>.</p>
+          <p class="hint"><span id="schedule-hint"></span> Times use your time zone: <span id="time-zone"></span>.</p>
           <div class="domain-list" id="schedules"></div>
           <form class="schedule-add" data-action="addSchedule">
             <fieldset id="schedule-days"><legend>Starting on</legend></fieldset>
@@ -156,11 +165,11 @@
           <div class="form-row">
             <div class="form-group">
               <label>Set / Change PIN</label>
-              <input type="password" class="form-input" id="pin-input" placeholder="4-8 digit PIN" maxlength="8">
+              <input type="password" class="form-input" id="pin-input" placeholder="4-8 digit PIN" maxlength="8" inputmode="numeric" autocomplete="off" aria-label="New PIN">
             </div>
             <div class="form-group">
-              <label>Max Pause Duration (min)</label>
-              <input type="number" class="form-input" id="pause-duration" min="0" max="120" value="15">
+              <label for="pause-duration">Longest pause in minutes (0 to 1440, 0 means no pausing)</label>
+              <input type="number" class="form-input" id="pause-duration" min="0" max="1440" value="15">
             </div>
           </div>
           <div style="margin-top:.5rem;display:flex;flex-wrap:wrap;gap:.75rem" id="pin-permissions">
@@ -173,16 +182,18 @@
           <h3>Whitelist</h3>
           <div class="domain-list" id="whitelist"></div>
           <div class="domain-add">
-            <input type="text" class="form-input" id="wl-input" placeholder="example.com">
+            <input type="text" class="form-input" id="wl-input" placeholder="example.com" aria-label="Site to allow">
             <button class="btn btn-primary btn-sm" data-action="addDomain" data-arg="whitelist">Add</button>
           </div>
+          <h4 style="margin-top:1rem">Opened after a request</h4>
+          <div class="domain-list" id="approved"></div>
         </div>
 
         <div class="detail-section">
           <h3>Blacklist</h3>
           <div class="domain-list" id="blacklist"></div>
           <div class="domain-add">
-            <input type="text" class="form-input" id="bl-input" placeholder="example.com">
+            <input type="text" class="form-input" id="bl-input" placeholder="example.com" aria-label="Site to block">
             <button class="btn btn-primary btn-sm" data-action="addDomain" data-arg="blacklist">Add</button>
           </div>
         </div>

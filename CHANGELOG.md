@@ -26,6 +26,39 @@
 - **Ended by force.** The manager sees when someone ends the filter on a PC, and gets an alert on the dashboard after three times within five minutes.
 - **Presets** for a child, teen, adult or work PC, when adding a PC or later. They fill in the categories, safe search, allowed sites and no-internet hours, and show every setting before it is saved. The child preset opens only a list of learning sites, which you can change.
 
+### Fixed after the outside review (60 findings)
+
+**Dashboard**
+- A slow answer about one PC could show or save its settings, logs or uninstall code under another PC. Every answer is now tied to its PC, and typed text is cleared when another PC is opened.
+- Removing a PC deleted its history at once and made its uninstall code impossible. It now leaves the list and nothing else changes. Deleting for good is a second step that needs the PC's name.
+- "Filter on" could show while the PC was paused with its PIN, had no lists yet, or could not save its settings. The PC now reports these and the page says so. A pause that was asked for and one that the PC confirmed look different.
+- A site could be in the allowed and the blocked list at once, and an approved request had no way back. A site is now in one list, and approvals are shown and can be ended.
+- A web address of a single page was silently turned into the whole site. It is now refused with an explanation.
+- Adding a PC again after a mistake or a lost answer made a second one. The name, settings and PIN are now saved together, once.
+- "Update all PCs" could reach other PCs than it had counted. A failed update request no longer looks like nothing was chosen.
+- Lists of PCs, site requests and reports stopped after a fixed number of rows. They now have pages, and the oldest waiting request comes first.
+- When the numbers on the first page cannot be loaded, it says so and does not show 0.
+- The preset for a child kept or dropped the person's own allowed sites without a word. It now says what stays and what goes.
+- PCs can be opened and settings changed with the keyboard alone, and a dialog keeps the keyboard inside.
+- "A new code was sent" appeared when the email had failed.
+- An owner could be denied or suspended as if they were a partner. Suspending and activating partners is now in the audit log too.
+- One PC could send any number of site requests and events. Both now have a limit.
+- The audit log also has changed settings, PINs, pauses, uninstall codes, and added, removed and deleted PCs.
+
+**PC**
+- An update was accepted as soon as the new version answered and downloaded. It now has to block as well, and still be linked to the same account.
+- Going back to the old version was reported as done without a check. If the old version is not seen to filter, the dashboard says that it is not confirmed.
+- Damaged settings were replaced by defaults, which unlinked the PC. They now come back from a second copy.
+- Settings that could not be saved were not tried again until the next change. They now are, and the dashboard shows it.
+- Setup that was closed after the key was used left a key that no longer worked. Starting it again with the same key now goes on.
+- Setup said "protected" before it had checked. It now says what it saw.
+- Setup names the Windows features it wants to turn off and asks first, checks that they really are off, and names those that are not.
+- Uninstall deleted browser policies that were there before setup. It now puts them back.
+- An event that was sent twice was stored twice. Events deleted before they could be sent are counted.
+- A report that the server refused was sent again forever. It is kept, with the reason, on the status page.
+- Commands behind a restart in the remote console were lost.
+- The browser extension said "This site is not blocked" for any page that was not the block page. It now asks the filter, and says when it does not know.
+
 ### Changed
 
 - A PIN can only pause. The "whitelist" and "uninstall" switches never did anything and are gone.

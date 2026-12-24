@@ -1,5 +1,6 @@
 let deviceData = null;
 let presets = null;
+let registration = null;
 
 async function registerDevice() {
   const name = document.getElementById('device-name').value.trim();
@@ -11,15 +12,13 @@ async function registerDevice() {
   setLoading(btn, true);
 
   try {
-    deviceData = await API.post('/devices', { name, settings });
-
+    // Trying again after a mistake or a lost answer is still the same PC.
+    registration ??= crypto.randomUUID();
     const pin = document.getElementById('device-pin').value.trim();
-    const maxPause = parseInt(document.getElementById('max-pause').value) || 30;
-    if (pin || maxPause !== 30) {
-      const pinBody = { max_pause_minutes: maxPause, pin_permissions: JSON.stringify(['pause']) };
-      if (pin) pinBody.pin = pin;
-      await API.put(`/devices/${deviceData.id}/pin`, pinBody);
-    }
+    deviceData = await API.post('/devices', {
+      name, settings, request_id: registration,
+      ...(pin && { pin }), max_pause_minutes: Number(document.getElementById('max-pause').value),
+    });
 
     showInstallStep();
   } catch (e) {

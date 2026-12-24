@@ -1,25 +1,29 @@
 import { Env, Account, Device } from './types';
 import { generateId, queryOne, queryAll, execute } from './db';
 import { adminAuth, deviceAuth, jsonResponse, ownDevice, pageOf, sha256Hex } from './middleware';
-import { buildPolicy } from './policy';
+import { buildPolicy, normalizeDomain } from './policy';
+import { hashPin, pinProblem } from './pin';
 import { takeCommands } from './commands';
 import { UPDATE_EVENTS } from './updates';
 import { getClientIp, logAudit } from './audit';
+
+/** What a PC can say is not working. Must match agent/src/sync.rs. */
+const PROBLEMS = ['settings_not_saved', 'lists', 'pages', 'firewall'];
 
 export async function dashboardStats(request: Request, env: Env): Promise<Response> {
   const auth = await adminAuth(request, env);
   if (auth instanceof Response) return auth;
   const { account } = auth;
 
-  const ownerFilter = account.role === 'super_admin' ? '' : ' WHERE managed_by = ?';
+  const ownerFilter = account.role === 'super_admin' ? '' : ' AND managed_by = ?';
   const ownerParams = account.role === 'super_admin' ? [] : [account.id];
 
   const totalResult = await queryOne<{ count: number }>(
-    env.DB, `SELECT COUNT(*) as count FROM devices${ownerFilter}`, ownerParams
+    env.DB, `SELECT COUNT(*) as count FROM devices WHERE removed_at IS NULL${ownerFilter}`, ownerParams
   );
   const activeResult = await queryOne<{ count: number }>(
     env.DB,
-    `SELECT COUNT(*) as count FROM devices WHERE last_heartbeat > datetime('now', '-5 minutes')${account.role !== 'super_admin' ? ' AND managed_by = ?' : ''}`,
+    `SELECT COUNT(*) as count FROM devices WHERE removed_at IS NULL AND last_heartbeat > datetime('now', '-5 minutes')${ownerFilter}`,
     ownerParams
   );
 
@@ -58,30 +62,34 @@ export async function dashboardStats(request: Request, env: Env): Promise<Respon
   });
 }
 
+/** One page of the list. The settings themselves come with the one PC that is opened. */
 export async function listDevices(request: Request, env: Env): Promise<Response> {
   const auth = await adminAuth(request, env);
   if (auth instanceof Response) return auth;
   const { account } = auth;
 
-  let devices: Device[];
-  if (account.role === 'super_admin') {
-    devices = await queryAll<Device>(env.DB, 'SELECT * FROM devices ORDER BY created_at DESC');
-  } else {
-    devices = await queryAll<Device>(
-      env.DB,
-      'SELECT * FROM devices WHERE managed_by = ? ORDER BY created_at DESC',
-      [account.id]
-    );
+  const url = new URL(request.url);
+  const { limit, offset } = pageOf(url);
+  let where = url.searchParams.get('removed') === '1' ? 'removed_at IS NOT NULL' : 'removed_at IS NULL';
+  const params: unknown[] = [];
+  if (account.role !== 'super_admin') {
+    where += ' AND managed_by = ?';
+    params.push(account.id);
   }
+  const devices = await queryAll<Device & { watch_only: number }>(
+    env.DB,
+    `SELECT id, device_id, name, managed_by, agent_version, last_heartbeat, update_state, unprotected, removed_at, created_at,
+       json_extract(settings, '$.watch_only') = 1 AS watch_only, json_extract(settings, '$.update_requested') AS update_requested
+     FROM devices WHERE ${where} ORDER BY created_at DESC, id LIMIT ? OFFSET ?`,
+    [...params, limit, offset]
+  );
+  const total = await queryOne<{ n: number }>(env.DB, `SELECT COUNT(*) AS n FROM devices WHERE ${where}`, params);
 
   return jsonResponse(devices.map(d => ({
     ...d,
+    watch_only: d.watch_only === 1,
     update_state: d.update_state ? JSON.parse(d.update_state) : null,
-    pin_permissions: JSON.parse(d.pin_permissions),
-    settings: JSON.parse(d.settings),
-    pin_hash: undefined,
-    token_hash: undefined,
-  })));
+  })), 200, { 'X-Total-Count': String(total?.n ?? 0) });
 }
 
 export async function createDevice(request: Request, env: Env): Promise<Response> {
@@ -89,20 +97,36 @@ export async function createDevice(request: Request, env: Env): Promise<Response
   if (auth instanceof Response) return auth;
   const { account } = auth;
 
-  const body = await request.json<{ name: string; settings?: Record<string, unknown> }>();
+  const body = await request.json<{
+    name: string; settings?: Record<string, unknown>; pin?: string; max_pause_minutes?: number; request_id?: string;
+  }>();
   const name = String(body.name ?? '').trim().slice(0, 100);
   if (!name) return jsonResponse({ error: 'Name required' }, 400);
+  const problem = pinProblem(body);
+  if (problem) return jsonResponse({ error: problem }, 400);
 
-  const id = generateId();
-  const deviceId = randomHex(16);
-  const activationKey = randomHex(16);
-  await execute(
+  const requestId = typeof body.request_id === 'string' ? body.request_id.slice(0, 64) : null;
+  const added = await queryOne<Device & { activation_key: string }>(
     env.DB,
-    `INSERT INTO devices (id, device_id, name, managed_by, settings, activation_key) VALUES (?, ?, ?, ?, ?, ?)`,
-    [id, deviceId, name, account.id, JSON.stringify(body.settings ?? {}), activationKey]
+    `INSERT INTO devices (id, device_id, name, managed_by, settings, activation_key, pin_hash, max_pause_minutes, pin_permissions, request_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(managed_by, request_id) DO NOTHING RETURNING *`,
+    [generateId(), randomHex(16), name, account.id, JSON.stringify(body.settings ?? {}), randomHex(16),
+      body.pin ? await hashPin(body.pin) : null, body.max_pause_minutes ?? 0, JSON.stringify(body.pin ? ['pause'] : []), requestId]
   );
+  // Asked for before, but the answer got lost.
+  const device = added ?? await queryOne<Device & { activation_key: string }>(
+    env.DB, 'SELECT * FROM devices WHERE managed_by = ? AND request_id = ?', [account.id, requestId]);
+  if (!device) return jsonResponse({ error: 'Something went wrong. Try again.' }, 500);
+  if (added) await audit(env, request, account, 'device_added', device);
 
-  return jsonResponse({ id, device_id: deviceId, name, managed_by: account.id, activation_key: activationKey }, 201);
+  return jsonResponse({ id: device.id, device_id: device.device_id, name: device.name, managed_by: account.id, activation_key: device.activation_key }, added ? 201 : 200);
+}
+
+/** Who did what to which PC. Never the PIN, a code or the settings' content. */
+function audit(env: Env, request: Request, account: Account, action: string, device: Device, more: Record<string, unknown> = {}): Promise<void> {
+  return logAudit(env, action, {
+    accountId: account.id, targetType: 'device', targetId: device.id, details: JSON.stringify({ name: device.name, ...more }), ip: getClientIp(request),
+  });
 }
 
 function randomHex(byteCount: number): string {
@@ -112,7 +136,7 @@ function randomHex(byteCount: number): string {
 }
 
 export async function activateDevice(request: Request, env: Env): Promise<Response> {
-  const body = await request.json<{ activation_key: string; hostname?: string }>();
+  const body = await request.json<{ activation_key: string; hostname?: string; device_token?: string }>();
   if (!body.activation_key) {
     return jsonResponse({ error: 'activation_key required' }, 400);
   }
@@ -123,11 +147,15 @@ export async function activateDevice(request: Request, env: Env): Promise<Respon
     [body.activation_key]
   );
 
+  const chosen = /^[0-9a-f]{64}$/.test(body.device_token ?? '') ? body.device_token! : null;
   if (!device) {
+    // Setup was closed after this server took the key. It kept the token it had chosen and asks again.
+    const again = chosen && await queryOne<Device>(env.DB, 'SELECT * FROM devices WHERE token_hash = ?', [await sha256Hex(chosen)]);
+    if (again) return jsonResponse({ device_id: again.device_id, account_id: again.managed_by, device_token: chosen });
     return jsonResponse({ error: 'Invalid activation key' }, 404);
   }
 
-  const deviceToken = randomHex(32);
+  const deviceToken = chosen ?? randomHex(32);
   const claimed = await execute(
     env.DB,
     "UPDATE devices SET activation_key = NULL, token_hash = ? WHERE id = ? AND activation_key = ?",
@@ -155,7 +183,9 @@ export async function getDevice(request: Request, env: Env, deviceId: string): P
   if (owned instanceof Response) return owned;
   const { device } = owned;
 
-  const { revision, policy, pause } = await buildPolicy(env, device);
+  const { revision, policy, pause, pauseAskedAt } = await buildPolicy(env, device);
+  const approved = await queryAll(
+    env.DB, "SELECT id, domain FROM unblock_requests WHERE device_id = ? AND status = 'approved' ORDER BY domain", [device.id]);
   return jsonResponse({
     ...device,
     pin_permissions: JSON.parse(device.pin_permissions),
@@ -163,9 +193,30 @@ export async function getDevice(request: Request, env: Env, deviceId: string): P
     settings_revision: await sha256Hex(device.settings),
     pin_hash: undefined,
     token_hash: undefined,
+    request_id: undefined,
+    installed: !!device.token_hash,
+    approved_sites: approved,
+    reported: device.reported ? JSON.parse(device.reported) : null,
     policy_applied: device.applied_revision === revision,
     paused_until: pause?.expires_at ?? null,
+    pause_asked_at: pauseAskedAt,
   });
+}
+
+const SITE_LISTS = ['whitelisted_domains', 'blacklisted_domains'];
+/** Settings the PC only understands from 0.5.0 on. */
+const NEW_SETTINGS = ['allow_work_tools', 'strict_udp'];
+const siteList = (settings: Record<string, unknown>, key: string): string[] =>
+  Array.isArray(settings[key]) ? [...new Set((settings[key] as unknown[]).map(site => normalizeDomain(String(site))).filter(Boolean))] : [];
+
+/** Keeps a site in one list only: whichever it was added to last. Gives the sites whose earlier approval ends. */
+function oneListEach(before: Record<string, unknown>, after: Record<string, unknown>): string[] {
+  const [allowed, blocked] = SITE_LISTS.map(key => siteList(after, key));
+  const fresh = (key: string, list: string[]) => list.filter(site => !siteList(before, key).includes(site));
+  const nowBlocked = fresh('blacklisted_domains', blocked), nowAllowed = fresh('whitelisted_domains', allowed);
+  if (after.whitelisted_domains !== undefined) after.whitelisted_domains = allowed.filter(site => !nowBlocked.includes(site));
+  if (after.blacklisted_domains !== undefined) after.blacklisted_domains = blocked.filter(site => !nowAllowed.includes(site) || nowBlocked.includes(site));
+  return nowBlocked;
 }
 
 export async function updateDevice(request: Request, env: Env, deviceId: string): Promise<Response> {
@@ -189,6 +240,20 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
 
   const changed = () => jsonResponse({ error: 'These settings were changed somewhere else. Reload the page and try again.' }, 409);
   if (body.settings !== undefined && body.settings_revision !== await sha256Hex(device.settings)) return changed();
+
+  const before = JSON.parse(device.settings || '{}') as Record<string, unknown>;
+  let nowBlocked: string[] = [];
+  let changedKeys: string[] = [];
+  if (body.settings !== undefined) {
+    const older = device.agent_version && device.agent_version.localeCompare('0.5.0', undefined, { numeric: true }) < 0;
+    if (older && NEW_SETTINGS.some(key => body.settings![key] === true && before[key] !== true)) {
+      return jsonResponse({ error: 'Needs filter version 0.5.0. Update this PC first.' }, 409);
+    }
+    nowBlocked = oneListEach(before, body.settings);
+    const after = body.settings;
+    changedKeys = [...new Set([...Object.keys(before), ...Object.keys(after)])]
+      .filter(key => !['watch_only', 'update_requested'].includes(key) && JSON.stringify(before[key]) !== JSON.stringify(after[key]));
+  }
 
   const updates: string[] = [];
   const params: unknown[] = [];
@@ -230,22 +295,50 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
   }
   const saved = await queryOne<{ settings: string }>(env.DB, `UPDATE devices SET ${updates.join(', ')} WHERE ${where} RETURNING settings`, params);
   if (!saved) return changed();
+  const settings_revision = await sha256Hex(saved.settings);
+
+  if (nowBlocked.length) {
+    await execute(env.DB,
+      `UPDATE unblock_requests SET status = 'revoked', reviewed_by = ?, reviewed_at = datetime('now')
+       WHERE device_id = ? AND status = 'approved' AND domain IN (SELECT value FROM json_each(?))`,
+      [account.id, device.id, JSON.stringify(nowBlocked)]);
+  }
+  if (changedKeys.length) await audit(env, request, account, 'settings_changed', device, { changed: changedKeys, revision: settings_revision.slice(0, 12) });
 
   const watch = body.watch_only;
-  if (typeof watch === 'boolean' && watch !== (JSON.parse(device.settings || '{}').watch_only === true)) {
-    await logAudit(env, watch ? 'watch_only_on' : 'watch_only_off', {
-      accountId: account.id, targetType: 'device', targetId: device.id, details: JSON.stringify({ name: device.name }), ip: getClientIp(request),
-    });
+  if (typeof watch === 'boolean' && watch !== (before.watch_only === true)) {
+    await audit(env, request, account, watch ? 'watch_only_on' : 'watch_only_off', device);
   }
 
-  return jsonResponse({ success: true, settings_revision: await sha256Hex(saved.settings) });
+  return jsonResponse({ success: true, settings: JSON.parse(saved.settings), settings_revision });
 }
 
+/** A linked PC only leaves the list. With `forever` and its name typed, the PC and its history are deleted. */
 export async function deleteDevice(request: Request, env: Env, deviceId: string): Promise<Response> {
   const owned = await ownDevice(request, env, deviceId);
   if (owned instanceof Response) return owned;
+  const { account, device } = owned;
 
+  if (device.token_hash) {
+    const { forever, name } = await request.json<{ forever?: boolean; name?: string }>().catch(() => ({ forever: false, name: '' }));
+    if (forever !== true) {
+      await execute(env.DB, "UPDATE devices SET removed_at = COALESCE(removed_at, datetime('now')) WHERE id = ?", [deviceId]);
+      await audit(env, request, account, 'device_removed', device);
+      return jsonResponse({ success: true, removed: true });
+    }
+    if (!device.removed_at) return jsonResponse({ error: 'Remove this PC from the list first.' }, 409);
+    if (name !== device.name) return jsonResponse({ error: 'That is not the name of this PC.' }, 400);
+  }
   await execute(env.DB, 'DELETE FROM devices WHERE id = ?', [deviceId]);
+  await audit(env, request, account, 'device_deleted', device);
+  return jsonResponse({ success: true, removed: false });
+}
+
+export async function restoreDevice(request: Request, env: Env, deviceId: string): Promise<Response> {
+  const owned = await ownDevice(request, env, deviceId);
+  if (owned instanceof Response) return owned;
+  await execute(env.DB, 'UPDATE devices SET removed_at = NULL WHERE id = ?', [deviceId]);
+  await audit(env, request, owned.account, 'device_restored', owned.device);
   return jsonResponse({ success: true });
 }
 
@@ -254,7 +347,7 @@ export async function syncConfig(request: Request, env: Env): Promise<Response> 
   if (auth instanceof Response) return auth;
   const { device } = auth;
 
-  const body = await request.json<{ applied_revision?: string; version?: string; take_commands?: boolean; unprotected?: boolean | null }>();
+  const body = await request.json<{ applied_revision?: string; version?: string; take_commands?: boolean; unprotected?: boolean | null; paused_until?: string | null; problems?: unknown }>();
   const applied = body.applied_revision || null;
   const version = /^\d+\.\d+\.\d+$/.test(body.version ?? '') ? body.version : null;
 
@@ -264,6 +357,15 @@ export async function syncConfig(request: Request, env: Env): Promise<Response> 
 
   if (typeof body.unprotected === 'boolean' && Number(body.unprotected) !== device.unprotected) {
     await execute(env.DB, 'UPDATE devices SET unprotected = ? WHERE id = ?', [Number(body.unprotected), device.id]);
+  }
+
+  // Versions before 0.5.0 do not say this.
+  const reported = Array.isArray(body.problems) ? JSON.stringify({
+    paused_until: Number.isNaN(Date.parse(body.paused_until ?? '')) ? null : body.paused_until,
+    problems: PROBLEMS.filter(p => (body.problems as unknown[]).includes(p)),
+  }) : null;
+  if (reported !== device.reported) {
+    await execute(env.DB, 'UPDATE devices SET reported = ? WHERE id = ?', [reported, device.id]);
   }
 
   if (applied && applied !== device.applied_revision) {
@@ -277,27 +379,37 @@ export async function syncConfig(request: Request, env: Env): Promise<Response> 
     await execute(env.DB, "UPDATE devices SET last_heartbeat = datetime('now') WHERE id = ?", [device.id]);
   }
 
+  const { revision, policy, pause } = await buildPolicy(env, device);
   return jsonResponse({
-    ...await buildPolicy(env, device),
+    revision, policy, pause,
     commands: body.take_commands === true ? await takeCommands(env, device) : [],
   });
 }
+
+const MAX_LOGS = 1000;
+const MAX_LOG_BYTES = 2_000_000;
 
 export async function uploadLogs(request: Request, env: Env): Promise<Response> {
   const auth = await deviceAuth(request, env);
   if (auth instanceof Response) return auth;
   const { device } = auth;
 
-  const body = await request.json<{ logs: { event_type: string; details?: string; timestamp?: string }[] }>();
-  if (!Array.isArray(body.logs)) {
+  const raw = await request.text();
+  // The agent sends at most 100 of each kind. Far more than that is not our agent.
+  if (raw.length > MAX_LOG_BYTES) return jsonResponse({ error: 'Too much at once' }, 413);
+  const body = JSON.parse(raw) as { logs: { id?: string; event_type: string; details?: string; timestamp?: string }[] };
+  if (!Array.isArray(body?.logs) || body.logs.some(log => typeof log?.event_type !== 'string')) {
     return jsonResponse({ error: 'logs array required' }, 400);
   }
+  if (body.logs.length > MAX_LOGS) return jsonResponse({ error: 'Too much at once' }, 413);
 
   const stmt = env.DB.prepare(
-    'INSERT INTO activity_log (id, device_id, event_type, details, created_at) VALUES (?, ?, ?, ?, ?)'
+    'INSERT OR IGNORE INTO activity_log (id, device_id, event_type, details, created_at) VALUES (?, ?, ?, ?, ?)'
   );
   const batch = body.logs.map(log =>
-    stmt.bind(generateId(), device.id, log.event_type, log.details ?? null, log.timestamp ?? new Date().toISOString())
+    // The PC gives each event an id and sends it again when our answer got lost. Versions before 0.5.0 send none.
+    stmt.bind(/^[0-9a-f]{32}$/.test(log.id ?? '') ? `${device.id}:${log.id}` : generateId(), device.id,
+      log.event_type.slice(0, 64), log.details == null ? null : String(log.details).slice(0, 4000), log.timestamp ?? new Date().toISOString())
   );
 
   const update = body.logs.filter(log => UPDATE_EVENTS.includes(log.event_type)).pop();

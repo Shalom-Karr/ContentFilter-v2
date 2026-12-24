@@ -22,12 +22,12 @@
           </div>
           <div class="form-group">
             <label for="device-pin">Set PIN (optional)</label>
-            <input type="text" id="device-pin" class="form-input" placeholder="4-8 digit PIN for temporary pause" pattern="[0-9]{4,8}">
+            <input type="password" id="device-pin" class="form-input" placeholder="4-8 digit PIN for temporary pause" maxlength="8" inputmode="numeric" autocomplete="off">
             <small style="color:var(--text-muted)">Users can enter this PIN to temporarily pause filtering</small>
           </div>
           <div class="form-group">
-            <label for="max-pause">Max Pause Duration (minutes)</label>
-            <input type="number" id="max-pause" class="form-input" value="30" min="1" max="1440">
+            <label for="max-pause">Longest pause in minutes (0 to 1440, 0 means no pausing)</label>
+            <input type="number" id="max-pause" class="form-input" value="30" min="0" max="1440">
           </div>
           <h3 style="margin:1.5rem 0 .25rem">What to block</h3>
           <p class="hint">Pick a preset, then change anything you like. These settings are saved when you register the device.</p>

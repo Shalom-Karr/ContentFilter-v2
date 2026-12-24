@@ -32,7 +32,8 @@ export async function listPartners(request: Request, env: Env): Promise<Response
   return jsonResponse(partners);
 }
 
-export async function approvePartner(request: Request, env: Env, partnerId: string): Promise<Response> {
+/** Runs one decision about a partner. Owners are not partners, so nobody can lock an owner out here. */
+async function decide(request: Request, env: Env, partnerId: string, status: 'approved' | 'denied' | 'suspended', action: string, email?: (name: string) => { subject: string; html: string }): Promise<Response> {
   const auth = await adminAuth(request, env);
   if (auth instanceof Response) return auth;
   const { account } = auth;
@@ -46,77 +47,17 @@ export async function approvePartner(request: Request, env: Env, partnerId: stri
 
   await execute(
     env.DB,
-    "UPDATE accounts SET status = 'approved', reviewed_at = datetime('now'), reviewed_by = ? WHERE id = ?",
-    [account.id, partnerId]
+    "UPDATE accounts SET status = ?, reviewed_at = datetime('now'), reviewed_by = ? WHERE id = ?",
+    [status, account.id, partnerId]
   );
 
-  const tmpl = accountApprovedEmail(partner.name);
-  await sendEmail(env, { ...tmpl, to: partner.email });
-  await logAudit(env, 'partner_approved', { accountId: account.id, targetType: 'account', targetId: partnerId, details: partner.email, ip: getClientIp(request) });
+  if (email) await sendEmail(env, { ...email(partner.name), to: partner.email });
+  await logAudit(env, action, { accountId: account.id, targetType: 'account', targetId: partnerId, details: partner.email, ip: getClientIp(request) });
 
-  return jsonResponse({ success: true, status: 'approved' });
+  return jsonResponse({ success: true, status });
 }
 
-export async function denyPartner(request: Request, env: Env, partnerId: string): Promise<Response> {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const { account } = auth;
-
-  const guard = roleGuard(account, 'super_admin');
-  if (guard) return guard;
-
-  const partner = await queryOne<Account>(env.DB, 'SELECT * FROM accounts WHERE id = ?', [partnerId]);
-  if (!partner) return jsonResponse({ error: 'Partner not found' }, 404);
-
-  await execute(
-    env.DB,
-    "UPDATE accounts SET status = 'denied', reviewed_at = datetime('now'), reviewed_by = ? WHERE id = ?",
-    [account.id, partnerId]
-  );
-
-  const tmpl = accountDeniedEmail(partner.name);
-  await sendEmail(env, { ...tmpl, to: partner.email });
-  await logAudit(env, 'partner_denied', { accountId: account.id, targetType: 'account', targetId: partnerId, details: partner.email, ip: getClientIp(request) });
-
-  return jsonResponse({ success: true, status: 'denied' });
-}
-
-export async function suspendPartner(request: Request, env: Env, partnerId: string): Promise<Response> {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const { account } = auth;
-
-  const guard = roleGuard(account, 'super_admin');
-  if (guard) return guard;
-
-  const partner = await queryOne<Account>(env.DB, 'SELECT * FROM accounts WHERE id = ?', [partnerId]);
-  if (!partner) return jsonResponse({ error: 'Partner not found' }, 404);
-
-  await execute(
-    env.DB,
-    "UPDATE accounts SET status = 'suspended', reviewed_at = datetime('now'), reviewed_by = ? WHERE id = ?",
-    [account.id, partnerId]
-  );
-
-  return jsonResponse({ success: true, status: 'suspended' });
-}
-
-export async function activatePartner(request: Request, env: Env, partnerId: string): Promise<Response> {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const { account } = auth;
-
-  const guard = roleGuard(account, 'super_admin');
-  if (guard) return guard;
-
-  const partner = await queryOne<Account>(env.DB, 'SELECT * FROM accounts WHERE id = ?', [partnerId]);
-  if (!partner) return jsonResponse({ error: 'Partner not found' }, 404);
-
-  await execute(
-    env.DB,
-    "UPDATE accounts SET status = 'approved', reviewed_at = datetime('now'), reviewed_by = ? WHERE id = ?",
-    [account.id, partnerId]
-  );
-
-  return jsonResponse({ success: true, status: 'approved' });
-}
+export const approvePartner = (request: Request, env: Env, id: string) => decide(request, env, id, 'approved', 'partner_approved', accountApprovedEmail);
+export const denyPartner = (request: Request, env: Env, id: string) => decide(request, env, id, 'denied', 'partner_denied', accountDeniedEmail);
+export const suspendPartner = (request: Request, env: Env, id: string) => decide(request, env, id, 'suspended', 'partner_suspended');
+export const activatePartner = (request: Request, env: Env, id: string) => decide(request, env, id, 'approved', 'partner_activated');

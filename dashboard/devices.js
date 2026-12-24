@@ -3,15 +3,22 @@ const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MY_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 let currentDevice = null;
 let allDevices = [];
+let devicePage = 1;
+let showRemoved = false;
+let listRequest = 0;
+/** Counts what was opened or closed, so a slow answer for another PC is thrown away. */
+let selection = 0;
+const DEVICE_LIMIT = 50;
 const picked = new Set();
+const isOpen = device => currentDevice?.id === device.id;
 
 registerActions({
-  updateMany, closeDetail, removeDevice, checkForUpdates, pauseFilter, resumeFilter, openPresets, savePreset, savePin,
+  updateMany, closeDetail, removeDevice, restoreDevice, deleteForever, toggleRemoved, blockAgain, checkForUpdates, pauseFilter, resumeFilter, openPresets, savePreset, savePin,
   getUninstallCode, addDevice, copyActivationKey, addPage, addPrivateSite, addSchedule, addApp, runTypedCommand,
   runCommand, selectDevice, addDomain, toggleCategory, toggleFileKind, removeDomain, removePage, removePrivateSite,
   removeSchedule, removeApp, pick, pickAll,
-  toggleSetting: (key, box) => saveSettings(() => ({ [key]: box.checked })),
-  toggleInspection: (_, box) => changeInspection(() => ({ inspect_https: box.checked })),
+  toggleSetting: async (key, { checked: on }) => { if (await saveSettings(() => ({ [key]: on }))) renderScheduleHint(); },
+  toggleInspection: (_, { checked: on }) => changeInspection(() => ({ inspect_https: on })),
   toggleWatchOnly: (_, box) => setWatchOnly(box.checked),
   endWatchOnly: () => setWatchOnly(false),
 });
@@ -21,45 +28,74 @@ registerActions({
 })();
 
 async function loadDevices() {
+  const request = ++listRequest;
   try {
-    const devices = await API.get('/devices');
-    const list = allDevices = Array.isArray(devices) ? devices : (devices.items || []);
-    const tbody = document.getElementById('device-list');
-    renderUpdateButton();
-    if (!list.length) {
-      tbody.innerHTML = '<tr><td colspan="7" class="empty-state">No devices registered</td></tr>';
+    const list = await loadPage(showRemoved ? '/devices?removed=1' : '/devices', DEVICE_LIMIT, devicePage, 'device-pagination', page => {
+      devicePage = page;
+      // Only PCs that can be seen stay chosen.
+      picked.clear();
+      loadDevices();
+    });
+    if (request !== listRequest || !list) return;
+    allDevices = list;
+  } catch (e) {
+    if (request !== listRequest) return;
+    if (!allDevices.length) {
+      document.getElementById('device-list').innerHTML = '<tr><td colspan="7" class="empty-state">Failed to load devices</td></tr>';
       return;
     }
-    tbody.innerHTML = list.map(d => {
-      const online = isOnline(d);
-      return `<tr class="clickable" data-action="selectDevice" data-arg="${escapeHtml(d.id)}">
-        <td>${d.agent_version ? `<label class="pick-cell"><input type="checkbox" class="pick" aria-label="Choose ${escapeHtml(d.name || 'this PC')}" data-action="pick" data-arg="${escapeHtml(d.id)}" ${picked.has(d.id) ? 'checked' : ''}></label>` : ''}</td>
-        <td>${escapeHtml(d.name || 'Unnamed')}</td>
-        <td><span class="badge ${online ? 'badge-green' : 'badge-muted'}">${online ? 'Online' : 'Offline'}</span>${parseSettings(d).watch_only || d.unprotected ? ' <span class="badge badge-red">Not protected</span>' : ''}</td>
-        <td>${escapeHtml(d.agent_version || 'Not installed')}<br><small style="color:var(--text-muted)" title="${escapeHtml(d.update_state?.details)}">${escapeHtml(updateStatus(d))}</small></td>
-        <td style="font-family:monospace;font-size:.8125rem">${escapeHtml(truncate(d.device_id || d.id, 16))}</td>
-        <td data-role="super_admin">${escapeHtml(d.managed_by || '--')}</td>
-        <td>${d.last_heartbeat ? timeAgo(d.last_heartbeat) : 'Never'}</td>
-      </tr>`;
-    }).join('');
-  } catch (e) {
-    document.getElementById('device-list').innerHTML = '<tr><td colspan="7" class="empty-state">Failed to load devices</td></tr>';
+    // The old rows stay, but a PC does not stay online because the server cannot be asked.
   }
+  renderDevices();
+}
+
+function renderDevices() {
+  const tbody = document.getElementById('device-list');
+  const focused = document.activeElement?.closest?.('#device-list [data-action]')?.dataset;
+  renderUpdateButton();
+  tbody.innerHTML = allDevices.map(d => {
+    const online = isOnline(d);
+    const id = escapeHtml(d.id);
+    return `<tr class="clickable" data-action="selectDevice" data-arg="${id}">
+      <td>${canUpdate(d) ? `<label class="pick-cell"><input type="checkbox" class="pick" aria-label="Choose ${escapeHtml(d.name || 'this PC')}" data-action="pick" data-arg="${id}" ${picked.has(d.id) ? 'checked' : ''}></label>` : ''}</td>
+      <td><button class="link-btn" data-action="selectDevice" data-arg="${id}">${escapeHtml(d.name || 'Unnamed')}</button></td>
+      <td><span class="badge ${online ? 'badge-green' : 'badge-muted'}">${online ? 'Online' : 'Offline'}</span>${d.watch_only || d.unprotected ? ' <span class="badge badge-red">Not protected</span>' : ''}</td>
+      <td>${escapeHtml(d.agent_version || 'Not installed')}<br><small style="color:var(--text-muted)" title="${escapeHtml(d.update_state?.details)}">${escapeHtml(updateStatus(d))}</small></td>
+      <td style="font-family:monospace;font-size:.8125rem">${escapeHtml(truncate(d.device_id || d.id, 16))}</td>
+      <td data-role="super_admin">${escapeHtml(d.managed_by || '--')}</td>
+      <td>${d.last_heartbeat ? timeAgo(d.last_heartbeat) : 'Never'}</td>
+    </tr>`;
+  }).join('') || `<tr><td colspan="7" class="empty-state">${showRemoved ? 'No removed PCs' : 'No devices registered'}</td></tr>`;
+  if (focused) tbody.querySelector(`button[data-arg="${focused.arg}"], input[data-arg="${focused.arg}"]`)?.focus();
+}
+
+function toggleRemoved(_, button) {
+  showRemoved = !showRemoved;
+  button.textContent = showRemoved ? 'Back to your PCs' : 'Show removed PCs';
+  button.setAttribute('aria-pressed', String(showRemoved));
+  devicePage = 1;
+  picked.clear();
+  allDevices = [];
+  closeDetail();
+  loadDevices();
 }
 
 const UPDATE_STATUS = {
   updating: 'Updating…', updated: 'Updated', update_check: 'Already the newest',
-  update_failed: 'Update failed, filter still on', update_rejected: 'Update refused, filter still on',
+  update_failed: 'Update failed, old version is back', update_rejected: 'Update refused, nothing changed',
+  update_unconfirmed: 'Update failed. Not confirmed that the filter works: check this PC',
 };
 
 function updateStatus(d) {
   if (d.update_state) return UPDATE_STATUS[d.update_state.event] || '';
-  if (!parseSettings(d).update_requested) return '';
+  if (!d.update_requested) return '';
   return isOnline(d) ? 'Update asked for…' : 'Updates when it is back online';
 }
 
+const canUpdate = d => !!d.agent_version && !d.removed_at;
+
 function pickable() {
-  return allDevices.filter(d => d.agent_version);
+  return allDevices.filter(canUpdate);
 }
 
 function renderUpdateButton() {
@@ -84,7 +120,7 @@ function pickAll(_, { checked: on }) {
 
 async function askForUpdate(ids) {
   try {
-    const { count } = await API.post('/updates', ids ? { device_ids: ids } : {});
+    const { count } = await API.post('/updates', { device_ids: ids });
     ToastManager.success(`${count} ${count === 1 ? 'PC' : 'PCs'} asked to update. PCs that are off update when they are back.`);
     loadDevices();
     return true;
@@ -95,40 +131,83 @@ async function askForUpdate(ids) {
 }
 
 async function updateMany() {
-  if (!picked.size && !confirm(`Update all ${pickable().length} PCs now?`)) return;
-  if (await askForUpdate(picked.size ? [...picked] : null)) picked.clear();
+  let ids = [...picked];
+  if (!ids.length) {
+    // The very PCs that are counted here are the ones asked, even if another is added meanwhile.
+    try { ids = (await API.get('/updates')).device_ids; } catch (e) { return ToastManager.error(e.message); }
+    if (!ids.length || !confirm(`Update all ${ids.length} ${ids.length === 1 ? 'PC' : 'PCs'} now?`)) return;
+  }
+  if (await askForUpdate(ids)) picked.clear();
   renderUpdateButton();
-  document.querySelectorAll('.pick').forEach(box => { box.checked = false; });
+  document.querySelectorAll('.pick').forEach(box => { box.checked = picked.has(box.dataset.arg); });
 }
 
 // Only while an update is under way, so the list does not redraw for nothing.
 setInterval(() => {
-  const open = d => d.update_state ? d.update_state.event === 'updating' : !!parseSettings(d).update_requested && isOnline(d);
+  const open = d => d.update_state ? d.update_state.event === 'updating' : !!d.update_requested && isOnline(d);
   if (!document.hidden && allDevices.some(open)) loadDevices();
 }, 5000);
+setInterval(() => { if (!document.hidden) loadDevices(); }, 60000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  loadDevices();
+  refreshDeviceState();
+});
 
 function isOnline(d) {
   return !!d.last_heartbeat && Date.now() - parseDate(d.last_heartbeat).getTime() < 300000;
 }
 
+const PROBLEMS = {
+  settings_not_saved: 'they could not be saved there, so a restart would bring the old ones back',
+  lists: 'some category lists are not loaded yet',
+  pages: 'page checking is not working',
+  firewall: 'the firewall rules are not in place yet',
+};
+
+/** What this PC does now, by its own last report: [colour, badge, sentence, paused]. */
+function pcState(d) {
+  const later = time => !!time && parseDate(time) > new Date();
+  const clockTime = time => parseDate(time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (!d.last_heartbeat) {
+    return ['muted', 'Not installed yet', d.installed
+      ? 'The activation key was used, but the filter has not started on this PC yet.'
+      : 'The filter has not been installed on this PC yet.', false];
+  }
+  const online = isOnline(d);
+  const problems = d.reported?.problems || [];
+  const missedPause = !d.policy_applied && d.paused_until && !later(d.paused_until) && parseDate(d.last_heartbeat) < parseDate(d.pause_asked_at);
+  let text = d.policy_applied
+    ? online ? 'This PC has your latest changes' : 'This PC is offline. It had your latest changes when it was last seen'
+    : online ? 'Sending your changes to this PC…' : 'This PC is offline. It gets your changes when it reconnects.';
+  if (d.policy_applied) text += problems.length ? `, but ${problems.map(p => PROBLEMS[p] || p).join(', and ')}.` : '.';
+  if (missedPause) text += ' The last pause ended before this PC got it.';
+
+  const asked = later(d.paused_until);
+  // Versions before 0.5.0 do not report a pause. They have it once they have the latest changes.
+  const paused = d.reported ? later(d.reported.paused_until) : asked && !!d.policy_applied;
+  if (parseSettings(d).watch_only === true || d.unprotected) return ['red', 'Not protected: watch-only', text, asked || paused];
+  if (!d.applied_revision) return ['muted', 'Not confirmed yet', text, asked];
+  if (!online) return ['muted', 'Offline', text, asked || paused];
+  if (paused) {
+    const until = d.reported?.paused_until || d.paused_until;
+    return ['yellow', `Paused until ${clockTime(until)}`, asked ? text : d.policy_applied ? 'Paused on the PC with the PIN.' : 'Waiting for this PC to resume…', true];
+  }
+  if (asked) return ['yellow', 'Pause not confirmed yet', `Waiting for this PC. The pause ends at ${clockTime(d.paused_until)} either way.`, true];
+  if (problems.some(p => p !== 'settings_not_saved')) return ['yellow', 'On, with a problem', text, false];
+  return ['green', 'Filter on', text, false];
+}
+
 function renderDeviceState(d) {
-  const paused = d.paused_until && parseDate(d.paused_until) > new Date();
   const badge = document.getElementById('filter-state');
   const wanted = parseSettings(d).watch_only === true;
   const watching = wanted || !!d.unprotected;
-  const [color, text] = !d.last_heartbeat ? ['muted', 'Not installed yet']
-    : watching ? ['red', 'Not protected: watch-only']
-    : !d.applied_revision ? ['muted', 'Not confirmed yet']
-    : !isOnline(d) ? ['muted', 'Offline']
-    : paused ? ['yellow', `Paused until ${parseDate(d.paused_until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`]
-    : ['green', 'Filter on'];
+  const [color, name, text, paused] = pcState(d);
   badge.className = `badge badge-${color}`;
-  badge.textContent = text;
-  document.getElementById('policy-state').textContent =
-    !d.last_heartbeat ? 'The filter has not been installed on this PC yet.'
-    : d.policy_applied ? 'This PC has your latest changes.'
-    : isOnline(d) ? 'Sending your changes to this PC…'
-    : 'This PC is offline. It gets your changes when it reconnects.';
+  badge.textContent = name;
+  document.getElementById('policy-state').textContent = text;
+  document.getElementById('removed-note').style.display = d.removed_at ? '' : 'none';
+  document.getElementById('remove-btn').style.display = d.removed_at ? 'none' : '';
   document.getElementById('not-protected').style.display = watching ? '' : 'none';
   document.getElementById('not-protected-text').textContent =
     !wanted ? 'Watch-only mode was turned off. This PC has not confirmed yet that it blocks again.'
@@ -137,6 +216,12 @@ function renderDeviceState(d) {
   document.getElementById('watch-only-end').style.display = wanted ? '' : 'none';
   // Older versions do not know this mode and would keep blocking while this page says otherwise.
   const tooOld = (d.agent_version || '').localeCompare('0.5.0', undefined, { numeric: true }) < 0;
+  for (const key of ['allow-work-tools', 'strict-udp']) {
+    const box = document.getElementById(key);
+    // Not known yet means not installed yet, and setup brings the newest version.
+    box.disabled = !!d.agent_version && tooOld && !box.checked;
+  }
+  document.querySelectorAll('.needs-update').forEach(note => { note.hidden = !d.agent_version || !tooOld; });
   const box = document.getElementById('watch-only');
   box.checked = wanted;
   box.disabled = tooOld && !wanted;
@@ -145,20 +230,28 @@ function renderDeviceState(d) {
     : 'Blocks nothing, and lists the sites and programs that would have been blocked. For finding wrong blocks on a new PC.';
   document.getElementById('version-row').style.display = d.agent_version ? '' : 'none';
   document.getElementById('agent-version').textContent = `Filter version ${d.agent_version}`;
-  document.getElementById('pause-controls').style.display = paused || watching ? 'none' : 'flex';
+  document.getElementById('pause-controls').style.display = paused || watching || !d.last_heartbeat ? 'none' : 'flex';
   document.getElementById('resume-btn').style.display = paused ? '' : 'none';
 }
 
 function checkForUpdates() {
+  if (!currentDevice) return;
   return askForUpdate([currentDevice.id]);
 }
 
 async function refreshDeviceState() {
   if (!currentDevice || document.hidden) return;
-  const id = currentDevice.id;
+  const device = currentDevice;
+  const known = device.settings_revision;
   try {
-    const d = await API.get(`/devices/${id}`);
-    if (!currentDevice || currentDevice.id !== id) return;
+    const d = await API.get(`/devices/${device.id}`);
+    if (currentDevice !== device) return;
+    // A change made here in the meantime is newer than this answer.
+    if (!saving && device.settings_revision === known) {
+      const differs = d.settings_revision !== known || JSON.stringify(d.approved_sites) !== JSON.stringify(device.approved_sites);
+      Object.assign(device, d);
+      if (differs) renderSettings();
+    }
     renderDeviceState(d);
   } catch { /* the next refresh retries */ }
 }
@@ -166,10 +259,11 @@ setInterval(refreshDeviceState, 5000);
 
 async function pauseFilter() {
   if (!currentDevice) return;
+  const device = currentDevice;
   const btn = document.getElementById('pause-btn');
   setLoading(btn, true);
   try {
-    await API.post(`/devices/${currentDevice.id}/pause`, { minutes: Number(document.getElementById('pause-length').value) });
+    await API.post(`/devices/${device.id}/pause`, { minutes: Number(document.getElementById('pause-length').value) });
     await refreshDeviceState();
   } catch (e) { ToastManager.error(e.message); }
   setLoading(btn, false);
@@ -177,10 +271,11 @@ async function pauseFilter() {
 
 async function resumeFilter() {
   if (!currentDevice) return;
+  const device = currentDevice;
   const btn = document.getElementById('resume-btn');
   setLoading(btn, true);
   try {
-    await API.delete(`/devices/${currentDevice.id}/pause`);
+    await API.delete(`/devices/${device.id}/pause`);
     await refreshDeviceState();
   } catch (e) { ToastManager.error(e.message); }
   setLoading(btn, false);
@@ -193,83 +288,133 @@ function parsePinPerms(d) {
   try { return typeof d.pin_permissions === 'string' ? JSON.parse(d.pin_permissions) : (d.pin_permissions || []); } catch { return []; }
 }
 
+const DRAFTS = ['pin-input', 'wl-input', 'bl-input', 'page-input', 'private-input', 'app-input', 'console-input'];
+
+/** Empties everything that belongs to one PC, so nothing of it shows or is saved under another name. */
+function clearDetail() {
+  DRAFTS.forEach(id => { document.getElementById(id).value = ''; });
+  const code = document.getElementById('uninstall-code');
+  code.textContent = '';
+  code.style.display = 'none';
+  document.getElementById('device-logs').innerHTML = '<tr class="loading-row"><td colspan="3"><span class="spinner"></span></td></tr>';
+  const output = document.getElementById('console-output');
+  output.textContent = '';
+  delete output.dataset.shown;
+  consoleBusy = false;
+}
+
 async function selectDevice(id) {
-  document.getElementById('device-detail').style.display = 'block';
-  document.getElementById('device-detail').scrollIntoView({ behavior: 'smooth' });
-  try {
-    const d = await API.get(`/devices/${id}`);
-    currentDevice = d;
-    const settings = parseSettings(d);
-    const perms = parsePinPerms(d);
-
-    document.getElementById('detail-name').textContent = d.name || 'Unnamed Device';
-    document.getElementById('detail-id').textContent = d.device_id || d.id;
-
-    renderDeviceState(d);
-    const enabledCats = settings.categories || [];
-    const catGrid = document.getElementById('cat-grid');
-    catGrid.innerHTML = Object.entries(CATEGORIES).map(([c, name]) => {
-      const enabled = enabledCats.includes(c);
-      return `<div class="cat-item">
-        <span>${name}</span>
-        <label class="toggle"><input type="checkbox" ${enabled ? 'checked' : ''} data-action="toggleCategory" data-arg="${c}" aria-label="Block ${name}"><span class="toggle-track"></span></label>
-      </div>`;
-    }).join('');
-
-    document.getElementById('pause-duration').value = d.max_pause_minutes || 0;
-    document.getElementById('perm-pause').checked = perms.includes('pause');
-
-    document.getElementById('safe-search').checked = settings.safe_search !== false;
-    document.getElementById('whitelist-only').checked = settings.whitelist_only === true;
-    document.getElementById('allow-work-tools').checked = settings.allow_work_tools === true;
-    document.getElementById('strict-udp').checked = settings.strict_udp === true;
-    document.getElementById('time-zone').textContent = (settings.timezone || MY_TIME_ZONE).replace(/_/g, ' ');
-    document.getElementById('schedule-days').innerHTML = '<legend>Starting on</legend>' +
-      DAYS.map((name, day) => `<label><input type="checkbox" value="${day}" checked> ${name}</label>`).join('');
-    renderInspection(settings);
-    renderSchedules(settings.schedules || []);
-    renderApps(settings.blocked_apps || []);
-    renderDomainList('whitelist', settings.whitelisted_domains || []);
-    renderDomainList('blacklist', settings.blacklisted_domains || []);
-
-    document.getElementById('uninstall-code').style.display = 'none';
-    loadDeviceLogs(id);
-    document.getElementById('console-output').textContent = '';
-    delete document.getElementById('console-output').dataset.shown;
-    loadConsole();
-  } catch (e) {
-    ToastManager.error('Failed to load device details');
+  const mine = ++selection;
+  const panel = document.getElementById('device-detail');
+  if (currentDevice?.id !== id) {
+    currentDevice = null;
+    clearDetail();
+    document.getElementById('detail-name').textContent = 'Loading…';
+    document.getElementById('detail-id').textContent = '';
   }
+  panel.style.display = 'block';
+  panel.inert = true;
+  panel.scrollIntoView({ behavior: 'smooth' });
+  let d;
+  try { d = await API.get(`/devices/${id}`); } catch (e) {
+    if (mine !== selection) return;
+    closeDetail();
+    return ToastManager.error(`The PC could not be opened. ${e.message}`);
+  }
+  if (mine !== selection) return;
+  currentDevice = d;
+  panel.inert = false;
+
+  const name = document.getElementById('detail-name');
+  name.textContent = d.name || 'Unnamed Device';
+  name.focus({ preventScroll: true });
+  document.getElementById('detail-id').textContent = d.device_id || d.id;
+  document.getElementById('pause-duration').value = d.max_pause_minutes || 0;
+  document.getElementById('perm-pause').checked = parsePinPerms(d).includes('pause');
+  document.getElementById('schedule-days').innerHTML = '<legend>Starting on</legend>' +
+    DAYS.map((day, i) => `<label><input type="checkbox" value="${i}" checked> ${day}</label>`).join('');
+  renderSettings();
+  renderDeviceState(d);
+  loadDeviceLogs(id);
+  loadConsole();
+}
+
+/** Draws the settings of the open PC. What is being typed stays. */
+function renderSettings() {
+  const settings = parseSettings(currentDevice);
+  const enabled = settings.categories || [];
+  document.getElementById('cat-grid').innerHTML = Object.entries(CATEGORIES).map(([id, name]) => `<div class="cat-item">
+    <span>${name}</span>
+    <label class="toggle"><input type="checkbox" ${enabled.includes(id) ? 'checked' : ''} data-action="toggleCategory" data-arg="${id}" aria-label="Block ${name}"><span class="toggle-track"></span></label>
+  </div>`).join('');
+  document.getElementById('safe-search').checked = settings.safe_search !== false;
+  document.getElementById('whitelist-only').checked = settings.whitelist_only === true;
+  document.getElementById('allow-work-tools').checked = settings.allow_work_tools === true;
+  document.getElementById('strict-udp').checked = settings.strict_udp === true;
+  document.getElementById('time-zone').textContent = (settings.timezone || MY_TIME_ZONE).replace(/_/g, ' ');
+  renderScheduleHint();
+  renderInspection(settings);
+  renderSchedules(settings.schedules || []);
+  renderApps(settings.blocked_apps || []);
+  renderDomains();
+}
+
+/** Must say what is_blocked() in agent/src/dns/blocklist.rs does. */
+function renderScheduleHint() {
+  document.getElementById('schedule-hint').textContent = parseSettings(currentDevice).whitelist_only === true
+    ? 'No site opens during these hours, not even those on the Whitelist, because "Allowed sites only" is on.'
+    : 'Sites on the Whitelist still open during these hours.';
 }
 
 function closeDetail() {
-  document.getElementById('device-detail').style.display = 'none';
+  const id = currentDevice?.id;
+  selection++;
   currentDevice = null;
+  clearDetail();
+  document.getElementById('device-detail').style.display = 'none';
+  document.querySelector(`#device-list button[data-arg="${id}"]`)?.focus();
 }
 
-/** `change` gets the settings and gives the ones to replace. It runs again if someone else changed them meanwhile. */
+let saves = Promise.resolve();
+let saving = 0;
+
+/**
+ * `change` gets the settings and gives the ones to replace. It runs again if someone else changed them meanwhile.
+ * One save at a time. True when it was saved and its PC is still the open one.
+ */
 async function saveSettings(change) {
   if (!currentDevice) return false;
   const device = currentDevice;
+  saving++;
+  const mine = saves.then(() => saveOne(device, change)).finally(() => { saving--; });
+  saves = mine;
+  if (!await mine) return false;
+  refreshDeviceState();
+  return isOpen(device);
+}
+
+async function saveOne(device, change) {
+  const newest = () => isOpen(device) ? currentDevice : device;
   try {
     for (let tries = 1; ; tries++) {
-      const settings = parseSettings(device);
+      // A copy: a change the server refuses must not stay behind.
+      const settings = { ...parseSettings(newest()) };
       Object.assign(settings, change(settings));
       try {
-        const { settings_revision } = await API.put(`/devices/${device.id}`, { settings, settings_revision: device.settings_revision });
-        Object.assign(device, { settings, settings_revision });
-        break;
+        const saved = await API.put(`/devices/${device.id}`, { settings, settings_revision: newest().settings_revision });
+        // The server may take a site out of the other list.
+        Object.assign(newest(), { settings: { ...settings, ...saved.settings }, settings_revision: saved.settings_revision });
+        return true;
       } catch (e) {
         if (e.status !== 409 || tries === 3) throw e;
         const { settings: theirs, settings_revision } = await API.get(`/devices/${device.id}`);
-        Object.assign(device, { settings: theirs, settings_revision });
+        Object.assign(newest(), { settings: theirs, settings_revision });
       }
     }
-    refreshDeviceState();
-    return currentDevice === device;
   } catch (e) {
-    ToastManager.error(e.message);
-    if (currentDevice === device) selectDevice(device.id);
+    ToastManager.error(isOpen(device) ? e.message : `${device.name || 'The other PC'} was not changed: ${e.message}`);
+    // Puts the switch back to what is stored.
+    if (isOpen(device)) renderSettings();
     return false;
   }
 }
@@ -282,6 +427,7 @@ function removed(key, index) {
 }
 
 async function setWatchOnly(on) {
+  if (!currentDevice) return;
   const name = currentDevice.name || 'this PC';
   if (on && !confirm(`Turn on watch-only mode? ${name} will not be protected: nothing is blocked until you turn it off.`)) {
     document.getElementById('watch-only').checked = false;
@@ -293,18 +439,22 @@ async function setWatchOnly(on) {
   } catch (e) {
     ToastManager.error(e.message);
   }
-  if (currentDevice && currentDevice.id === id) await refreshDeviceState();
+  if (currentDevice?.id === id) await refreshDeviceState();
   loadDevices();
 }
 
 let presets = null;
+let presetsFor = null;
 
 function openPresets() {
+  if (!currentDevice) return;
+  presetsFor = currentDevice.id;
   presets = presetForm(document.getElementById('preset-box'), parseSettings(currentDevice));
   openModal('preset-modal');
 }
 
 async function savePreset() {
+  if (currentDevice?.id !== presetsFor) return closeModal('preset-modal');
   let settings;
   try { settings = presets.read(); } catch (e) { return ToastManager.error(e.message); }
   const button = document.getElementById('preset-save');
@@ -312,7 +462,7 @@ async function savePreset() {
   if (await saveSettings(() => settings)) {
     closeModal('preset-modal');
     ToastManager.success('Settings saved');
-    selectDevice(currentDevice.id);
+    renderSettings();
   }
   setLoading(button, false);
 }
@@ -372,7 +522,9 @@ function addPage() {
 
 function addPrivateSite() {
   const input = document.getElementById('private-input');
-  return addTo('private_sites', input, input.value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''));
+  let site;
+  try { site = siteOf(input.value); } catch (e) { return ToastManager.error(e.message); }
+  return addTo('private_sites', input, site);
 }
 
 function renderSchedules(list) {
@@ -417,30 +569,53 @@ async function removeApp(index) {
   if (await saveSettings(removed('blocked_apps', index))) renderApps(parseSettings(currentDevice).blocked_apps);
 }
 
-function renderDomainList(type, domains) {
-  const container = document.getElementById(type);
-  if (!domains.length) {
-    container.innerHTML = '<div class="empty-state">No domains</div>';
-    return;
+const DOMAIN_LISTS = { whitelist: 'whitelisted_domains', blacklist: 'blacklisted_domains' };
+
+function renderDomains() {
+  const settings = parseSettings(currentDevice);
+  const allowed = settings.whitelisted_domains || [], approved = currentDevice.approved_sites || [];
+  // The PC opens an allowed site, and everything under it, even when it is also blocked here.
+  const openedBy = site => [...allowed, ...approved.map(a => a.domain)].find(open => site === open || site.endsWith(`.${open}`));
+  const row = (site, note, button) => `<div class="domain-row"><span class="domain">${escapeHtml(site)}${note ? `<small style="display:block;color:var(--danger)">${escapeHtml(note)}</small>` : ''}</span>${button}</div>`;
+  for (const [type, key] of Object.entries(DOMAIN_LISTS)) {
+    document.getElementById(type).innerHTML = (settings[key] || []).map(site => {
+      const by = type === 'blacklist' && openedBy(site);
+      return row(site, by && `Not blocked: ${by} is allowed`,
+        `<button class="btn btn-outline btn-sm" data-action="removeDomain" data-arg="${type}" data-domain="${escapeHtml(site)}">Remove</button>`);
+    }).join('') || '<div class="empty-state">No domains</div>';
   }
-  container.innerHTML = domains.map(d =>
-    `<div class="domain-row"><span class="domain">${escapeHtml(d)}</span><button class="btn btn-outline btn-sm" data-action="removeDomain" data-arg="${type}" data-domain="${escapeHtml(d)}">Remove</button></div>`
-  ).join('');
+  document.getElementById('approved').innerHTML = approved.map(a => row(a.domain, '',
+    `<button class="btn btn-outline btn-sm" data-action="blockAgain" data-arg="${escapeHtml(a.id)}">Close again</button>`)).join('')
+    || '<div class="empty-state">None. Sites you approve under Unblock Requests are shown here.</div>';
 }
 
-const DOMAIN_LISTS = { whitelist: 'whitelisted_domains', blacklist: 'blacklisted_domains' };
+/** Ends an approval. The site then follows the other rules again. */
+async function blockAgain(id, button) {
+  setLoading(button, true);
+  try {
+    await API.put(`/unblock-requests/${id}`, { status: 'revoked' });
+    await refreshDeviceState();
+  } catch (e) {
+    ToastManager.error(e.message);
+    setLoading(button, false);
+  }
+}
 
 async function saveDomains(type, change, done) {
   if (!await saveSettings(change)) return false;
-  renderDomainList(type, parseSettings(currentDevice)[DOMAIN_LISTS[type]]);
+  renderDomains();
   ToastManager.success(`${done} ${type}`);
   return true;
 }
 
 async function addDomain(type) {
   const input = document.getElementById(type === 'whitelist' ? 'wl-input' : 'bl-input');
-  const domain = input.value.trim();
-  if (domain && await saveDomains(type, added(DOMAIN_LISTS[type], domain), 'Added to')) input.value = '';
+  if (!input.value.trim()) return;
+  let site;
+  try { site = siteOf(input.value); } catch (e) {
+    return ToastManager.error(type === 'blacklist' && e.message.includes('one page') ? `${e.message} To block only the page, use Blocked pages under Web page checking.` : e.message);
+  }
+  if (await saveDomains(type, added(DOMAIN_LISTS[type], site), 'Added to')) input.value = '';
 }
 
 function removeDomain(type, { dataset: { domain } }) {
@@ -457,9 +632,10 @@ function toggleCategory(cat, { checked: on }) {
 
 async function savePin() {
   if (!currentDevice) return;
+  const device = currentDevice;
   const pin = document.getElementById('pin-input').value;
   const perms = document.getElementById('perm-pause').checked ? ['pause'] : [];
-  const maxPause = parseInt(document.getElementById('pause-duration').value) || 0;
+  const maxPause = Number(document.getElementById('pause-duration').value);
 
   try {
     const body = {
@@ -467,9 +643,9 @@ async function savePin() {
       pin_permissions: JSON.stringify(perms)
     };
     if (pin) body.pin = pin;
-    await API.put(`/devices/${currentDevice.id}/pin`, body);
-    document.getElementById('pin-input').value = '';
-    ToastManager.success('PIN settings saved');
+    await API.put(`/devices/${device.id}/pin`, body);
+    if (isOpen(device)) document.getElementById('pin-input').value = '';
+    ToastManager.success(`PIN settings saved for ${device.name || 'the PC'}`);
   } catch (e) { ToastManager.error(e.message); }
 }
 
@@ -502,12 +678,14 @@ setInterval(() => { if (consoleBusy && !document.hidden) loadConsole(); }, 3000)
 
 async function runCommand(line) {
   if (!currentDevice) return false;
-  const name = currentDevice.name || 'this PC';
+  const device = currentDevice;
+  const name = device.name || 'this PC';
   if (line.trim().toLowerCase() === 'restart-pc' && !confirm(`Restart ${name}? Anyone using it has one minute to save their work.`)) return false;
   try {
-    await API.post(`/devices/${currentDevice.id}/commands`, { line });
+    await API.post(`/devices/${device.id}/commands`, { line });
+    if (!isOpen(device)) return false;
     await loadConsole();
-    return true;
+    return isOpen(device);
   } catch (e) { ToastManager.error(e.message); return false; }
 }
 
@@ -518,8 +696,10 @@ async function runTypedCommand() {
 
 async function getUninstallCode() {
   if (!currentDevice) return;
+  const mine = selection;
   try {
     const { code } = await API.post(`/devices/${currentDevice.id}/uninstall-code`);
+    if (mine !== selection) return;
     const el = document.getElementById('uninstall-code');
     el.textContent = code;
     el.style.display = 'block';
@@ -527,8 +707,10 @@ async function getUninstallCode() {
 }
 
 async function loadDeviceLogs(id) {
+  const mine = selection;
   try {
     const logs = await API.get(`/devices/${id}/logs?limit=15`);
+    if (mine !== selection) return;
     const list = Array.isArray(logs) ? logs : (logs.items || []);
     const tbody = document.getElementById('device-logs');
     if (!list.length) {
@@ -544,9 +726,12 @@ async function loadDeviceLogs(id) {
       </tr>`;
     }).join('');
   } catch {
+    if (mine !== selection) return;
     document.getElementById('device-logs').innerHTML = '<tr><td colspan="3" class="empty-state">Failed to load</td></tr>';
   }
 }
+
+let addRequest = null;
 
 async function addDevice() {
   const btn = document.getElementById('add-device-btn');
@@ -554,7 +739,10 @@ async function addDevice() {
   try {
     const name = document.getElementById('new-device-name').value.trim();
     if (!name) { ToastManager.error('Device name is required'); setLoading(btn, false); return; }
-    const result = await API.post('/devices', { name });
+    // Pressed again after a lost answer, this is still the same PC.
+    if (addRequest?.name !== name) addRequest = { name, id: crypto.randomUUID() };
+    const result = await API.post('/devices', { name, request_id: addRequest.id });
+    addRequest = null;
     closeModal('add-device-modal');
     document.getElementById('new-device-name').value = '';
     if (result.activation_key) {
@@ -575,13 +763,35 @@ function copyActivationKey() {
   navigator.clipboard.writeText(key).then(() => ToastManager.success('Activation key copied'));
 }
 
-async function removeDevice() {
-  if (!currentDevice) return;
-  if (!confirm(`Remove device "${currentDevice.name || currentDevice.id}"? This cannot be undone.`)) return;
+/** Runs one change of the open PC that takes it out of the list on screen. */
+async function leaveList(request, done) {
+  const device = currentDevice;
   try {
-    await API.delete(`/devices/${currentDevice.id}`);
-    closeDetail();
-    ToastManager.success('Device removed');
+    await request(device);
+    if (isOpen(device)) closeDetail();
+    ToastManager.success(done);
     loadDevices();
   } catch (e) { ToastManager.error(e.message); }
+}
+
+function removeDevice() {
+  if (!currentDevice) return;
+  const name = currentDevice.name || currentDevice.id;
+  if (!confirm(currentDevice.installed
+    ? `Remove "${name}" from your list? The filter stays on that PC and keeps blocking. Its history is kept. Under "Show removed PCs" you can get its uninstall code or put it back.`
+    : `Delete "${name}"? The filter was never installed there. Its activation key stops working.`)) return;
+  return leaveList(d => API.delete(`/devices/${d.id}`), 'PC removed');
+}
+
+function restoreDevice() {
+  if (!currentDevice) return;
+  return leaveList(d => API.post(`/devices/${d.id}/restore`), 'PC is back in your list');
+}
+
+function deleteForever() {
+  if (!currentDevice) return;
+  const typed = prompt(`Delete "${currentDevice.name}" for good? This deletes its activity, site requests, problem reports and settings. `
+    + 'If the filter is still installed there, you can no longer make an uninstall code for it. Type the name of the PC to delete it.');
+  if (typed === null) return;
+  return leaveList(d => API.delete(`/devices/${d.id}`, { forever: true, name: typed.trim() }), 'PC deleted for good');
 }

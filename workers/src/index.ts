@@ -2,14 +2,14 @@ import { cleanupExpiredEntries } from './ratelimit';
 import { Env } from './types';
 import { jsonResponse, fromDashboard, logout, notFromDashboard } from './middleware';
 import { login, register, verifyEmail, verifyLoginOtp, resendOtp, forgotPassword, resetPassword, changePassword, getProfile, updateProfile } from './auth';
-import { dashboardStats, listDevices, createDevice, getDevice, updateDevice, deleteDevice, syncConfig, uploadLogs, getDeviceLogs, listAllLogs, activateDevice } from './devices';
+import { dashboardStats, listDevices, createDevice, getDevice, updateDevice, deleteDevice, restoreDevice, syncConfig, uploadLogs, getDeviceLogs, listAllLogs, activateDevice } from './devices';
 import { listPartners, approvePartner, denyPartner, suspendPartner, activatePartner } from './partners';
 import { setPin, pauseDevice, resumeDevice } from './pin';
 import { createCommand, listCommands, saveCommandOutput } from './commands';
-import { requestUpdates } from './updates';
+import { listUpdatable, requestUpdates } from './updates';
 import { createReport, listReports, updateReport } from './reports';
 import { createUninstallCode, redeemUninstallCode } from './uninstall';
-import { listBlocklist, addBlocklistEntry, deleteBlocklistEntry, createUnblockRequest, getDeviceUnblockRequests, listAllUnblockRequests, reviewUnblockRequest } from './blocklists';
+import { createUnblockRequest, getDeviceUnblockRequests, listAllUnblockRequests, reviewUnblockRequest } from './blocklists';
 import { listAuditLogs } from './audit';
 
 type RouteHandler = (request: Request, env: Env, ...args: string[]) => Promise<Response>;
@@ -58,11 +58,13 @@ const routes: Route[] = [
 
   // Admin device management
   { method: 'GET', pattern: /^\/api\/devices$/, handler: listDevices },
+  { method: 'GET', pattern: /^\/api\/updates$/, handler: listUpdatable },
   { method: 'POST', pattern: /^\/api\/updates$/, handler: requestUpdates },
   { method: 'POST', pattern: /^\/api\/devices$/, handler: createDevice },
   { method: 'GET', pattern: /^\/api\/devices\/([^/]+)$/, handler: getDevice },
   { method: 'PUT', pattern: /^\/api\/devices\/([^/]+)$/, handler: updateDevice },
   { method: 'DELETE', pattern: /^\/api\/devices\/([^/]+)$/, handler: deleteDevice },
+  { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/restore$/, handler: restoreDevice },
   { method: 'PUT', pattern: /^\/api\/devices\/([^/]+)\/pin$/, handler: setPin },
   { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/pause$/, handler: pauseDevice },
   { method: 'DELETE', pattern: /^\/api\/devices\/([^/]+)\/pause$/, handler: resumeDevice },
@@ -86,11 +88,6 @@ const routes: Route[] = [
   // Problem reports
   { method: 'GET', pattern: /^\/api\/reports$/, handler: listReports },
   { method: 'PUT', pattern: /^\/api\/reports\/([^/]+)$/, handler: updateReport },
-
-  // Blocklist management
-  { method: 'GET', pattern: /^\/api\/blocklist$/, handler: listBlocklist },
-  { method: 'POST', pattern: /^\/api\/blocklist$/, handler: addBlocklistEntry },
-  { method: 'DELETE', pattern: /^\/api\/blocklist\/([^/]+)$/, handler: deleteBlocklistEntry },
 ];
 
 const PAGE_HEADERS: Record<string, string> = {

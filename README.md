@@ -31,17 +31,17 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Blocked Apps** — Programs named in the dashboard are closed whenever they are opened, without a restart
 - **Config Sync + Log Upload** — Pulls the latest settings every 30 seconds and uploads activity logs every minute; keeps logs until the internet is back
 - **Web Page Checking** — Optional and off by default. Opens HTTPS pages in managed browsers so single pages and file types (video, audio, pictures, programs) can be blocked. Banking, government and other private sites are not read, and page content is not saved
-- **Signed Updates** — Checks every 6 hours by itself, or at once for one, several or all PCs from the dashboard; installs only releases signed with our key, and puts the old version back if the new one cannot filter or reach the internet
+- **Signed Updates** — Checks every 6 hours by itself, or at once for one, several or all PCs from the dashboard; installs only releases signed with our key, and puts the old version back if the new one does not block, or does not reach our server
 - **Status Page on the PC** — `http://127.0.0.1/`, also in the Start Menu and tray: filter status, device ID, whether web pages are checked, and pausing with the PIN
 - **System Tray App** — Shows filter status and opens the status page, dashboard or uninstaller; starts at login
 - **Browser Extension** — Shows whether the filter on this PC is on or paused, and asks for a blocked site to be opened. **It does not install by itself on a home PC yet:** Chrome, Edge and Firefox refuse it until it is in their stores or signed by Mozilla. The filter works without it. See [Browser Extension](docs/architecture.md#browser-extension)
-- **Admin Dashboard** — Web UI at filter.shalomkarr.com/admin with device management, PIN config, activity logs, unblock request review
+- **Admin Dashboard** — Web UI at filter.shalomkarr.com/admin with device management, PIN config, activity logs, unblock request review. It shows what each PC itself reported: settings applied, paused, or a problem. A removed PC keeps its history and can still be uninstalled with a code
 - **Role-Based Access** — Super Admin + IT Partners (manually approved sub-admins who manage their own devices)
 - **Remote Console** — Run a fixed set of commands on a PC from the dashboard: check the filter, test the internet, see events and open programs, check a site, restart the filter or the PC
 - **Uninstall Protection** — One-time codes issued from the dashboard (8 digits, 1-hour expiry); PIN allows temporary pause but cannot uninstall
 - **Proper Uninstaller** — Starts from Windows Settings, the Start Menu or the tray; needs a dashboard code; restores DNS and removes everything it added
-- **Static CRT** — No VC++ runtime dependency; runs on any Windows 10/11 machine out of the box
-- **Activity Logging** — SQLite logs with upload tracking; 30-day retention
+- **Static CRT** — No VC++ runtime dependency; nothing else to install. Tested on Windows 11; Windows 10 has not been tested yet
+- **Activity Logging** — SQLite logs with upload tracking. The PC keeps them 30 days; the server keeps them until the PC is deleted for good
 
 ## Architecture
 
@@ -208,9 +208,9 @@ ContentFilter-v2/
 │       ├── partners.ts                 # IT Partner approval workflow
 │       ├── pin.ts                      # PIN, pause and resume
 │       ├── uninstall.ts                # One-time uninstall codes
-│       ├── blocklists.ts               # Blocklists and unblock requests
+│       ├── blocklists.ts               # Unblock requests
 │       ├── audit.ts, email.ts, ratelimit.ts
-│       ├── middleware.ts               # Auth middleware, CORS, role guards
+│       ├── middleware.ts               # Sign-in and device checks, role guards
 │       └── db.ts, types.ts
 ├── tests/vm/                               # Scripts for the Windows VM tests in PROOF.md
 └── docs/
@@ -229,7 +229,8 @@ Download `ShalomKarrFilterSetup.exe` from the [latest release](https://github.co
 - Registers both Windows services (auto-start)
 - Registers in Add/Remove Programs for clean uninstall
 - Adds the status page and the uninstaller to the Start Menu
-- Supports `/KEY=<key>` for silent activation
+- Names WSL, Virtual Machine Platform, Windows Sandbox and Hyper-V if they are on, and asks before turning them off
+- `/KEY=<key>` fills in the activation key
 
 ### Build from Source
 

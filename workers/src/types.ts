@@ -36,6 +36,9 @@ export interface Device {
   agent_version: string | null;
   update_state: string | null;
   unprotected: number;
+  reported: string | null;
+  removed_at: string | null;
+  request_id: string | null;
   applied_at: string | null;
   created_at: string;
 }
@@ -54,7 +57,7 @@ export interface UnblockRequest {
   device_id: string;
   domain: string;
   reason: string | null;
-  status: 'pending' | 'approved' | 'denied';
+  status: 'pending' | 'approved' | 'denied' | 'revoked';
   reviewed_by: string | null;
   created_at: string;
   reviewed_at: string | null;

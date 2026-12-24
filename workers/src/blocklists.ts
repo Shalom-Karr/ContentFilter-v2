@@ -1,78 +1,10 @@
-import { Env, Device, BlocklistEntry, UnblockRequest } from './types';
+import { Env, Device, UnblockRequest } from './types';
 import { generateId, queryOne, queryAll, execute } from './db';
-import { adminAuth, deviceAuth, roleGuard, jsonResponse, ownDevice, pageOf } from './middleware';
+import { adminAuth, deviceAuth, jsonResponse, ownDevice, pageOf } from './middleware';
+import { getClientIp, logAudit } from './audit';
 import { normalizeDomain } from './policy';
 
-export async function listBlocklist(request: Request, env: Env): Promise<Response> {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-
-  const url = new URL(request.url);
-  const category = url.searchParams.get('category');
-
-  let entries: BlocklistEntry[];
-  if (category) {
-    entries = await queryAll<BlocklistEntry>(
-      env.DB,
-      'SELECT * FROM blocklist_entries WHERE category = ? ORDER BY domain',
-      [category]
-    );
-  } else {
-    entries = await queryAll<BlocklistEntry>(
-      env.DB,
-      'SELECT * FROM blocklist_entries ORDER BY category, domain'
-    );
-  }
-
-  return jsonResponse(entries);
-}
-
-export async function addBlocklistEntry(request: Request, env: Env): Promise<Response> {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const { account } = auth;
-
-  const guard = roleGuard(account, 'super_admin');
-  if (guard) return guard;
-
-  const body = await request.json<{ category: string; domain: string }>();
-  if (!body.category || !body.domain) {
-    return jsonResponse({ error: 'category and domain required' }, 400);
-  }
-
-  const existing = await queryOne<BlocklistEntry>(
-    env.DB,
-    'SELECT id FROM blocklist_entries WHERE category = ? AND domain = ?',
-    [body.category, body.domain]
-  );
-  if (existing) {
-    return jsonResponse({ error: 'Entry already exists' }, 409);
-  }
-
-  const id = generateId();
-  await execute(
-    env.DB,
-    'INSERT INTO blocklist_entries (id, category, domain, added_by) VALUES (?, ?, ?, ?)',
-    [id, body.category, body.domain, account.id]
-  );
-
-  return jsonResponse({ id, category: body.category, domain: body.domain }, 201);
-}
-
-export async function deleteBlocklistEntry(request: Request, env: Env, entryId: string): Promise<Response> {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const { account } = auth;
-
-  const guard = roleGuard(account, 'super_admin');
-  if (guard) return guard;
-
-  const entry = await queryOne<BlocklistEntry>(env.DB, 'SELECT * FROM blocklist_entries WHERE id = ?', [entryId]);
-  if (!entry) return jsonResponse({ error: 'Entry not found' }, 404);
-
-  await execute(env.DB, 'DELETE FROM blocklist_entries WHERE id = ?', [entryId]);
-  return jsonResponse({ success: true });
-}
+const PER_HOUR = 20;
 
 export async function createUnblockRequest(request: Request, env: Env): Promise<Response> {
   const auth = await deviceAuth(request, env);
@@ -91,6 +23,13 @@ export async function createUnblockRequest(request: Request, env: Env): Promise<
     [device.id, domain]
   );
   if (pending) return jsonResponse({ id: pending.id });
+
+  const recent = await queryOne<{ count: number }>(
+    env.DB,
+    "SELECT COUNT(*) AS count FROM unblock_requests WHERE device_id = ? AND created_at > datetime('now', '-1 hour')",
+    [device.id]
+  );
+  if ((recent?.count ?? 0) >= PER_HOUR) return jsonResponse({ error: 'Too many requests. Try again later.' }, 429);
 
   const id = generateId();
   await execute(
@@ -137,13 +76,16 @@ export async function listAllUnblockRequests(request: Request, env: Env): Promis
     where += " AND ur.status != 'pending'";
   }
 
+  // Whoever waited longest comes first.
+  const order = status === 'pending' ? 'ur.created_at, ur.id' : 'COALESCE(ur.reviewed_at, ur.created_at) DESC, ur.id';
+  const total = await queryOne<{ n: number }>(env.DB, `SELECT COUNT(*) AS n FROM unblock_requests ur WHERE 1=1${where}`, params);
   const requests = await queryAll<UnblockRequest>(
     env.DB,
-    `SELECT ur.*, d.name as device_name FROM unblock_requests ur LEFT JOIN devices d ON ur.device_id = d.id WHERE 1=1${where} ORDER BY ur.created_at DESC LIMIT ? OFFSET ?`,
+    `SELECT ur.*, d.name as device_name FROM unblock_requests ur LEFT JOIN devices d ON ur.device_id = d.id WHERE 1=1${where} ORDER BY ${order} LIMIT ? OFFSET ?`,
     [...params, limit, offset]
   );
 
-  return jsonResponse(requests);
+  return jsonResponse(requests, 200, { 'X-Total-Count': String(total?.n ?? 0) });
 }
 
 export async function reviewUnblockRequest(request: Request, env: Env, requestId: string): Promise<Response> {
@@ -158,23 +100,34 @@ export async function reviewUnblockRequest(request: Request, env: Env, requestId
   );
   if (!unblockReq) return jsonResponse({ error: 'Request not found' }, 404);
 
-  if (account.role !== 'super_admin') {
-    const device = await queryOne<Device>(env.DB, 'SELECT * FROM devices WHERE id = ?', [unblockReq.device_id]);
-    if (!device || device.managed_by !== account.id) {
-      return jsonResponse({ error: 'Access denied' }, 403);
-    }
+  const device = await queryOne<Device>(env.DB, 'SELECT * FROM devices WHERE id = ?', [unblockReq.device_id]);
+  if (!device || (account.role !== 'super_admin' && device.managed_by !== account.id)) {
+    return jsonResponse({ error: 'Access denied' }, 403);
   }
 
-  const body = await request.json<{ status: 'approved' | 'denied' }>();
-  if (!body.status || !['approved', 'denied'].includes(body.status)) {
-    return jsonResponse({ error: 'Status must be approved or denied' }, 400);
+  const { status } = await request.json<{ status: 'approved' | 'denied' | 'revoked' }>();
+  if (!['approved', 'denied', 'revoked'].includes(status)) {
+    return jsonResponse({ error: 'Status must be approved, denied or revoked' }, 400);
+  }
+  if (status === 'revoked' && unblockReq.status !== 'approved') {
+    return jsonResponse({ error: 'Only an approved site can be blocked again' }, 409);
   }
 
-  await execute(
-    env.DB,
-    "UPDATE unblock_requests SET status = ?, reviewed_by = ?, reviewed_at = datetime('now') WHERE id = ?",
-    [body.status, account.id, requestId]
-  );
+  const changes = [env.DB.prepare("UPDATE unblock_requests SET status = ?, reviewed_by = ?, reviewed_at = datetime('now') WHERE device_id = ? AND domain = ? AND (id = ? OR (? = 'revoked' AND status = 'approved'))")
+    .bind(status, account.id, device.id, unblockReq.domain, requestId, status)];
+  if (status === 'approved') {
+    // The PC gives an allowed site priority, so leaving it under blocked sites would only mislead.
+    changes.push(env.DB.prepare(
+      `UPDATE devices SET settings = json_set(settings, '$.blacklisted_domains',
+         (SELECT json_group_array(value) FROM json_each(settings, '$.blacklisted_domains') WHERE value != ?1))
+       WHERE id = ?2 AND EXISTS (SELECT 1 FROM json_each(settings, '$.blacklisted_domains') WHERE value = ?1)`
+    ).bind(unblockReq.domain, device.id));
+  }
+  await env.DB.batch(changes);
+  await logAudit(env, `unblock_${status}`, {
+    accountId: account.id, targetType: 'device', targetId: device.id,
+    details: JSON.stringify({ name: device.name, site: unblockReq.domain }), ip: getClientIp(request),
+  });
 
-  return jsonResponse({ success: true, status: body.status });
+  return jsonResponse({ success: true, status });
 }

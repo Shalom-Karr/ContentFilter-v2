@@ -1,6 +1,7 @@
 import { Env } from './types';
 import { generateId, execute } from './db';
 import { deviceAuth, jsonResponse, ownDevice, randomCode } from './middleware';
+import { getClientIp, logAudit } from './audit';
 import { checkRateLimit, recordFailedAttempt } from './ratelimit';
 
 export async function createUninstallCode(request: Request, env: Env, deviceId: string): Promise<Response> {
@@ -16,6 +17,10 @@ export async function createUninstallCode(request: Request, env: Env, deviceId: 
     env.DB.prepare("INSERT INTO uninstall_challenges (id, device_id, challenge_code, response_code, expires_at) VALUES (?, ?, ?, '', ?)")
       .bind(generateId(), device.id, code, expiresAt),
   ]);
+
+  await logAudit(env, 'uninstall_code_created', {
+    accountId: owned.account.id, targetType: 'device', targetId: device.id, details: JSON.stringify({ name: device.name }), ip: getClientIp(request),
+  });
 
   return jsonResponse({ code, expires_at: expiresAt }, 201);
 }

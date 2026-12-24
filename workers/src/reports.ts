@@ -1,6 +1,6 @@
 import { Env } from './types';
 import { execute, queryAll, queryOne } from './db';
-import { adminAuth, deviceAuth, jsonResponse } from './middleware';
+import { adminAuth, deviceAuth, jsonResponse, pageOf } from './middleware';
 
 const KINDS = ['should_open', 'should_block', 'other'];
 const PER_HOUR = 20;
@@ -48,12 +48,16 @@ export async function listReports(request: Request, env: Env): Promise<Response>
   const { account } = auth;
 
   const everyone = account.role === 'super_admin';
-  return jsonResponse(await queryAll(
+  const { limit, offset } = pageOf(new URL(request.url));
+  const from = `FROM problem_reports r JOIN devices d ON d.id = r.device_id ${everyone ? '' : 'WHERE d.managed_by = ?'}`;
+  const params = everyone ? [] : [account.id];
+  const total = await queryOne<{ n: number }>(env.DB, `SELECT COUNT(*) AS n ${from}`, params);
+  const reports = await queryAll(
     env.DB,
-    `SELECT r.*, d.name AS device_name FROM problem_reports r JOIN devices d ON d.id = r.device_id
-     ${everyone ? '' : 'WHERE d.managed_by = ?'} ORDER BY r.done_at IS NOT NULL, r.created_at DESC LIMIT 200`,
-    everyone ? [] : [account.id]
-  ));
+    `SELECT r.*, d.name AS device_name ${from} ORDER BY r.done_at IS NOT NULL, r.created_at DESC, r.id LIMIT ? OFFSET ?`,
+    [...params, limit, offset]
+  );
+  return jsonResponse(reports, 200, { 'X-Total-Count': String(total?.n ?? 0) });
 }
 
 export async function updateReport(request: Request, env: Env, reportId: string): Promise<Response> {

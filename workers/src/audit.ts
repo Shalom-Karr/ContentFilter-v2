@@ -1,5 +1,5 @@
 import { Env } from './types';
-import { generateId, queryAll, execute } from './db';
+import { generateId, queryAll, queryOne, execute } from './db';
 import { adminAuth, jsonResponse, pageOf } from './middleware';
 
 export async function logAudit(
@@ -12,7 +12,10 @@ export async function logAudit(
       'INSERT INTO audit_log (id, account_id, action, target_type, target_id, details, ip_address) VALUES (?, ?, ?, ?, ?, ?, ?)',
       [generateId(), opts.accountId ?? null, action, opts.targetType ?? null, opts.targetId ?? null, opts.details ?? null, opts.ip ?? null]
     );
-  } catch {}
+  } catch (e) {
+    // The change itself is already made. Only the owner can see this, in the Worker's log.
+    console.error(`audit entry lost: ${action} ${opts.targetId ?? ''}`, e);
+  }
 }
 
 export function getClientIp(request: Request): string {
@@ -42,9 +45,11 @@ export async function listAuditLogs(request: Request, env: Env): Promise<Respons
   if (accountId) { conditions.push('al.account_id = ?'); params.push(accountId); }
   if (conditions.length) query += ' WHERE ' + conditions.join(' AND ');
 
-  query += ' ORDER BY al.created_at DESC LIMIT ? OFFSET ?';
+  query += ' ORDER BY al.created_at DESC, al.id LIMIT ? OFFSET ?';
   params.push(limit, offset);
 
   const logs = await queryAll<Record<string, unknown>>(env.DB, query, params);
-  return jsonResponse(logs);
+  const total = await queryOne<{ n: number }>(
+    env.DB, `SELECT COUNT(*) AS n FROM audit_log al${conditions.length ? ` WHERE ${conditions.join(' AND ')}` : ''}`, params.slice(0, -2));
+  return jsonResponse(logs, 200, { 'X-Total-Count': String(total?.n ?? 0) });
 }

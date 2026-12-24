@@ -64,6 +64,28 @@ test('only a site showing the block page can be asked for', async () => {
   }
 });
 
+test('a site is only called blocked or not blocked when the filter says so', async () => {
+  const news = { url: 'https://news.example/', title: 'News' };
+  const notKnown = 'Not known if this site is blocked';
+  for (const [status, tab, text, disabled] of [
+    [{ blocked: false }, news, 'This site is not blocked', true],
+    [{ blocked: false }, blockedTab, 'This site is not blocked', true],
+    [{ blocked: true }, { url: 'https://news.example/' }, undefined, false],
+    [{ blocked: null }, news, notKnown, true],
+    [{}, news, notKnown, true],
+    [{ blocked: null }, { url: 'chrome://newtab/', title: 'New tab' }, notKnown, true],
+    [null, news, notKnown, true],
+  ]) {
+    const { elements, requests } = load('popup.js', { status, tab });
+    await settle();
+    const about = JSON.stringify([status, tab]);
+    assert.strictEqual(elements.unblockBtn.textContent, text, about);
+    assert.strictEqual(elements.unblockBtn.disabled, disabled, about);
+    const site = tab.url.startsWith('https:') ? `?site=${new URL(tab.url).hostname}` : '';
+    assert.strictEqual(requests[0].url, `http://127.0.0.1/api/pause-status${site}`);
+  }
+});
+
 test('nothing can be asked for while the filter is not running', async () => {
   const { elements } = load('popup.js', { status: null, tab: blockedTab });
   await settle();
