@@ -3,7 +3,9 @@
 
 use std::fs::Metadata;
 use std::io;
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
 use windows::core::HSTRING;
@@ -17,7 +19,10 @@ use windows::Win32::Security::{
     OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SE_BACKUP_NAME, SE_PRIVILEGE_ENABLED,
     SE_RESTORE_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
 };
-use windows::Win32::Storage::FileSystem::CreateDirectoryW;
+use windows::Win32::Storage::FileSystem::{
+    CreateDirectoryW, FileDispositionInfo, GetFinalPathNameByHandleW, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_NAME_NORMALIZED, FILE_SHARE_READ, FILE_SHARE_WRITE,
+};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::{activation, hidden_command, DATA_DIR};
@@ -145,9 +150,105 @@ pub fn protect(new: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The filter window keeps its browser data in each Windows user's own folder (tray/src/window.rs).
+pub fn remove_window_data(users: &Path) {
+    let Ok(users) = std::fs::canonicalize(users) else { return };
+    for user in std::fs::read_dir(&users).into_iter().flatten().flatten() {
+        let folder = user.path().join(r"AppData\Local\ShalomKarr Filter");
+        // Its browser processes end a moment after the window does.
+        for _ in 0..20 {
+            match remove_from_user(&folder) {
+                Err(e) if !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidInput) => {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+                _ => break,
+            }
+        }
+    }
+}
+
+/// Deletes a folder that its user can swap for a link at any time, also a folder above it. This program may
+/// delete more than that user, so it opens the folder first and checks where that really is. While it is open,
+/// Windows lets nobody move it, nor turn a folder above it into a link.
+fn remove_from_user(folder: &Path) -> io::Result<()> {
+    let open = std::fs::OpenOptions::new()
+        .access_mode(FILE_GENERIC_READ.0 | DELETE.0)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(folder)?;
+    let handle = HANDLE(open.as_raw_handle());
+    let mut name = vec![0u16; 32768];
+    let length = unsafe { GetFinalPathNameByHandleW(handle, &mut name, FILE_NAME_NORMALIZED) } as usize;
+    let real = std::ffi::OsString::from_wide(name.get(..length).unwrap_or_default());
+    if !real.eq_ignore_ascii_case(folder) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "a link leads somewhere else"));
+    }
+    // A link itself is deleted, never what is behind it.
+    if !is_link(&open.metadata()?) {
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?.path();
+            std::fs::remove_file(&entry).or_else(|_| std::fs::remove_dir(&entry)).or_else(|_| std::fs::remove_dir_all(&entry))?;
+        }
+    }
+    let gone = FILE_DISPOSITION_INFO { DeleteFile: true.into() };
+    unsafe { SetFileInformationByHandle(handle, FileDispositionInfo, (&raw const gone).cast(), size_of_val(&gone) as u32) }?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removes_the_window_data_of_every_user_and_nothing_a_link_leads_to() {
+        let root = std::env::temp_dir().join(format!("window-data-{}", std::process::id()));
+        let local = |user: &str| root.join("Users").join(user).join(r"AppData\Local");
+        let outside = root.join("outside");
+        let theirs = outside.join("ShalomKarr Filter");
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::write(theirs.join("keep"), "x").unwrap();
+        let link = |at: &Path, to: &Path| {
+            assert!(hidden_command("cmd").args(["/C", "mklink", "/J"]).args([at, to]).output().unwrap().status.success());
+        };
+        for user in ["avery", "blake", "casey"] {
+            std::fs::create_dir_all(local(user).join("Other")).unwrap();
+        }
+        let data = local("avery").join("ShalomKarr Filter");
+        std::fs::create_dir_all(data.join(r"EBWebView\Default")).unwrap();
+        std::fs::write(data.join(r"EBWebView\file"), "x").unwrap();
+        link(&data.join("inside"), &outside);
+        link(&local("blake").join("ShalomKarr Filter"), &theirs);
+        // The folder above leads away: the whole path then names a folder of someone else.
+        std::fs::create_dir_all(root.join(r"Users\dana\AppData")).unwrap();
+        link(&local("dana"), &outside);
+
+        remove_window_data(&root.join("Users"));
+
+        for user in ["avery", "blake", "casey"] {
+            assert!(std::fs::symlink_metadata(local(user).join("ShalomKarr Filter")).is_err(), "{user}");
+            assert!(local(user).join("Other").exists(), "{user}");
+        }
+        assert!(theirs.join("keep").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_folder_being_deleted_cannot_be_moved_away_meanwhile() {
+        let root = std::env::temp_dir().join(format!("held-{}", std::process::id()));
+        let folder = root.join(r"Local\ShalomKarr Filter");
+        std::fs::create_dir_all(&folder).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .access_mode(FILE_GENERIC_READ.0 | DELETE.0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(&folder)
+            .unwrap();
+        assert!(std::fs::rename(&folder, root.join("moved")).is_err());
+        assert!(std::fs::rename(root.join("Local"), root.join("moved")).is_err());
+        drop(held);
+        std::fs::rename(root.join("Local"), root.join("moved")).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn a_new_install_keeps_nothing_that_was_put_there_and_follows_no_links() {

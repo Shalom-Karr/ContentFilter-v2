@@ -972,7 +972,7 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<String, String> {
 
     reg_delete(&[r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "/v", "ShalomKarrFilter"]);
     let _ = std::fs::remove_dir_all(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\ShalomKarr Filter");
-    remove_window_data(Path::new(r"C:\Users"));
+    data_folder::remove_window_data(Path::new(r"C:\Users"));
     drop(setup_lock);
     std::fs::remove_dir_all(DATA_DIR)
         .or_else(|e| if Path::new(DATA_DIR).exists() { Err(e) } else { Ok(()) })
@@ -982,21 +982,6 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<String, String> {
     UNINSTALLED.store(true, Ordering::SeqCst);
     post_step(hwnd_raw, WM_STEP_DONE, TOTAL_STEPS - 1);
     Ok(removed_text(browsers_ok, &still_off))
-}
-
-/// The filter window keeps its browser data in each Windows user's own folder (tray/src/window.rs).
-fn remove_window_data(users: &Path) {
-    for user in std::fs::read_dir(users).into_iter().flatten().flatten() {
-        let data = user.path().join(r"AppData\Local\ShalomKarr Filter");
-        // Its browser processes end a moment after the window does.
-        for _ in 0..20 {
-            // The first one takes away a link itself, never what it leads to.
-            if std::fs::remove_dir(&data).is_ok() || std::fs::remove_dir_all(&data).is_ok() || !data.exists() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(250));
-        }
-    }
 }
 
 /// This program runs from the install folder, so the folder can only go after it exits.
@@ -1544,30 +1529,6 @@ unsafe fn run_gui() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn removes_the_window_data_of_every_user_and_nothing_a_link_leads_to() {
-        let root = std::env::temp_dir().join(format!("window-data-{}", std::process::id()));
-        let local = |user: &str| root.join("Users").join(user).join(r"AppData\Local");
-        for user in ["avery", "blake", "casey"] {
-            std::fs::create_dir_all(local(user).join("Other")).unwrap();
-        }
-        std::fs::create_dir_all(local("avery").join(r"ShalomKarr Filter\EBWebView")).unwrap();
-        std::fs::write(local("avery").join(r"ShalomKarr Filter\EBWebView\file"), "x").unwrap();
-        std::fs::create_dir_all(root.join("outside")).unwrap();
-        std::fs::write(root.join(r"outside\keep"), "x").unwrap();
-        let link = local("blake").join("ShalomKarr Filter");
-        assert!(hidden_command("cmd").args(["/C", "mklink", "/J"]).args([&link, &root.join("outside")]).output().unwrap().status.success());
-
-        remove_window_data(&root.join("Users"));
-
-        for user in ["avery", "blake", "casey"] {
-            assert!(std::fs::symlink_metadata(local(user).join("ShalomKarr Filter")).is_err(), "{user}");
-            assert!(local(user).join("Other").exists(), "{user}");
-        }
-        assert!(root.join(r"outside\keep").exists());
-        std::fs::remove_dir_all(&root).unwrap();
-    }
 
     #[test]
     fn says_protected_only_when_blocking_was_seen() {
