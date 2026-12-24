@@ -19,6 +19,7 @@ What was seen in a Windows 11 VM, and what was not, is in [PROOF.md](PROOF.md), 
 
 ### Fixed
 
+- **A name that is only another name for a blocked site is blocked too.** DNS can answer "this name is really that one" (CNAME). The filter now checks every name on the way. A site on your own list still opens, unless you blocked the site it leads to.
 - **Updates no longer make a Windows service of their own.** Microsoft Defender once took that for malware and removed setup in the middle of an update, in a test. Setup now makes the service once, with its program in the locked program folder.
 - **DNS servers typed in by hand come back when the filter is removed.** All versions before this one set the PC to automatic DNS instead, without saying so. Update to 0.5.1 before removing the filter. PCs on automatic DNS were never affected.
 - **A slow lookup** that finishes just after the rules became stricter, for example when a pause ends, no longer opens its address.

@@ -339,10 +339,13 @@ async fn answer_query(
     debug!(domain = %domain, "Forwarding upstream");
     // With only allowed sites or kinds open, or at night, every other name counts as blocked. That is about
     // the name that was asked, which has passed, and not about where it leads.
-    let blocked = |name: &str| {
-        use crate::config::FilterCategory::{NotListed, OffHours, Unknown};
-        !lifted && blocklist.is_blocked(name).is_some_and(|c| !matches!(c, NotListed | OffHours | Unknown))
+    let opened_by_manager = blocklist.is_opened_by_manager(&domain);
+    let why_blocked = |name: &str| {
+        use crate::config::FilterCategory::{BlockedByManager, FullBlock, NotListed, OffHours, Unknown};
+        let why = blocklist.is_blocked(name).filter(|c| !matches!(c, FullBlock | NotListed | OffHours | Unknown));
+        why.filter(|c| !opened_by_manager || *c == BlockedByManager)
     };
+    let blocked = |name: &str| !lifted && why_blocked(name).is_some();
     let owner = networks.owner(&domain);
     let found = match &owner {
         None => Found::Public,
@@ -375,11 +378,29 @@ async fn answer_query(
         warn!(domain = %domain, "Refused an answer that points at this PC");
         return Ok(build_empty_response(packet, id, question_end));
     }
+    // An allowed name can be only another name for a blocked site.
+    let targets = cname_targets(&response);
+    if let Some((target, category)) = targets.iter().find_map(|name| Some((name, why_blocked(name)?))) {
+        if !lifted {
+            info!(domain = %domain, target = %target, category = ?category, "Blocked, because of where it leads");
+            if blocked_cache.record(&domain, category) {
+                if let Some(l) = crate::logging::logger() {
+                    l.log_dns_query(&domain, &qtype.to_string(), &format!("{category:?}"), true);
+                }
+            }
+            return Ok(build_blocked_response(packet, id, question_end));
+        }
+        if watching && !paused && blocked_cache.record_watched(&domain) {
+            if let Some(l) = crate::logging::logger() {
+                l.log_would_block("would_block", &domain, &format!("{category:?}"));
+            }
+        }
+    }
     crate::wfp::gate::allow(&domain, &addresses);
     // The rules can have become stricter while the answer was on its way. Looked at after the permit: of a change that
     // comes later still, `forget_old_answers` takes the permit back.
     let lifted_now = pause.is_paused().await || blocklist.is_watching();
-    if !lifted_now && (lifted || blocklist.is_blocked(&domain).is_some()) {
+    if !lifted_now && (lifted || blocklist.is_blocked(&domain).is_some() || targets.iter().any(|name| why_blocked(name).is_some())) {
         crate::wfp::gate::recheck(|name| name == domain);
         return Box::pin(answer_query(packet, blocklist, blocked_cache, pause, primary, secondary, networks)).await;
     }
@@ -599,6 +620,13 @@ fn address(kind: u16, data: &[u8]) -> Option<IpAddr> {
 }
 
 /// The A and AAAA records in a reply.
+/// The names an answer goes through to its addresses.
+fn cname_targets(packet: &[u8]) -> Vec<String> {
+    let count = u16::from_be_bytes([packet[6], packet[7]]) as usize;
+    let names = records(packet, count).into_iter().filter(|(kind, _)| *kind == DNS_TYPE_CNAME);
+    names.filter_map(|(_, data)| read_domain_name(packet, data.start).ok().map(|(name, _)| name)).collect()
+}
+
 fn answer_addresses(packet: &[u8]) -> Vec<IpAddr> {
     let count = u16::from_be_bytes([packet[6], packet[7]]) as usize;
     records(packet, count).into_iter().filter_map(|(kind, data)| address(kind, &packet[data])).collect()
@@ -906,6 +934,55 @@ mod tests {
         let (_, found) = look_up("late.example", &lists, public, &[]).await;
         assert!(!found.contains(&"203.0.113.77".to_string()), "{found:?}");
         assert!(!crate::wfp::gate::permits("203.0.113.77".parse().unwrap()));
+    }
+
+    /// A public server whose answer goes through these names before the address.
+    async fn leads_through(names: &'static [&'static str]) -> SocketAddr {
+        fake(move |a| {
+            names.iter().for_each(|name| add_record(a, DNS_TYPE_CNAME, &encode_domain_name(name)));
+            add_address(a, "203.0.113.88".parse().unwrap());
+            true
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn an_allowed_name_that_leads_to_a_blocked_one_is_blocked() {
+        let lists = lists();
+        lists.add_blacklist("chosen.example");
+        lists.replace_category(crate::config::FilterCategory::Gambling, ["bet.example".to_string()].into());
+        let (block_page, opens) = ((0, vec!["127.0.0.1".to_string()]), (0, vec!["203.0.113.88".to_string()]));
+        let direct = leads_through(&["www.bet.example"]).await;
+        let in_the_middle = leads_through(&["edge.cdn.example", "www.bet.example", "host.cdn.example"]).await;
+        let harmless = leads_through(&["edge.cdn.example", "host.cdn.example"]).await;
+        let to_chosen = leads_through(&["chosen.example"]).await;
+        assert_eq!(look_up("front.example", &lists, direct, &[]).await, block_page);
+        assert!(!crate::wfp::gate::permits("203.0.113.88".parse().unwrap()), "the address of the blocked site was opened");
+        assert_eq!(look_up("front.example", &lists, in_the_middle, &[]).await, block_page);
+        assert_eq!(look_up("front.example", &lists, to_chosen, &[]).await, block_page);
+        assert_eq!(look_up("front.example", &lists, harmless, &[]).await, opens);
+    }
+
+    /// Asked inside the network, because an allowed site goes to real public servers. The check is the same.
+    #[tokio::test]
+    async fn a_site_the_manager_allowed_opens_wherever_it_leads_except_to_one_the_manager_blocked() {
+        let leads_to = |target: &'static str| fake(move |a| {
+            add_record(a, DNS_TYPE_CNAME, &encode_domain_name(target));
+            add_address(a, "192.168.1.20".parse().unwrap());
+            true
+        });
+        let (public, to_category, to_chosen) = (no_such_name().await, leads_to("bet.example").await, leads_to("chosen.example").await);
+        let lists = lists();
+        lists.add_blacklist("chosen.example");
+        lists.replace_category(crate::config::FilterCategory::Gambling, ["bet.example".to_string()].into());
+        let (refused, opens) = ((RCODE_NO_SUCH_NAME, vec![]), (0, vec!["192.168.1.20".to_string()]));
+        assert_eq!(look_up("nas.lan", &lists, public, &[to_category]).await, refused);
+        lists.add_whitelist("nas.lan");
+        assert_eq!(look_up("nas.lan", &lists, public, &[to_category]).await, opens);
+        assert_eq!(look_up("nas.lan", &lists, public, &[to_chosen]).await, refused);
+        // Only the asked name has to be on the list, not every name of its host.
+        lists.set_whitelist_only(true);
+        assert_eq!(look_up("nas.lan", &lists, public, &[to_category]).await, opens);
     }
 
     #[tokio::test]

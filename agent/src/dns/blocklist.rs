@@ -264,6 +264,17 @@ impl BlocklistManager {
             .insert(matcher::normalize_domain(domain));
     }
 
+    /// Whether this name is on the manager's list of allowed sites, with nothing closer on the list of blocked ones.
+    pub fn is_opened_by_manager(&self, domain: &str) -> bool {
+        let (whitelist, blacklist) = (self.whitelist.read().unwrap(), self.blacklist.read().unwrap());
+        let mut is_whitelisted = false;
+        matcher::matches_any(domain, |d| {
+            is_whitelisted = whitelist.contains(d);
+            is_whitelisted || blacklist.contains(d)
+        });
+        is_whitelisted
+    }
+
     /// Check whether a domain is blocked.
     /// Returns None if allowed, Some(category) if blocked.
     /// Priority: whitelist (allow) > blacklist (block) > categories. Then `Mode::Kinds` blocks what is of no
@@ -275,18 +286,9 @@ impl BlocklistManager {
             let ours = matcher::normalize_domain(domain) == *self.server.read().unwrap();
             return (!ours).then_some(FilterCategory::FullBlock);
         }
-        let whitelist = self.whitelist.read().unwrap();
-        let blacklist = self.blacklist.read().unwrap();
-        let mut is_whitelisted = false;
-        matcher::matches_any(domain, |d| {
-            is_whitelisted = whitelist.contains(d);
-            is_whitelisted || blacklist.contains(d)
-        });
-        drop((whitelist, blacklist));
-
         let mode = *self.mode.read().unwrap();
         let windows_care = matcher::matches_any(domain, |d| WINDOWS_CARE.contains(&d));
-        if is_whitelisted {
+        if self.is_opened_by_manager(domain) {
             let night = self.off_hours.read().unwrap().is_some_and(|opens| !opens.list_opens(mode));
             let ours = matcher::normalize_domain(domain) == *self.server.read().unwrap();
             return (night && !ours && !windows_care).then_some(FilterCategory::OffHours);

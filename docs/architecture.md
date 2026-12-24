@@ -690,6 +690,7 @@ Each PC has one `mode`. The manager picks it in the dashboard, or a preset fills
 | `kinds` | "Only kinds of sites I allow" | The manager's list and the categories in `allowed_categories`. A site that is on no list is blocked as `Unknown` |
 | `all` | "Everything except what I block" | Every site, except the blocked categories and the manager's blocked sites |
 
+- **Where a name leads:** every CNAME in an answer is checked against the manager's blocked sites and the blocked categories before the firewall permits the address. A site on the manager's list skips the categories, not the manager's own blocked sites. Modes and hours count only for the name that was asked.
 - **Order of the checks:** the manager's own lists (the closer name wins), mode `sites`, set hours, blocked categories, mode `kinds`. A blocked category wins over an allowed one.
 - **Page parts:** in `kinds`, 30 exact names for fonts, scripts and sign-in checks open too (`PAGE_PARTS` in `agent/src/dns/blocklist.rs`), because many pages need them. Networks where anyone can put a site, such as `cloudfront.net`, are not among them, so some pages miss pictures.
 - **Set hours** open nothing or only the manager's list, whatever the mode is. See [Set hours](#set-hours).
