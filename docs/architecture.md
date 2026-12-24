@@ -207,7 +207,7 @@ Off unless the dashboard turns it on (`inspect_https`). `agent/src/inspect` runs
 - **Site blocking still applies**, because the proxy looks names up through the DNS filter and its own traffic passes the same firewall rules.
 - **Limits:** programs that ignore the browser policies get site blocking only. Pages use HTTP/1.1. A site that sends video under another content type is not recognised.
 
-Page content is neither stored nor logged.
+Page content is neither stored nor logged. The certificates of the 1000 sites used last are kept in memory.
 
 ### Category lists
 
@@ -397,10 +397,16 @@ The page uses `@media (prefers-color-scheme: dark)` CSS to automatically switch 
 
 HTTPS-only sites would show "connection refused" instead of a block page because the HTTP server on :80 can't serve HTTPS. The TLS block page solves this:
 
-1. **Self-signed CA** — On first run, generates a CA certificate ("ShalomKarr Filter CA") and installs it in the Windows Trusted Root store via `certutil -addstore Root`
+1. **Self-signed CA** — On first run, generates a CA certificate ("ShalomKarr Filter CA") and adds it to the PC's list of trusted roots (`agent/src/blockpage/ca_store.rs`)
 2. **Per-domain certs** — When a TLS connection arrives on 127.0.0.1:443, the server peeks at the ClientHello to extract the SNI (Server Name Indication) domain, then generates a certificate for that domain signed by the CA
 3. **Block page over HTTPS** — Serves the same styled block page with category label over the TLS connection
-4. **CA persistence** — CA cert and key are stored at `C:\ProgramData\ContentFilter\ca.crt` and `ca.key`, reused across service restarts
+4. **CA persistence** — CA cert and key are stored at `C:\ProgramData\ContentFilter\ca.crt` and `ca.key`, reused across service restarts. Each start puts the certificate back in the list of trusted roots if it is missing
+5. **Period** — From 2026-01-01 until 10 years after it was made. In the last year, or if it was made before version 0.5.0 (valid from 1975 to 4096), it is made again with the same key. Browsers then accept our pages by the old and by the new certificate, so nothing breaks while they are open
+
+What the certificate may sign:
+
+- **Limited:** only certificates for websites (`serverAuth`), and no further authorities (path length 0). A stolen key cannot sign programs that Windows would trust.
+- **Not limited to certain sites** (name constraints). The block page needs a certificate for any site that may be blocked, and web page checking needs one for almost every site. A list of allowed names would break both. A list of excluded names would only cover the built-in private sites, because the bank list and the manager's own private sites change all the time, and those sites would lose their block page when a manager blocks them. The key is different on every PC, so a stolen one is of use against that PC only.
 
 This means `https://blocked-site.com` shows a proper block page with the correct domain and category, not a browser error.
 
