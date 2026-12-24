@@ -83,7 +83,7 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 | P3 | PROOF said "signed lists not published yet"; they are in v0.4.0 | DONE |
 | P4 | PROOF "21 attempts" no longer matches kid.ps1 (24 lines) | DONE. Number dropped |
 | P5 | No VM output saved; every Run A-E is an assertion beside a script | DOING. Two outputs are saved in the private repo under tests/vm/results/ (PROOF runs F and G). Runs A-E have none, and no output records its build |
-| P6 | No PROOF entry for the release build, a fresh public-download install, or any 0.5.0 feature on a PC | PARTLY. PROOF run M covers 0.5.0. Installing the published download on a fresh PC is being tested |
+| P6 | No PROOF entry for the release build, a fresh public-download install, or any 0.5.0 feature on a PC | DONE. PROOF runs M and N: 0.5.0 as a test build, and the published files against the live server |
 | P7 | Live server runs only auth-fix-1; the challenge fix is not live | DONE. The live server runs 0.5.0 since 2026-12-24, with migrations 0001 to 0011 |
 | P8 | Empty v0.3.0 release published 42 s after v0.4.0 | CLOSED, on purpose: the release page says that no programs are attached, why, and to use 0.4.0. The latest release is 0.4.0 |
 | P9 | "6 of 7 failed on old code", not "5 of 6" (commit 767ee5c message) | WON'T commit message is pushed and immutable; PROOF will state 6 of 7 |

@@ -13,7 +13,7 @@ Points are taken from the phase headings of the build plan.
 | 6 | Every README feature works | Partly. Not run: office and home names, work tools, unknown calls, the browser extension, a real printer | 2026-12-24 | 00f5c5d | Run M and the gap list |
 | 7 | 5 PCs, 14 days, no failures | Not started | | | |
 
-Every run so far used a build with a test key and a local server. The published 0.5.0 programs come from the same commit as run M, but have not had a run of their own yet.
+Runs A to M used builds with a test key and a local server. Run N used the published files and the live server.
 
 ## VM runs
 
@@ -198,13 +198,30 @@ Fresh Windows 11 VM, test key, local test server. The same code as the release, 
 
 The VM stood still for 15 minutes once, a fault of VirtualBox. The checks it touched were repeated.
 
+### Run N: the published files and the live server (2026-12-24, releases v0.4.0 and v0.5.0)
+
+Windows 11 VM, the files from the GitHub releases (hashes compared with `docs/releases.md`), linked to the live server as a test PC. Saved output: private repo, `tests/vm/results/2026-12-24-published/`.
+
+- **The setup file of 0.4.0** installed the published 0.5.0 programs. The PC blocked, took settings after 28 seconds, and survived a restart and a power cut. It refused a recovery code when uninstalling (V51). Started with `/uninstall`, the setup file of 0.5.0 took that code: removed after 21 seconds without internet (twice) and 17 seconds with it.
+- **A PC with the published 0.4.0 programs** synced with the live server and updated itself to 0.5.0 from GitHub within about 8 minutes. New lookups failed for 4.3 seconds. The settings were in use afterwards, also after a restart. A script had put the 0.4.0 programs in place, because the old setup fetches the newest ones.
+- **On that PC, with the published 0.5.0:**
+  - A blocked site, a blocked site by its address, and a blocked app stayed closed.
+  - A PIN pause worked, and turning the filter back on blocked within 5 seconds. After 5 wrong PINs the right one was refused, and accepted 66 seconds later.
+  - Watch-only mode was on after 14 seconds and off after 20.
+  - With both services killed, a direct connection to a blocked site failed 1 second later. The filter ran again after 6 seconds.
+  - Full Internet Block was on after 17 seconds and off after 22, and every check of it passed.
+  - A wrong recovery code was refused. The right one removed the filter in 17 seconds and left nothing of ours.
+- **Not run with the published files:** the presets, printing, the list of programs, problem reports, a standard user, and a broken or changed release. Run M covers most of them on a test build of the same commit.
+
+Windows in the VM crashed once during these tests. The report names only Windows' own code, and the step was repeated.
+
 ## Gap list (2026-12-24, updated for 0.5.0)
 
 ### 1. Install
 - No code signing anywhere. The installer and all programs are unsigned, so Windows may warn. Needs a certificate.
 
 ### 2. Dashboard control
-- The server and dashboard are live since 2026-12-23. A PC syncing with the live server has not been proven yet.
+- The server and dashboard are live since 2026-12-23. A PC in the VM syncs with them (run N). No PC in daily use does yet.
 - PCs installed before 0.4.0 have no device token and must be activated again.
 
 ### 3. Tamper resistance
