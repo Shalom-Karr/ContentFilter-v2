@@ -135,4 +135,8 @@ export async function cleanupExpiredEntries(env: Env): Promise<void> {
   await execute(env.DB,
     `DELETE FROM rate_limits WHERE locked_until IS NULL AND first_attempt < datetime('now', '-1 hour')`
   );
+  await execute(env.DB, "DELETE FROM sessions WHERE expires_at < datetime('now')");
+  // Kept for two days, because the daily mail limit counts them.
+  await execute(env.DB, "DELETE FROM email_otps WHERE created_at < datetime('now', '-2 days')");
+  await execute(env.DB, "DELETE FROM password_resets WHERE created_at < datetime('now', '-2 days')");
 }

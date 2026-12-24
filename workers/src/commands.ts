@@ -1,6 +1,6 @@
 import { Env, Device } from './types';
 import { generateId, queryAll, queryOne, execute } from './db';
-import { adminAuth, deviceAuth, jsonResponse } from './middleware';
+import { deviceAuth, jsonResponse, ownDevice } from './middleware';
 import { getClientIp, logAudit } from './audit';
 import { normalizeDomain } from './policy';
 
@@ -14,17 +14,6 @@ interface Command {
   id: string;
   command: string;
   argument: string;
-}
-
-async function ownDevice(request: Request, env: Env, deviceId: string) {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const device = await queryOne<Device>(env.DB, 'SELECT * FROM devices WHERE id = ?', [deviceId]);
-  if (!device) return jsonResponse({ error: 'Device not found' }, 404);
-  if (auth.account.role !== 'super_admin' && device.managed_by !== auth.account.id) {
-    return jsonResponse({ error: 'Access denied' }, 403);
-  }
-  return { account: auth.account, device };
 }
 
 export async function createCommand(request: Request, env: Env, deviceId: string): Promise<Response> {

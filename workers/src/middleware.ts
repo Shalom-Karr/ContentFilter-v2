@@ -1,74 +1,91 @@
-import { Env, Account, Device, JwtPayload } from './types';
-import { queryOne } from './db';
+import { Env, Account, Device } from './types';
+import { execute, queryOne } from './db';
 
 const encoder = new TextEncoder();
 
-async function getSigningKey(secret: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign', 'verify']
-  );
+const SESSION_COOKIE = '__Host-session';
+const SESSION_SECONDS = 24 * 3600;
+
+function sessionToken(request: Request): string | null {
+  const part = request.headers.get('Cookie')?.split(';').map(c => c.trim()).find(c => c.startsWith(`${SESSION_COOKIE}=`));
+  return part?.slice(SESSION_COOKIE.length + 1) || null;
 }
 
-export async function signJwt(payload: JwtPayload, secret: string): Promise<string> {
-  const header = { alg: 'HS256', typ: 'JWT' };
-  const headerB64 = btoa(JSON.stringify(header)).replace(/=+$/, '');
-  const payloadB64 = btoa(JSON.stringify(payload)).replace(/=+$/, '');
-  const data = `${headerB64}.${payloadB64}`;
+const sessionCookie = (token: string, seconds: number) =>
+  `${SESSION_COOKIE}=${token}; Max-Age=${seconds}; Path=/; HttpOnly; Secure; SameSite=Strict`;
 
-  const key = await getSigningKey(secret);
-  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(data));
-  const sigB64 = btoa(String.fromCharCode(...new Uint8Array(sig))).replace(/=+$/, '');
-
-  return `${data}.${sigB64}`;
+export async function startSession(env: Env, accountId: string): Promise<Record<string, string>> {
+  const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
+  await execute(env.DB, `INSERT INTO sessions (token_hash, account_id, expires_at) VALUES (?, ?, datetime('now', '+${SESSION_SECONDS} seconds'))`,
+    [await sha256Hex(token), accountId]);
+  return { 'Set-Cookie': sessionCookie(token, SESSION_SECONDS) };
 }
 
-export async function verifyJwt(token: string, secret: string): Promise<JwtPayload | null> {
-  const parts = token.split('.');
-  if (parts.length !== 3) return null;
-
-  const [headerB64, payloadB64, sigB64] = parts;
-  const data = `${headerB64}.${payloadB64}`;
-
-  const key = await getSigningKey(secret);
-  const sigBytes = Uint8Array.from(atob(sigB64.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
-  const valid = await crypto.subtle.verify('HMAC', key, sigBytes, encoder.encode(data));
-  if (!valid) return null;
-
-  const payload: JwtPayload = JSON.parse(atob(payloadB64.replace(/-/g, '+').replace(/_/g, '/')));
-  if (payload.exp < Date.now() / 1000) return null;
-
-  return payload;
+export async function logout(request: Request, env: Env): Promise<Response> {
+  const token = sessionToken(request);
+  if (token) await execute(env.DB, 'DELETE FROM sessions WHERE token_hash = ?', [await sha256Hex(token)]);
+  return jsonResponse({ success: true }, 200, { 'Set-Cookie': sessionCookie('', 0) });
 }
 
-export async function adminAuth(request: Request, env: Env): Promise<{ account: Account } | Response> {
-  const authHeader = request.headers.get('Authorization');
-  if (!authHeader?.startsWith('Bearer ')) {
-    return jsonResponse({ error: 'Missing authorization' }, 401);
-  }
+/** Signs out every browser of the account, except the one that asks. */
+export async function endOtherSessions(request: Request, env: Env, accountId: string): Promise<void> {
+  await execute(env.DB, 'DELETE FROM sessions WHERE account_id = ? AND token_hash != ?',
+    [accountId, await sha256Hex(sessionToken(request) ?? '')]);
+}
 
-  const token = authHeader.slice(7);
-  const payload = await verifyJwt(token, env.JWT_SECRET);
-  if (!payload) {
-    return jsonResponse({ error: 'Invalid or expired token' }, 401);
-  }
+/** Another site can make a browser send a form here, but not with this header and origin. */
+export function fromDashboard(request: Request): boolean {
+  if (request.method === 'GET') return true;
+  const origin = request.headers.get('Origin');
+  return request.headers.get('X-Filter-Dashboard') === '1' && (!origin || origin === new URL(request.url).origin);
+}
+
+export const notFromDashboard = () => jsonResponse({ error: 'Open the dashboard and try again' }, 403);
+
+export async function adminAuth(request: Request, env: Env, alsoPending = false): Promise<{ account: Account } | Response> {
+  const token = sessionToken(request);
+  if (!token) return jsonResponse({ error: 'Sign in first' }, 401);
+  if (!fromDashboard(request)) return notFromDashboard();
 
   const account = await queryOne<Account>(
     env.DB,
-    'SELECT * FROM accounts WHERE id = ?',
-    [payload.sub]
+    "SELECT a.* FROM accounts a JOIN sessions s ON s.account_id = a.id WHERE s.token_hash = ? AND s.expires_at > datetime('now')",
+    [await sha256Hex(token)]
   );
-  if (!account) {
-    return jsonResponse({ error: 'Account not found' }, 401);
-  }
-  if (account.status !== 'approved') {
-    return jsonResponse({ error: 'Account not active' }, 403);
-  }
+  if (!account) return jsonResponse({ error: 'Your session ended. Sign in again.' }, 401);
+  if (account.status !== 'approved' && !(alsoPending && account.status === 'pending')) return jsonResponse({ error: 'Account not active' }, 403);
 
   return { account };
+}
+
+/** The signed-in manager and one of the PCs they may manage. */
+export async function ownDevice(request: Request, env: Env, deviceId: string): Promise<{ account: Account; device: Device } | Response> {
+  const auth = await adminAuth(request, env);
+  if (auth instanceof Response) return auth;
+  const device = await queryOne<Device>(env.DB, 'SELECT * FROM devices WHERE id = ?', [deviceId]);
+  if (!device) return jsonResponse({ error: 'Device not found' }, 404);
+  if (auth.account.role !== 'super_admin' && device.managed_by !== auth.account.id) {
+    return jsonResponse({ error: 'Access denied' }, 403);
+  }
+  return { account: auth.account, device };
+}
+
+/** `limit` and `offset` of a list request, kept inside sane bounds. */
+export function pageOf(url: URL): { limit: number; offset: number } {
+  const whole = (name: string, fallback: number) => {
+    const n = Number(url.searchParams.get(name) ?? fallback);
+    return Number.isInteger(n) && n >= 0 ? n : fallback;
+  };
+  return { limit: Math.min(whole('limit', 50), 200), offset: whole('offset', 0) };
+}
+
+/** Every digit equally likely. */
+export function randomCode(digits: number): string {
+  const codes = 10 ** digits;
+  let num: number;
+  // The last, incomplete run of numbers would make some codes likelier.
+  do [num] = crypto.getRandomValues(new Uint32Array(1)); while (num >= 2 ** 32 - (2 ** 32 % codes));
+  return (num % codes).toString().padStart(digits, '0');
 }
 
 export async function sha256Hex(input: string): Promise<string> {
@@ -109,17 +126,4 @@ export function jsonResponse(data: unknown, status = 200, headers: Record<string
       ...headers,
     },
   });
-}
-
-export function corsHeaders(): Record<string, string> {
-  return {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    'Access-Control-Max-Age': '86400',
-  };
-}
-
-export function handleCors(): Response {
-  return new Response(null, { status: 204, headers: corsHeaders() });
 }

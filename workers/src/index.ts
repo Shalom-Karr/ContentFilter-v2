@@ -1,6 +1,6 @@
 import { cleanupExpiredEntries } from './ratelimit';
 import { Env } from './types';
-import { jsonResponse, corsHeaders, handleCors } from './middleware';
+import { jsonResponse, fromDashboard, logout, notFromDashboard } from './middleware';
 import { login, register, verifyEmail, verifyLoginOtp, resendOtp, forgotPassword, resetPassword, changePassword, getProfile, updateProfile } from './auth';
 import { dashboardStats, listDevices, createDevice, getDevice, updateDevice, deleteDevice, syncConfig, uploadLogs, getDeviceLogs, listAllLogs, activateDevice } from './devices';
 import { listPartners, approvePartner, denyPartner, suspendPartner, activatePartner } from './partners';
@@ -29,6 +29,7 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/api\/auth\/resend-otp$/, handler: resendOtp },
   { method: 'POST', pattern: /^\/api\/auth\/forgot-password$/, handler: forgotPassword },
   { method: 'POST', pattern: /^\/api\/auth\/reset-password$/, handler: resetPassword },
+  { method: 'POST', pattern: /^\/api\/auth\/logout$/, handler: logout },
 
   // Account profile (authenticated)
   { method: 'GET', pattern: /^\/api\/account\/profile$/, handler: getProfile },
@@ -92,103 +93,105 @@ const routes: Route[] = [
   { method: 'DELETE', pattern: /^\/api\/blocklist\/([^/]+)$/, handler: deleteBlocklistEntry },
 ];
 
+const PAGE_HEADERS: Record<string, string> = {
+  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+    + "connect-src 'self' https://api.github.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+  'Strict-Transport-Security': 'max-age=31536000',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+};
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    if (request.method === 'OPTIONS') {
-      return handleCors();
-    }
-
-    const url = new URL(request.url);
-    const path = url.pathname;
-
-    for (const route of routes) {
-      if (request.method !== route.method) continue;
-      const match = path.match(route.pattern);
-      if (!match) continue;
-
-      try {
-        const params = match.slice(1);
-        const response = await route.handler(request, env, ...params);
-        const headers = corsHeaders();
-        for (const [key, value] of Object.entries(headers)) {
-          response.headers.set(key, value);
-        }
-        return response;
-      } catch (err) {
-        console.error(`${request.method} ${path}:`, err);
-        const response = jsonResponse({ error: 'Something went wrong on the server' }, 500);
-        const headers = corsHeaders();
-        for (const [key, value] of Object.entries(headers)) {
-          response.headers.set(key, value);
-        }
-        return response;
-      }
-    }
-
-    // A missing API route must not look like success to the agent.
-    if (path.startsWith('/api/')) {
-      return jsonResponse({ error: 'Not found' }, 404);
-    }
-
-    // Serve dashboard under /admin/*
-    if (path.startsWith('/admin')) {
-      const assetPath = path.replace(/^\/admin\/?/, '/') || '/';
-      const assetUrl = new URL(assetPath, request.url);
-      const assetRequest = new Request(assetUrl.toString(), request);
-      if (env.ASSETS) {
-        const assetResponse = await env.ASSETS.fetch(assetRequest);
-        if (assetResponse.status !== 404) return assetResponse;
-      }
-      return Response.redirect(new URL('/admin/login.html', request.url).toString(), 302);
-    }
-
-    // Serve download page
-    if (path === '/download' || path === '/download/') {
-      if (env.ASSETS) {
-        const dlUrl = new URL('/download.html', request.url);
-        const dlResponse = await env.ASSETS.fetch(new Request(dlUrl.toString(), request));
-        if (dlResponse.status !== 404) return dlResponse;
-      }
-    }
-
-    // Serve account page at /account
-    if (path === '/account' || path === '/account/') {
-      if (env.ASSETS) {
-        const accountUrl = new URL('/account.html', request.url);
-        const accountResponse = await env.ASSETS.fetch(new Request(accountUrl.toString(), request));
-        if (accountResponse.status !== 404) return accountResponse;
-      }
-    }
-
-    // Serve extension packages and update manifest
-    if (path === '/updates.xml' || path === '/shalomkarr-filter.crx' || path === '/shalomkarr-filter.xpi') {
-      if (env.ASSETS) {
-        const assetUrl = new URL(path, request.url);
-        const assetResponse = await env.ASSETS.fetch(new Request(assetUrl.toString(), request));
-        if (assetResponse.status !== 404) {
-          const headers = new Headers(assetResponse.headers);
-          if (path.endsWith('.crx')) {
-            headers.set('Content-Type', 'application/x-chrome-extension');
-          } else if (path.endsWith('.xpi')) {
-            headers.set('Content-Type', 'application/x-xpinstall');
-          } else if (path.endsWith('.xml')) {
-            headers.set('Content-Type', 'application/xml');
-          }
-          return new Response(assetResponse.body, { status: assetResponse.status, headers });
-        }
-      }
-    }
-
-    // Everything else (including root /) shows the block page
-    if (env.ASSETS) {
-      const blockUrl = new URL('/index-block.html', request.url);
-      const blockResponse = await env.ASSETS.fetch(new Request(blockUrl.toString(), request));
-      if (blockResponse.status !== 404) return blockResponse;
-    }
-    return jsonResponse({ error: 'Not found' }, 404);
+    const answer = await handle(request, env);
+    const response = new Response(answer.body, answer);
+    for (const [name, value] of Object.entries(PAGE_HEADERS)) response.headers.set(name, value);
+    if (new URL(request.url).pathname.startsWith('/api/')) response.headers.set('Cache-Control', 'no-store');
+    return response;
   },
 
   async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
     await cleanupExpiredEntries(env);
   },
 };
+
+async function handle(request: Request, env: Env): Promise<Response> {
+  const path = new URL(request.url).pathname;
+
+  for (const route of routes) {
+    if (request.method !== route.method) continue;
+    const match = path.match(route.pattern);
+    if (!match) continue;
+    if (path.startsWith('/api/auth/') && !fromDashboard(request)) return notFromDashboard();
+
+    try {
+      return await route.handler(request, env, ...match.slice(1));
+    } catch (err) {
+      console.error(`${request.method} ${path}:`, err);
+      return jsonResponse({ error: 'Something went wrong on the server' }, 500);
+    }
+  }
+
+  // A missing API route must not look like success to the agent.
+  if (path.startsWith('/api/')) {
+    return jsonResponse({ error: 'Not found' }, 404);
+  }
+
+  // Serve dashboard under /admin/*
+  if (path.startsWith('/admin')) {
+    const assetPath = path.replace(/^\/admin\/?/, '/') || '/';
+    const assetUrl = new URL(assetPath, request.url);
+    const assetRequest = new Request(assetUrl.toString(), request);
+    if (env.ASSETS) {
+      const assetResponse = await env.ASSETS.fetch(assetRequest);
+      if (assetResponse.status !== 404) return assetResponse;
+    }
+    return Response.redirect(new URL('/admin/login.html', request.url).toString(), 302);
+  }
+
+  // Serve download page
+  if (path === '/download' || path === '/download/') {
+    if (env.ASSETS) {
+      const dlUrl = new URL('/download.html', request.url);
+      const dlResponse = await env.ASSETS.fetch(new Request(dlUrl.toString(), request));
+      if (dlResponse.status !== 404) return dlResponse;
+    }
+  }
+
+  // Serve account page at /account
+  if (path === '/account' || path === '/account/') {
+    if (env.ASSETS) {
+      const accountUrl = new URL('/account.html', request.url);
+      const accountResponse = await env.ASSETS.fetch(new Request(accountUrl.toString(), request));
+      if (accountResponse.status !== 404) return accountResponse;
+    }
+  }
+
+  // Serve extension packages and update manifest
+  if (path === '/updates.xml' || path === '/shalomkarr-filter.crx' || path === '/shalomkarr-filter.xpi') {
+    if (env.ASSETS) {
+      const assetUrl = new URL(path, request.url);
+      const assetResponse = await env.ASSETS.fetch(new Request(assetUrl.toString(), request));
+      if (assetResponse.status !== 404) {
+        const headers = new Headers(assetResponse.headers);
+        if (path.endsWith('.crx')) {
+          headers.set('Content-Type', 'application/x-chrome-extension');
+        } else if (path.endsWith('.xpi')) {
+          headers.set('Content-Type', 'application/x-xpinstall');
+        } else if (path.endsWith('.xml')) {
+          headers.set('Content-Type', 'application/xml');
+        }
+        return new Response(assetResponse.body, { status: assetResponse.status, headers });
+      }
+    }
+  }
+
+  // Everything else (including root /) shows the block page
+  if (env.ASSETS) {
+    const blockUrl = new URL('/index-block.html', request.url);
+    const blockResponse = await env.ASSETS.fetch(new Request(blockUrl.toString(), request));
+    if (blockResponse.status !== 404) return blockResponse;
+  }
+  return jsonResponse({ error: 'Not found' }, 404);
+}

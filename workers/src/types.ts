@@ -1,6 +1,5 @@
 export interface Env {
   DB: D1Database;
-  JWT_SECRET: string;
   /** Needed once, to create the owner's account on a new server. */
   BOOTSTRAP_SECRET?: string;
   RESEND_API_KEY: string;
@@ -75,13 +74,6 @@ export interface BlocklistEntry {
   domain: string;
   added_by: string | null;
   created_at: string;
-}
-
-export interface JwtPayload {
-  sub: string;
-  role: string;
-  status: string;
-  exp: number;
 }
 
 export interface RequestContext {

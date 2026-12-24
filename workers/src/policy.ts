@@ -27,6 +27,8 @@ export interface DevicePolicy {
   whitelist_only: boolean;
   watch_only: boolean;
   safe_search: boolean;
+  allow_work_tools: boolean;
+  strict_udp: boolean;
   update_requested: string | null;
   inspect_https: boolean;
   blocked_pages: string[];
@@ -106,6 +108,8 @@ export async function buildPolicy(env: Env, device: Device): Promise<{ revision:
     whitelist_only: settings.whitelist_only === true,
     watch_only: settings.watch_only === true,
     safe_search: settings.safe_search !== false,
+    allow_work_tools: settings.allow_work_tools === true,
+    strict_udp: settings.strict_udp === true,
     update_requested: typeof settings.update_requested === 'string' ? settings.update_requested : null,
     inspect_https: settings.inspect_https === true,
     blocked_pages: [...new Set(strings(settings.blocked_pages).map(normalizePage).filter(Boolean))],
@@ -115,7 +119,7 @@ export async function buildPolicy(env: Env, device: Device): Promise<{ revision:
     utc_offset_minutes: utcOffsetMinutes(settings.timezone),
     pin_hash: device.pin_hash,
     max_pause_minutes: device.max_pause_minutes ?? 0,
-    pin_permissions: strings(JSON.parse(device.pin_permissions || '[]')),
+    pin_permissions: strings(JSON.parse(device.pin_permissions || '[]')).filter(p => p === 'pause'),
   };
 
   const last = await queryOne<{ id: string; expires_at: string; cancelled: number }>(

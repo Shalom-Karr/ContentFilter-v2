@@ -12,7 +12,10 @@
 ### Security (server, new in 0.5.0)
 - A login code works only in the browser that gave the right password.
 - Wrong passwords are also counted per account, from all addresses together.
-- One address cannot make the server send emails without limit.
+- The dashboard keeps its sign-in in a cookie that page scripts cannot read. Signing out, a new password and a suspended account end a session at once. Everyone signs in again once after this change.
+- Another website cannot make a manager's browser change settings, and the pages run only our own script files.
+- Passwords are hashed with 600,000 rounds instead of 100,000. Existing ones are strengthened at the next sign-in.
+- One address cannot make the server send emails without limit, and strangers together cannot use up the day's emails.
 - On a new server, the owner's account needs a secret set with the deploy. Before, the first person to sign up became the owner.
 
 ### New
@@ -23,6 +26,8 @@
 
 ### Changed
 
+- A PIN can only pause. The "whitelist" and "uninstall" switches never did anything and are gone.
+- The server, not the browser, makes the device ID.
 - The download page shows the newest version by itself.
 - Dating and violence are blocked by default, for every PC whose categories were never changed.
 - With "Allowed sites only" on, no-internet hours now close the allowed sites too. Without it, allowed sites stay open during those hours, as before.

@@ -665,8 +665,11 @@ Without a code, administrators cannot stop or delete the services either (see [S
 
 - **Runtime:** Cloudflare Workers (TypeScript)
 - **Database:** Cloudflare D1 (SQLite at the edge)
-- **Auth:** JWT (HS256, 24h expiry) for managers; a secret token for each device
-- **Email:** Resend API (free tier, 3K emails/month) for OTP codes and notifications
+- **Auth for managers:** a random session token, kept 24 hours in an `HttpOnly`, `Secure`, `SameSite=Strict` cookie. Page scripts cannot read it. The database keeps only its hash, so signing out, changing or resetting the password, and suspending an account take effect at once. Requests that change something also need the header `X-Filter-Dashboard: 1` and, when the browser sends one, our own `Origin`
+- **Auth for PCs:** a secret token for each device
+- **Passwords:** PBKDF2-SHA-256 with 600,000 rounds. Older hashes had 100,000 and are replaced at the next sign-in
+- **Page headers:** every answer carries a content security policy that allows no inline script. No other website may read the API (no CORS headers)
+- **Email:** Resend API (free tier) for codes and notifications. Mail that anyone can ask for without a password stops at 50 a day, so sign-in codes still go out
 - **Deployment:** `npx wrangler deploy` from repo root (config in `wrangler.jsonc`) to `filter.shalomkarr.com`
 - **Dashboard assets:** served from `dashboard/` directory via Cloudflare Assets binding at `/admin/*`
 - **Public pages:** `/download` (installer download), `/account` (device management), `/` (block page)
@@ -678,46 +681,47 @@ Without a code, administrators cannot stop or delete the services either (see [S
 | `POST` | `/api/auth/register` | None | Create IT partner account (pending email verify) |
 | `POST` | `/api/auth/login` | None | Login → password check → sends OTP email |
 | `POST` | `/api/auth/verify-email` | None | Verify email with 6-digit code → status becomes `pending` (admin approval) |
-| `POST` | `/api/auth/verify-login-otp` | None | Complete login with email OTP → JWT |
+| `POST` | `/api/auth/verify-login-otp` | None | Complete login with the emailed code → session cookie |
+| `POST` | `/api/auth/logout` | None | End this session |
 | `POST` | `/api/auth/resend-otp` | None | Send a new code. For a login code it needs the challenge from `/api/auth/login` |
 | `POST` | `/api/auth/forgot-password` | None | Send password reset code |
 | `POST` | `/api/auth/reset-password` | None | Reset password with code |
-| `GET` | `/api/account/profile` | JWT | Get user profile |
-| `PUT` | `/api/account/profile` | JWT | Update profile |
-| `POST` | `/api/account/change-password` | JWT | Change password |
-| `GET` | `/api/dashboard/stats` | JWT | Dashboard stats (device count, active, blocked today, pending unblocks) |
-| `GET` | `/api/logs` | JWT | Global activity logs with device_id/event_type filtering |
-| `GET` | `/api/devices` | JWT | List user's devices |
-| `POST` | `/api/devices` | JWT | Create device → returns activation_key |
+| `GET` | `/api/account/profile` | Session | Get user profile |
+| `PUT` | `/api/account/profile` | Session | Update profile |
+| `POST` | `/api/account/change-password` | Session | Change password |
+| `GET` | `/api/dashboard/stats` | Session | Dashboard stats (device count, active, blocked today, pending unblocks) |
+| `GET` | `/api/logs` | Session | Global activity logs with device_id/event_type filtering |
+| `GET` | `/api/devices` | Session | List user's devices |
+| `POST` | `/api/devices` | Session | Create device → returns activation_key |
 | `POST` | `/api/devices/activate` | None | Installer activates with key → gets device_id, account_id and device_token |
-| `GET` | `/api/devices/{id}` | JWT | Get device details |
-| `PUT` | `/api/devices/{id}` | JWT | Update device config (name, settings, pin_permissions, max_pause_minutes) |
-| `DELETE` | `/api/devices/{id}` | JWT | Remove device |
-| `POST` | `/api/updates` | JWT | Ask PCs to update now: `{"device_ids": [...]}`, or `{}` for all of the account's PCs |
-| `PUT` | `/api/devices/{id}/pin` | JWT | Set/update PIN, pause permissions, max pause duration |
-| `GET` | `/api/devices/{id}/logs` | JWT | Device-specific activity logs |
-| `GET` | `/api/devices/{id}/unblock-requests` | JWT | Device-specific unblock requests |
+| `GET` | `/api/devices/{id}` | Session | Get device details |
+| `PUT` | `/api/devices/{id}` | Session | Update device config (name, settings, pin_permissions, max_pause_minutes) |
+| `DELETE` | `/api/devices/{id}` | Session | Remove device |
+| `POST` | `/api/updates` | Session | Ask PCs to update now: `{"device_ids": [...]}`, or `{}` for all of the account's PCs |
+| `PUT` | `/api/devices/{id}/pin` | Session | Set the PIN, whether it may pause, and the longest pause |
+| `GET` | `/api/devices/{id}/logs` | Session | Activity logs of one PC. Same filters and paging as `/api/logs`; `X-Total-Count` gives the number of all matches |
+| `GET` | `/api/devices/{id}/unblock-requests` | Session | Device-specific unblock requests |
 | `POST` | `/api/devices/sync` | Device | Send the applied revision, get the current policy, its revision and any pause command. Also marks the device as seen |
 | `POST` | `/api/devices/logs` | Device | Upload activity logs |
 | `POST` | `/api/devices/unblock-request` | Device | Ask the admin to allow a domain |
 | `POST` | `/api/devices/reports` | Device | Send a problem report. The PC picks the id, so sending twice stores it once. 20 per hour per PC |
-| `GET` | `/api/reports` | JWT | Problem reports from the account's PCs |
-| `PUT` | `/api/reports/{id}` | JWT | `{"done": true}` or `false` |
-| `POST` | `/api/devices/{id}/pause` | JWT | Pause filtering for `minutes` (1 to 1440) |
-| `DELETE` | `/api/devices/{id}/pause` | JWT | Resume filtering |
-| `POST` | `/api/devices/{id}/commands` | JWT | Remote console: ask the PC to run one of the fixed commands |
-| `GET` | `/api/devices/{id}/commands` | JWT | Commands and what the PC answered |
+| `GET` | `/api/reports` | Session | Problem reports from the account's PCs |
+| `PUT` | `/api/reports/{id}` | Session | `{"done": true}` or `false` |
+| `POST` | `/api/devices/{id}/pause` | Session | Pause filtering for `minutes` (1 to 1440) |
+| `DELETE` | `/api/devices/{id}/pause` | Session | Resume filtering |
+| `POST` | `/api/devices/{id}/commands` | Session | Remote console: ask the PC to run one of the fixed commands |
+| `GET` | `/api/devices/{id}/commands` | Session | Commands and what the PC answered |
 | `POST` | `/api/devices/commands/{id}` | Device | Send a command's answer |
-| `POST` | `/api/devices/{id}/uninstall-code` | JWT | Issue a one-time uninstall code |
+| `POST` | `/api/devices/{id}/uninstall-code` | Session | Issue a one-time uninstall code |
 | `POST` | `/api/devices/uninstall` | Device | Redeem an uninstall code |
-| `GET` | `/api/partners` | JWT | List partner accounts (filterable by status) |
+| `GET` | `/api/partners` | Session | List partner accounts (filterable by status) |
 | `PUT` | `/api/partners/{id}/approve` | Super Admin | Approve partner |
 | `PUT` | `/api/partners/{id}/deny` | Super Admin | Deny partner |
 | `PUT` | `/api/partners/{id}/suspend` | Super Admin | Suspend partner |
 | `PUT` | `/api/partners/{id}/activate` | Super Admin | Reactivate partner |
-| `GET` | `/api/unblock-requests` | JWT | List all unblock requests (filterable by status) |
-| `PUT` | `/api/unblock-requests/{id}` | JWT | Approve or deny unblock request |
-| `GET` | `/api/blocklist` | JWT | List blocklist entries (filterable by category) |
+| `GET` | `/api/unblock-requests` | Session | List all unblock requests (filterable by status) |
+| `PUT` | `/api/unblock-requests/{id}` | Session | Approve or deny unblock request |
+| `GET` | `/api/blocklist` | Session | List blocklist entries (filterable by category) |
 | `POST` | `/api/blocklist` | Super Admin | Add blocklist entry |
 | `DELETE` | `/api/blocklist/{id}` | Super Admin | Remove blocklist entry |
 

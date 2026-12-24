@@ -191,7 +191,7 @@ ContentFilter-v2/
 │   ├── test/                           # API tests against a local D1 database
 │   └── src/
 │       ├── index.ts                    # Main router
-│       ├── auth.ts                     # Login, register, JWT, PBKDF2
+│       ├── auth.ts                     # Sign-in, accounts, password hashes
 │       ├── devices.ts                  # Device CRUD, sync, activity logs
 │       ├── policy.ts                   # Turns dashboard settings into what a PC applies
 │       ├── commands.ts                 # Remote console
@@ -249,9 +249,8 @@ npx wrangler deploy                                                    # API and
 On a new installation, make the owner's account once. Set a long random secret, then use it:
 
 ```bash
-npx wrangler secret put JWT_SECRET
 npx wrangler secret put BOOTSTRAP_SECRET
-curl https://<your server>/api/auth/register -H 'Content-Type: application/json' \
+curl https://<your server>/api/auth/register -H 'Content-Type: application/json' -H 'X-Filter-Dashboard: 1' \
   -d '{"name":"...","email":"...","password":"...","bootstrap_secret":"..."}'
 npx wrangler secret delete BOOTSTRAP_SECRET
 ```

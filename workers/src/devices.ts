@@ -1,6 +1,6 @@
 import { Env, Account, Device } from './types';
 import { generateId, queryOne, queryAll, execute } from './db';
-import { adminAuth, deviceAuth, jsonResponse, sha256Hex } from './middleware';
+import { adminAuth, deviceAuth, jsonResponse, ownDevice, pageOf, sha256Hex } from './middleware';
 import { buildPolicy } from './policy';
 import { takeCommands } from './commands';
 import { UPDATE_EVENTS } from './updates';
@@ -76,29 +76,20 @@ export async function createDevice(request: Request, env: Env): Promise<Response
   if (auth instanceof Response) return auth;
   const { account } = auth;
 
-  const body = await request.json<{ device_id: string; name: string; settings?: Record<string, unknown> }>();
-  if (!body.device_id || !body.name) {
-    return jsonResponse({ error: 'device_id and name required' }, 400);
-  }
-
-  const existing = await queryOne<Device>(
-    env.DB,
-    'SELECT id FROM devices WHERE device_id = ?',
-    [body.device_id]
-  );
-  if (existing) {
-    return jsonResponse({ error: 'Device ID already registered' }, 409);
-  }
+  const body = await request.json<{ name: string; settings?: Record<string, unknown> }>();
+  const name = String(body.name ?? '').trim().slice(0, 100);
+  if (!name) return jsonResponse({ error: 'Name required' }, 400);
 
   const id = generateId();
+  const deviceId = randomHex(16);
   const activationKey = randomHex(16);
   await execute(
     env.DB,
     `INSERT INTO devices (id, device_id, name, managed_by, settings, activation_key) VALUES (?, ?, ?, ?, ?, ?)`,
-    [id, body.device_id, body.name, account.id, JSON.stringify(body.settings ?? {}), activationKey]
+    [id, deviceId, name, account.id, JSON.stringify(body.settings ?? {}), activationKey]
   );
 
-  return jsonResponse({ id, device_id: body.device_id, name: body.name, managed_by: account.id, activation_key: activationKey }, 201);
+  return jsonResponse({ id, device_id: deviceId, name, managed_by: account.id, activation_key: activationKey }, 201);
 }
 
 function randomHex(byteCount: number): string {
@@ -147,16 +138,9 @@ export async function activateDevice(request: Request, env: Env): Promise<Respon
 }
 
 export async function getDevice(request: Request, env: Env, deviceId: string): Promise<Response> {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const { account } = auth;
-
-  const device = await queryOne<Device>(env.DB, 'SELECT * FROM devices WHERE id = ?', [deviceId]);
-  if (!device) return jsonResponse({ error: 'Device not found' }, 404);
-
-  if (account.role !== 'super_admin' && device.managed_by !== account.id) {
-    return jsonResponse({ error: 'Access denied' }, 403);
-  }
+  const owned = await ownDevice(request, env, deviceId);
+  if (owned instanceof Response) return owned;
+  const { device } = owned;
 
   const { revision, policy, pause } = await buildPolicy(env, device);
   return jsonResponse({
@@ -171,16 +155,9 @@ export async function getDevice(request: Request, env: Env, deviceId: string): P
 }
 
 export async function updateDevice(request: Request, env: Env, deviceId: string): Promise<Response> {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const { account } = auth;
-
-  const device = await queryOne<Device>(env.DB, 'SELECT * FROM devices WHERE id = ?', [deviceId]);
-  if (!device) return jsonResponse({ error: 'Device not found' }, 404);
-
-  if (account.role !== 'super_admin' && device.managed_by !== account.id) {
-    return jsonResponse({ error: 'Access denied' }, 403);
-  }
+  const owned = await ownDevice(request, env, deviceId);
+  if (owned instanceof Response) return owned;
+  const { account, device } = owned;
 
   const body = await request.json<{
     name?: string;
@@ -240,16 +217,8 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
 }
 
 export async function deleteDevice(request: Request, env: Env, deviceId: string): Promise<Response> {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const { account } = auth;
-
-  const device = await queryOne<Device>(env.DB, 'SELECT * FROM devices WHERE id = ?', [deviceId]);
-  if (!device) return jsonResponse({ error: 'Device not found' }, 404);
-
-  if (account.role !== 'super_admin' && device.managed_by !== account.id) {
-    return jsonResponse({ error: 'Access denied' }, 403);
-  }
+  const owned = await ownDevice(request, env, deviceId);
+  if (owned instanceof Response) return owned;
 
   await execute(env.DB, 'DELETE FROM devices WHERE id = ?', [deviceId]);
   return jsonResponse({ success: true });
@@ -325,9 +294,11 @@ export async function listAllLogs(request: Request, env: Env): Promise<Response>
   const { account } = auth;
 
   const url = new URL(request.url);
-  const limit = Math.min(parseInt(url.searchParams.get('limit') ?? '50', 10), 200);
-  const offset = parseInt(url.searchParams.get('offset') ?? '0', 10);
-  const deviceId = url.searchParams.get('device_id');
+  return findLogs(url, env, account, url.searchParams.get('device_id'));
+}
+
+async function findLogs(url: URL, env: Env, account: Account, deviceId: string | null): Promise<Response> {
+  const { limit, offset } = pageOf(url);
   const eventType = url.searchParams.get('event_type');
 
   let where = '';
@@ -359,34 +330,16 @@ export async function listAllLogs(request: Request, env: Env): Promise<Response>
 
   const logs = await queryAll(
     env.DB,
-    `SELECT a.*, d.name as device_name FROM activity_log a LEFT JOIN devices d ON a.device_id = d.id WHERE 1=1${where} ORDER BY a.created_at DESC LIMIT ? OFFSET ?`,
+    `SELECT a.*, d.name as device_name FROM activity_log a LEFT JOIN devices d ON a.device_id = d.id WHERE 1=1${where} ORDER BY a.created_at DESC, a.id LIMIT ? OFFSET ?`,
     [...params, limit, offset]
   );
 
-  return jsonResponse(logs);
+  const total = await queryOne<{ n: number }>(env.DB, `SELECT COUNT(*) AS n FROM activity_log a WHERE 1=1${where}`, params);
+  return jsonResponse(logs, 200, { 'X-Total-Count': String(total?.n ?? 0) });
 }
 
 export async function getDeviceLogs(request: Request, env: Env, deviceId: string): Promise<Response> {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const { account } = auth;
-
-  const device = await queryOne<Device>(env.DB, 'SELECT * FROM devices WHERE id = ?', [deviceId]);
-  if (!device) return jsonResponse({ error: 'Device not found' }, 404);
-
-  if (account.role !== 'super_admin' && device.managed_by !== account.id) {
-    return jsonResponse({ error: 'Access denied' }, 403);
-  }
-
-  const url = new URL(request.url);
-  const limit = parseInt(url.searchParams.get('limit') ?? '100', 10);
-  const offset = parseInt(url.searchParams.get('offset') ?? '0', 10);
-
-  const logs = await queryAll(
-    env.DB,
-    'SELECT * FROM activity_log WHERE device_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?',
-    [deviceId, limit, offset]
-  );
-
-  return jsonResponse(logs);
+  const owned = await ownDevice(request, env, deviceId);
+  if (owned instanceof Response) return owned;
+  return findLogs(new URL(request.url), env, owned.account, deviceId);
 }

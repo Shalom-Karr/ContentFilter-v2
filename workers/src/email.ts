@@ -83,20 +83,6 @@ export function accountDeniedEmail(name: string): Omit<EmailOptions, 'to'> {
   };
 }
 
-export function deviceEnrolledEmail(name: string, deviceName: string): Omit<EmailOptions, 'to'> {
-  return {
-    subject: `Device "${deviceName}" enrolled`,
-    html: `
-      <div style="font-family: system-ui, sans-serif; max-width: 480px; margin: 0 auto;">
-        <h2>Device Enrolled</h2>
-        <p>Hi ${escHtml(name)},</p>
-        <p>A new device <strong>${escHtml(deviceName)}</strong> has been enrolled on your account and is now being filtered.</p>
-        <p><a href="https://filter.shalomkarr.com/admin/" style="display:inline-block; padding:10px 24px; background:#3b82f6; color:#fff; border-radius:6px; text-decoration:none;">View Dashboard</a></p>
-        <p style="color:#888; font-size:13px;">— ShalomKarr Filter</p>
-      </div>`,
-  };
-}
-
 export function passwordResetEmail(name: string, resetToken: string): Omit<EmailOptions, 'to'> {
   return {
     subject: 'Reset your ShalomKarr Filter password',

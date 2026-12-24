@@ -1,6 +1,9 @@
 import { Env, Account, Device } from './types';
-import { generateId, queryOne, execute } from './db';
-import { adminAuth, jsonResponse } from './middleware';
+import { generateId, execute } from './db';
+import { jsonResponse, ownDevice } from './middleware';
+
+/** Pausing is the only thing a PIN can do. */
+const pinPermissions = (value: unknown) => (Array.isArray(value) && value.includes('pause') ? ['pause'] : []);
 
 const encoder = new TextEncoder();
 
@@ -24,16 +27,8 @@ async function hashPin(pin: string): Promise<string> {
 }
 
 export async function setPin(request: Request, env: Env, deviceId: string): Promise<Response> {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const { account } = auth;
-
-  const device = await queryOne<Device>(env.DB, 'SELECT * FROM devices WHERE id = ?', [deviceId]);
-  if (!device) return jsonResponse({ error: 'Device not found' }, 404);
-
-  if (account.role !== 'super_admin' && device.managed_by !== account.id) {
-    return jsonResponse({ error: 'Access denied' }, 403);
-  }
+  const owned = await ownDevice(request, env, deviceId);
+  if (owned instanceof Response) return owned;
 
   const body = await request.json<{
     pin?: string;
@@ -54,14 +49,16 @@ export async function setPin(request: Request, env: Env, deviceId: string): Prom
   }
 
   if (body.max_pause_minutes !== undefined) {
+    if (!Number.isInteger(body.max_pause_minutes) || body.max_pause_minutes < 0 || body.max_pause_minutes > 1440) {
+      return jsonResponse({ error: 'The longest pause must be 0 to 1440 minutes' }, 400);
+    }
     updates.push('max_pause_minutes = ?');
     params.push(body.max_pause_minutes);
   }
 
   if (body.pin_permissions !== undefined) {
     updates.push('pin_permissions = ?');
-    const perms = typeof body.pin_permissions === 'string' ? body.pin_permissions : JSON.stringify(body.pin_permissions);
-    params.push(perms);
+    params.push(JSON.stringify(pinPermissions(typeof body.pin_permissions === 'string' ? JSON.parse(body.pin_permissions) : body.pin_permissions)));
   }
 
   if (updates.length === 0) {
@@ -74,15 +71,6 @@ export async function setPin(request: Request, env: Env, deviceId: string): Prom
   return jsonResponse({ success: true });
 }
 
-async function ownedDevice(env: Env, account: Account, deviceId: string): Promise<Device | Response> {
-  const device = await queryOne<Device>(env.DB, 'SELECT * FROM devices WHERE id = ?', [deviceId]);
-  if (!device) return jsonResponse({ error: 'Device not found' }, 404);
-  if (account.role !== 'super_admin' && device.managed_by !== account.id) {
-    return jsonResponse({ error: 'Access denied' }, 403);
-  }
-  return device;
-}
-
 async function recordPause(env: Env, device: Device, account: Account, expiresAt: string, cancelled: boolean): Promise<void> {
   await env.DB.batch([
     env.DB.prepare('INSERT INTO device_pauses (id, device_id, expires_at, cancelled, created_by) VALUES (?, ?, ?, ?, ?)')
@@ -93,10 +81,9 @@ async function recordPause(env: Env, device: Device, account: Account, expiresAt
 }
 
 export async function pauseDevice(request: Request, env: Env, deviceId: string): Promise<Response> {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const device = await ownedDevice(env, auth.account, deviceId);
-  if (device instanceof Response) return device;
+  const owned = await ownDevice(request, env, deviceId);
+  if (owned instanceof Response) return owned;
+  const { account, device } = owned;
 
   const { minutes } = await request.json<{ minutes: number }>();
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
@@ -104,16 +91,15 @@ export async function pauseDevice(request: Request, env: Env, deviceId: string):
   }
 
   const expiresAt = new Date(Date.now() + minutes * 60000).toISOString();
-  await recordPause(env, device, auth.account, expiresAt, false);
+  await recordPause(env, device, account, expiresAt, false);
   return jsonResponse({ expires_at: expiresAt }, 201);
 }
 
 export async function resumeDevice(request: Request, env: Env, deviceId: string): Promise<Response> {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const device = await ownedDevice(env, auth.account, deviceId);
-  if (device instanceof Response) return device;
+  const owned = await ownDevice(request, env, deviceId);
+  if (owned instanceof Response) return owned;
+  const { account, device } = owned;
 
-  await recordPause(env, device, auth.account, new Date().toISOString(), true);
+  await recordPause(env, device, account, new Date().toISOString(), true);
   return jsonResponse({ success: true });
 }

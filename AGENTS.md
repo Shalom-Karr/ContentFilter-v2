@@ -42,7 +42,7 @@ One test: `cargo test -p content-filter-agent <name>`, or `node --test --test-na
 
 ## Run the dashboard locally
 
-From the repo root, with `JWT_SECRET=anything` in a `.dev.vars` file (ignored by git):
+From the repo root:
 
 ```bash
 npx --prefix workers wrangler d1 execute shalomkarr-filter --local --file=workers/schema.sql   # once

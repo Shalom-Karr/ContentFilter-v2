@@ -1,27 +1,14 @@
-import { Env, Device } from './types';
-import { generateId, queryOne, execute } from './db';
-import { adminAuth, deviceAuth, jsonResponse } from './middleware';
+import { Env } from './types';
+import { generateId, execute } from './db';
+import { deviceAuth, jsonResponse, ownDevice, randomCode } from './middleware';
 import { checkRateLimit, recordFailedAttempt } from './ratelimit';
 
-function generateCode(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(4));
-  const num = new DataView(bytes.buffer).getUint32(0) % 100000000;
-  return num.toString().padStart(8, '0');
-}
-
 export async function createUninstallCode(request: Request, env: Env, deviceId: string): Promise<Response> {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const { account } = auth;
+  const owned = await ownDevice(request, env, deviceId);
+  if (owned instanceof Response) return owned;
+  const { device } = owned;
 
-  const device = await queryOne<Device>(env.DB, 'SELECT * FROM devices WHERE id = ?', [deviceId]);
-  if (!device) return jsonResponse({ error: 'Device not found' }, 404);
-
-  if (account.role !== 'super_admin' && device.managed_by !== account.id) {
-    return jsonResponse({ error: 'Access denied' }, 403);
-  }
-
-  const code = generateCode();
+  const code = randomCode(8);
   const expiresAt = new Date(Date.now() + 3600000).toISOString();
 
   await env.DB.batch([

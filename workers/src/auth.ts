@@ -1,48 +1,37 @@
-import { Env, Account, JwtPayload } from './types';
+import { Env, Account } from './types';
 import { generateId, queryOne, execute } from './db';
-import { signJwt, jsonResponse, adminAuth, sha256Hex } from './middleware';
+import { jsonResponse, adminAuth, sha256Hex, randomCode, startSession, endOtherSessions } from './middleware';
 import { sendEmail, passwordResetEmail } from './email';
 import { checkRateLimit, recordFailedAttempt, clearRateLimit, countAttempt } from './ratelimit';
 import { logAudit, getClientIp } from './audit';
 
 const encoder = new TextEncoder();
+// Cloudflare allows 100,000 rounds in one call, so each call starts from the result of the one before.
+const ROUNDS_PER_CALL = 100_000;
+const HASH_CALLS = 6;
+
+const toB64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
+
+async function slowHash(password: string, salt: Uint8Array, calls: number): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+  let hash = salt;
+  for (let i = 0; i < calls; i++) {
+    hash = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: hash, iterations: ROUNDS_PER_CALL, hash: 'SHA-256' }, key, 256));
+  }
+  return toB64(hash);
+}
 
 async function hashPassword(password: string): Promise<string> {
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  const keyMaterial = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(password),
-    'PBKDF2',
-    false,
-    ['deriveBits']
-  );
-  const hash = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
-    keyMaterial,
-    256
-  );
-  const saltB64 = btoa(String.fromCharCode(...salt));
-  const hashB64 = btoa(String.fromCharCode(...new Uint8Array(hash)));
-  return `${saltB64}:${hashB64}`;
+  return `${HASH_CALLS}:${toB64(salt)}:${await slowHash(password, salt, HASH_CALLS)}`;
 }
 
+/** Hashes from before 0.5.0 have no first part: they were made with one call. */
+const hashCalls = (stored: string) => (stored.split(':').length === 3 ? Number(stored.split(':')[0]) : 1);
+
 async function verifyPassword(password: string, stored: string): Promise<boolean> {
-  const [saltB64, hashB64] = stored.split(':');
-  const salt = Uint8Array.from(atob(saltB64), c => c.charCodeAt(0));
-  const keyMaterial = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(password),
-    'PBKDF2',
-    false,
-    ['deriveBits']
-  );
-  const hash = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
-    keyMaterial,
-    256
-  );
-  const computedB64 = btoa(String.fromCharCode(...new Uint8Array(hash)));
-  return sameText(computedB64, hashB64);
+  const [salt, hash] = stored.split(':').slice(-2);
+  return sameText(await slowHash(password, Uint8Array.from(atob(salt), c => c.charCodeAt(0)), hashCalls(stored)), hash);
 }
 
 /** Takes the same time wherever the difference is. */
@@ -55,6 +44,7 @@ function sameText(a: string, b: string): boolean {
 const MAX_GUESSES = 5;
 const MAX_CODES_PER_HOUR = 5;
 const MAX_PASSWORDS_PER_HOUR = 30;
+const MAX_OPEN_MAIL_PER_DAY = 50;
 
 type CodeTable = 'email_otps' | 'password_resets';
 interface Code { id: string; code: string; expires_at: string; used: number; challenge_hash?: string | null }
@@ -94,6 +84,17 @@ async function tooManyCodes(env: Env, table: CodeTable, accountId: string, purpo
   return (sent?.n ?? 0) >= MAX_CODES_PER_HOUR;
 }
 
+/** Mail that anyone can ask for, without a password. Kept under the mail service's daily limit, so login codes still go out. */
+async function tooMuchOpenMail(env: Env): Promise<boolean> {
+  const sent = await queryOne<{ n: number }>(
+    env.DB,
+    `SELECT (SELECT COUNT(*) FROM email_otps WHERE purpose = 'verify_email' AND created_at > datetime('now', '-1 day'))
+          + (SELECT COUNT(*) FROM password_resets WHERE created_at > datetime('now', '-1 day')) AS n`
+  );
+  return (sent?.n ?? 0) >= MAX_OPEN_MAIL_PER_DAY;
+}
+
+const mailUsedUp = () => jsonResponse({ error: 'Too many emails were sent today. Try again tomorrow.' }, 429);
 const codesUsedUp = () => jsonResponse({ error: 'Too many codes were sent. Try again in an hour.' }, 429);
 
 export async function login(request: Request, env: Env): Promise<Response> {
@@ -140,6 +141,9 @@ export async function login(request: Request, env: Env): Promise<Response> {
     return jsonResponse({ error: 'Account not active' }, 403);
   }
 
+  if (hashCalls(account.password_hash) < HASH_CALLS) {
+    await execute(env.DB, 'UPDATE accounts SET password_hash = ? WHERE id = ?', [await hashPassword(body.password), account.id]);
+  }
   await clearRateLimit(request, env, 'login', email);
   await execute(env.DB, 'DELETE FROM rate_limits WHERE key = ?', [`password:${account.id}`]);
   const challenge = generateId() + generateId();
@@ -183,6 +187,8 @@ export async function register(request: Request, env: Env): Promise<Response> {
   if (isOwner && !(env.BOOTSTRAP_SECRET && sameText(await sha256Hex(String(body.bootstrap_secret)), await sha256Hex(env.BOOTSTRAP_SECRET)))) {
     return jsonResponse({ error: 'Wrong bootstrap secret' }, 403);
   }
+
+  if (!isOwner && await tooMuchOpenMail(env)) return mailUsedUp();
 
   const id = generateId();
   const passwordHash = await hashPassword(body.password);
@@ -240,21 +246,12 @@ export async function verifyEmail(request: Request, env: Env): Promise<Response>
   await clearRateLimit(request, env, 'verify_email');
   await logAudit(env, 'email_verified', { accountId: account.id, details: `new status: ${newStatus}`, ip: getClientIp(request) });
 
-  const payload: JwtPayload = {
-    sub: account.id,
-    role: account.role,
-    status: newStatus,
-    exp: Math.floor(Date.now() / 1000) + 86400,
-  };
-  const token = await signJwt(payload, env.JWT_SECRET);
-
   return jsonResponse({
-    token,
     account: {
       id: account.id, email: account.email, name: account.name,
       role: account.role, status: newStatus, organization: account.organization,
     },
-  });
+  }, 200, newStatus === 'approved' ? await startSession(env, account.id) : {});
 }
 
 export async function verifyLoginOtp(request: Request, env: Env): Promise<Response> {
@@ -283,21 +280,12 @@ export async function verifyLoginOtp(request: Request, env: Env): Promise<Respon
   await clearRateLimit(request, env, 'verify_login');
   await logAudit(env, 'login_success', { accountId: account.id, ip: getClientIp(request) });
 
-  const payload: JwtPayload = {
-    sub: account.id,
-    role: account.role,
-    status: account.status,
-    exp: Math.floor(Date.now() / 1000) + 86400,
-  };
-  const token = await signJwt(payload, env.JWT_SECRET);
-
   return jsonResponse({
-    token,
     account: {
       id: account.id, email: account.email, name: account.name,
       role: account.role, status: account.status, organization: account.organization,
     },
-  });
+  }, 200, await startSession(env, account.id));
 }
 
 export async function resendOtp(request: Request, env: Env): Promise<Response> {
@@ -320,6 +308,7 @@ export async function resendOtp(request: Request, env: Env): Promise<Response> {
     return jsonResponse({ success: true });
   }
 
+  if (await tooMuchOpenMail(env)) return mailUsedUp();
   if (account?.status !== 'pending_verification') return jsonResponse({ success: true });
   if (!(await sendOtp(env, account.id, account.email, account.name, 'verify_email'))) return codesUsedUp();
   return jsonResponse({ success: true });
@@ -327,7 +316,7 @@ export async function resendOtp(request: Request, env: Env): Promise<Response> {
 
 async function sendOtp(env: Env, accountId: string, email: string, name: string, purpose: string, challengeHash: string | null = null): Promise<boolean> {
   if (await tooManyCodes(env, 'email_otps', accountId, purpose)) return false;
-  const code = generateCode(6);
+  const code = randomCode(6);
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
   await execute(env.DB,
@@ -356,14 +345,6 @@ async function sendOtp(env: Env, accountId: string, email: string, name: string,
   return true;
 }
 
-function generateCode(digits: number): string {
-  const codes = 10 ** digits;
-  let num: number;
-  // The last, incomplete run of numbers would make some codes likelier.
-  do [num] = crypto.getRandomValues(new Uint32Array(1)); while (num >= 2 ** 32 - (2 ** 32 % codes));
-  return (num % codes).toString().padStart(digits, '0');
-}
-
 export async function forgotPassword(request: Request, env: Env): Promise<Response> {
   const rateLimited = await checkRateLimit(request, env, 'forgot_password');
   if (rateLimited) return rateLimited;
@@ -371,13 +352,14 @@ export async function forgotPassword(request: Request, env: Env): Promise<Respon
 
   const body = await request.json<{ email: string }>();
   if (!body.email) return jsonResponse({ error: 'Email required' }, 400);
+  if (await tooMuchOpenMail(env)) return mailUsedUp();
 
   const account = await queryOne<Account>(
     env.DB, 'SELECT * FROM accounts WHERE email = ?', [body.email.toLowerCase()]
   );
   if (!account || await tooManyCodes(env, 'password_resets', account.id)) return jsonResponse({ success: true });
 
-  const code = generateCode(8);
+  const code = randomCode(8);
 
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
@@ -414,6 +396,7 @@ export async function resetPassword(request: Request, env: Env): Promise<Respons
 
   const newHash = await hashPassword(body.password);
   await execute(env.DB, 'UPDATE accounts SET password_hash = ? WHERE id = ?', [newHash, account.id]);
+  await endOtherSessions(request, env, account.id);
   await logAudit(env, 'password_reset', { accountId: account.id, ip: getClientIp(request) });
 
   return jsonResponse({ success: true });
@@ -437,12 +420,13 @@ export async function changePassword(request: Request, env: Env): Promise<Respon
 
   const newHash = await hashPassword(body.new_password);
   await execute(env.DB, 'UPDATE accounts SET password_hash = ? WHERE id = ?', [newHash, account.id]);
+  await endOtherSessions(request, env, account.id);
 
   return jsonResponse({ success: true });
 }
 
 export async function getProfile(request: Request, env: Env): Promise<Response> {
-  const auth = await adminAuth(request, env);
+  const auth = await adminAuth(request, env, true);
   if (auth instanceof Response) return auth;
   const { account } = auth;
 

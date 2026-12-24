@@ -19,13 +19,13 @@ export async function listPartners(request: Request, env: Env): Promise<Response
   if (status) {
     partners = await queryAll<Account>(
       env.DB,
-      "SELECT id, email, name, role, status, organization, application_reason, created_at, reviewed_at FROM accounts WHERE role = 'it_partner' AND status = ? ORDER BY created_at DESC",
+      "SELECT id, email, name, role, status, organization, application_reason, created_at, reviewed_at, (SELECT COUNT(*) FROM devices WHERE managed_by = accounts.id) AS device_count FROM accounts WHERE role = 'it_partner' AND status = ? ORDER BY created_at DESC",
       [status]
     );
   } else {
     partners = await queryAll<Account>(
       env.DB,
-      "SELECT id, email, name, role, status, organization, application_reason, created_at, reviewed_at FROM accounts WHERE role = 'it_partner' ORDER BY created_at DESC"
+      "SELECT id, email, name, role, status, organization, application_reason, created_at, reviewed_at, (SELECT COUNT(*) FROM devices WHERE managed_by = accounts.id) AS device_count FROM accounts WHERE role = 'it_partner' ORDER BY created_at DESC"
     );
   }
 

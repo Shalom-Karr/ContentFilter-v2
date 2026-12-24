@@ -1,5 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { pbkdf2Sync } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
@@ -12,9 +13,9 @@ let mf, db, people = 0;
 async function call(path, body, ip = `203.0.113.${Math.floor(Math.random() * 1e9)}`) {
   const res = await mf.dispatchFetch(`http://filter.test/api/auth/${path}`, {
     method: 'POST', body: JSON.stringify(body),
-    headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip },
+    headers: { 'Content-Type': 'application/json', 'X-Filter-Dashboard': '1', 'CF-Connecting-IP': ip },
   });
-  return { status: res.status, body: await res.json() };
+  return { status: res.status, body: await res.json(), cookie: res.headers.get('set-cookie') };
 }
 
 async function person(status = 'approved') {
@@ -36,7 +37,7 @@ before(async () => {
   });
   mf = new Miniflare({
     modules: true, script: out.outputFiles[0].text, compatibilityDate: '2024-09-23',
-    bindings: { JWT_SECRET: 'test-secret', BOOTSTRAP_SECRET: 'set at deploy time' }, d1Databases: ['DB'],
+    bindings: { BOOTSTRAP_SECRET: 'set at deploy time' }, d1Databases: ['DB'],
   });
   db = await mf.getD1Database('DB');
   for (const file of ['schema.sql', ...readdirSync(new URL('migrations/', root)).sort().map(f => `migrations/${f}`)]) {
@@ -53,7 +54,7 @@ test('signing in needs the password and then the code, once', async () => {
   assert.deepEqual(await codes('email_otps', id, 'login'), []);
   const { challenge } = (await call('login', { email, password: PASSWORD })).body;
   const [code] = await codes('email_otps', id, 'login');
-  assert.ok((await call('verify-login-otp', { email, code, challenge })).body.token);
+  assert.match((await call('verify-login-otp', { email, code, challenge })).cookie, /^__Host-session=[0-9a-f]{64}; Max-Age=86400; Path=\/; HttpOnly; Secure; SameSite=Strict$/);
   assert.equal((await call('verify-login-otp', { email, code, challenge })).status, 401);
 });
 
@@ -130,7 +131,7 @@ test('new codes run out, and only the newest one works', async () => {
 });
 
 test('a server error does not show its details', async () => {
-  const res = await mf.dispatchFetch('http://filter.test/api/auth/login', { method: 'POST', body: '{broken' });
+  const res = await mf.dispatchFetch('http://filter.test/api/auth/login', { method: 'POST', headers: { 'X-Filter-Dashboard': '1' }, body: '{broken' });
   assert.equal(res.status, 500);
   assert.deepEqual(await res.json(), { error: 'Something went wrong on the server' });
 });
@@ -160,4 +161,79 @@ test('only the deploy secret makes an owner, and only one', async () => {
   const race = await Promise.all([2, 3, 4, 5].map(n => owner(n, 'set at deploy time')));
   assert.deepEqual(race.map(r => r.status).sort(), [201, 409, 409, 409]);
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM accounts WHERE role = 'super_admin'").first()).n, 1);
+});
+
+/** A request with a browser's cookie. */
+const browse = async (cookie, method, path, headers = { 'X-Filter-Dashboard': '1' }, body) => {
+  const res = await mf.dispatchFetch(`http://filter.test/api/${path}`, {
+    method, headers: { ...(cookie && { Cookie: cookie.split(';')[0] }), ...headers }, body: body && JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json(), headers: res.headers };
+};
+
+async function signIn({ id, email }, password = PASSWORD) {
+  const { challenge } = (await call('login', { email, password })).body;
+  const [code] = await codes('email_otps', id, 'login');
+  return (await call('verify-login-otp', { email, code, challenge })).cookie;
+}
+
+test('a session ends when signing out, and with a new password everywhere else', async () => {
+  const who = await person();
+  const [here, there] = [await signIn(who), await signIn(who)];
+  assert.equal((await browse(here, 'GET', 'account/profile')).body.email, who.email);
+  await browse(there, 'POST', 'auth/logout');
+  assert.equal((await browse(there, 'GET', 'account/profile')).status, 401);
+
+  const third = await signIn(who);
+  assert.equal((await browse(here, 'POST', 'account/change-password', undefined, { current_password: PASSWORD, new_password: 'second password' })).status, 200);
+  assert.deepEqual([(await browse(here, 'GET', 'account/profile')).status, (await browse(third, 'GET', 'account/profile')).status], [200, 401]);
+
+  await call('forgot-password', { email: who.email });
+  const [code] = await codes('password_resets', who.id);
+  await call('reset-password', { email: who.email, code, password: 'third password' });
+  assert.equal((await browse(here, 'GET', 'account/profile')).status, 401);
+
+  const old = await signIn(who, 'third password');
+  await db.prepare("UPDATE sessions SET expires_at = datetime('now', '-1 second') WHERE account_id = ?").bind(who.id).run();
+  assert.equal((await browse(old, 'GET', 'account/profile')).status, 401);
+});
+
+test('another site cannot use a manager\'s session', async () => {
+  const cookie = await signIn(await person());
+  const add = headers => browse(cookie, 'POST', 'devices', headers, { name: 'Study PC' });
+  assert.equal((await add({})).status, 403);
+  assert.equal((await add({ 'X-Filter-Dashboard': '1', Origin: 'https://evil.example' })).status, 403);
+  assert.equal((await add({ 'X-Filter-Dashboard': '1', Origin: 'http://filter.test' })).status, 201);
+  assert.equal((await browse(null, 'POST', 'auth/login', { Origin: 'https://evil.example' }, {})).status, 403);
+  const seen = await browse(cookie, 'GET', 'devices');
+  assert.equal(seen.headers.get('access-control-allow-origin'), null);
+  assert.match(seen.headers.get('content-security-policy'), /script-src 'self';/);
+});
+
+test('an account waiting for approval sees its own status and nothing else', async () => {
+  const cookie = await signIn(await person('pending'));
+  assert.equal((await browse(cookie, 'GET', 'account/profile')).body.status, 'pending');
+  assert.equal((await browse(cookie, 'GET', 'devices')).status, 403);
+});
+
+test('an old password hash still works and is made stronger at sign-in', async () => {
+  const { id, email } = await person();
+  const stored = () => db.prepare('SELECT password_hash AS h FROM accounts WHERE id = ?').bind(id).first('h');
+  assert.match(await stored(), /^6:/);
+  const salt = Buffer.alloc(16, 7);
+  await db.prepare('UPDATE accounts SET password_hash = ? WHERE id = ?')
+    .bind(`${salt.toString('base64')}:${pbkdf2Sync('old password', salt, 100000, 32, 'sha256').toString('base64')}`, id).run();
+  assert.equal((await call('login', { email, password: 'wrong password' })).status, 401);
+  assert.equal((await call('login', { email, password: 'old password' })).status, 200);
+  assert.match(await stored(), /^6:/);
+  assert.equal((await call('login', { email, password: 'old password' })).status, 200);
+});
+
+test('strangers cannot use up the day\'s emails, and signing in still works', async () => {
+  const { id, email } = await person();
+  for (let i = 0; i < 50; i++) await db.prepare("INSERT INTO email_otps (id, account_id, code, purpose, expires_at) VALUES (?, ?, '000000', 'verify_email', '2000-01-01')").bind(`flood${i}`, id).run();
+  assert.equal((await call('forgot-password', { email })).status, 429);
+  assert.equal((await call('register', { email: 'late@example.test', password: PASSWORD, name: 'Blake Rivera' })).status, 429);
+  assert.equal((await call('login', { email, password: PASSWORD })).status, 200);
+  await db.prepare("DELETE FROM email_otps WHERE id LIKE 'flood%'").run();
 });

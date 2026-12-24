@@ -1,6 +1,6 @@
-import { Env, Account, Device, BlocklistEntry, UnblockRequest } from './types';
+import { Env, Device, BlocklistEntry, UnblockRequest } from './types';
 import { generateId, queryOne, queryAll, execute } from './db';
-import { adminAuth, deviceAuth, roleGuard, jsonResponse } from './middleware';
+import { adminAuth, deviceAuth, roleGuard, jsonResponse, ownDevice, pageOf } from './middleware';
 import { normalizeDomain } from './policy';
 
 export async function listBlocklist(request: Request, env: Env): Promise<Response> {
@@ -102,16 +102,8 @@ export async function createUnblockRequest(request: Request, env: Env): Promise<
 }
 
 export async function getDeviceUnblockRequests(request: Request, env: Env, deviceId: string): Promise<Response> {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const { account } = auth;
-
-  const device = await queryOne<Device>(env.DB, 'SELECT * FROM devices WHERE id = ?', [deviceId]);
-  if (!device) return jsonResponse({ error: 'Device not found' }, 404);
-
-  if (account.role !== 'super_admin' && device.managed_by !== account.id) {
-    return jsonResponse({ error: 'Access denied' }, 403);
-  }
+  const owned = await ownDevice(request, env, deviceId);
+  if (owned instanceof Response) return owned;
 
   const requests = await queryAll<UnblockRequest>(
     env.DB,
@@ -129,8 +121,7 @@ export async function listAllUnblockRequests(request: Request, env: Env): Promis
 
   const url = new URL(request.url);
   const status = url.searchParams.get('status');
-  const limit = Math.min(parseInt(url.searchParams.get('limit') ?? '50', 10), 200);
-  const offset = parseInt(url.searchParams.get('offset') ?? '0', 10);
+  const { limit, offset } = pageOf(url);
 
   let where = '';
   const params: unknown[] = [];

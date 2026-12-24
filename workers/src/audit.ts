@@ -1,6 +1,6 @@
 import { Env } from './types';
 import { generateId, queryAll, execute } from './db';
-import { adminAuth, jsonResponse } from './middleware';
+import { adminAuth, jsonResponse, pageOf } from './middleware';
 
 export async function logAudit(
   env: Env,
@@ -29,8 +29,7 @@ export async function listAuditLogs(request: Request, env: Env): Promise<Respons
   }
 
   const url = new URL(request.url);
-  const limit = Math.min(parseInt(url.searchParams.get('limit') ?? '50'), 200);
-  const offset = parseInt(url.searchParams.get('offset') ?? '0');
+  const { limit, offset } = pageOf(url);
   const action = url.searchParams.get('action');
   const accountId = url.searchParams.get('account_id');
 

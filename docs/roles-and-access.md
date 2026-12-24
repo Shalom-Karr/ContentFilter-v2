@@ -86,7 +86,7 @@ The Super Admin's own account is made with the secret set when the server was de
 1. Person enters email + password
 2. If valid → 6-digit OTP sent to email
 3. Person enters OTP code
-4. JWT issued (HS256, 24h expiry)
+4. The browser gets a session cookie for 24 hours
 ```
 
 ## Account Statuses
@@ -111,13 +111,14 @@ See `workers/schema.sql`, the later changes in `workers/migrations/`, and the ov
 POST   /api/auth/register              — Create account (pending_verification)
 POST   /api/auth/login                 — Password check → sends OTP
 POST   /api/auth/verify-email          — Verify the email code → waits for approval
-POST   /api/auth/verify-login-otp      — Verify login OTP → JWT
+POST   /api/auth/verify-login-otp      — Verify login OTP → session cookie
+POST   /api/auth/logout                — End the session
 POST   /api/auth/resend-otp            — Send a new code
 POST   /api/auth/forgot-password       — Send password reset code
 POST   /api/auth/reset-password        — Reset password with code
 ```
 
-### Account (JWT required)
+### Account (signed in)
 
 ```
 GET    /api/account/profile             — Get own profile
@@ -135,7 +136,7 @@ PUT    /api/partners/:id/suspend        — Suspend active partner
 PUT    /api/partners/:id/activate       — Reactivate suspended partner
 ```
 
-### Device Management (JWT required, RLS-filtered)
+### Device Management (signed in, own devices only)
 
 ```
 GET    /api/devices                     — List own devices (admin sees all)
