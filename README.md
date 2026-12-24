@@ -13,7 +13,19 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 
 ## Videos
 
-Short films with sound: [for the person at the PC](docs/videos/1-user.mp4) (80 s), [for the IT partner](docs/videos/2-it-partner.mp4) (90 s) and [for the owner](docs/videos/3-admin.mp4) (69 s). People, PCs and numbers in them are made up. They were made shortly before 0.5.0 was finished, so the presets, the categories and the page of a PC look a little different now.
+People, PCs and numbers in these short films are made up. They were made shortly before 0.5.0 was finished, so the presets, the categories and the page of a PC look a little different now.
+
+**For the person at the PC** (80 s, [file](docs/videos/1-user.mp4))
+
+https://github.com/user-attachments/assets/82b9d2f8-0587-4f5d-a3c0-d81ca1c745c7
+
+**For the IT partner** (90 s, [file](docs/videos/2-it-partner.mp4))
+
+https://github.com/user-attachments/assets/92a83595-b5b6-4a59-a22f-a7dda334b9c9
+
+**For the owner** (69 s, [file](docs/videos/3-admin.mp4))
+
+https://github.com/user-attachments/assets/478d58ba-b7c2-4224-b575-38cc358abcfb
 
 ## Features
 
