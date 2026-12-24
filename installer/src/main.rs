@@ -858,7 +858,7 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<(), String> {
     }
     next(hwnd_raw);
 
-    for name in ["ContentFilterAgent", "ContentFilterWatchdog"] {
+    for name in ["ContentFilterAgent", "ContentFilterWatchdog", update::RESUME_SERVICE] {
         let _ = hidden_command("sc").args(["delete", name]).output();
     }
     next(hwnd_raw);
@@ -1423,6 +1423,9 @@ fn main() {
         if flag == "/apply-update" {
             return update::run(version);
         }
+    }
+    if args == ["/finish-update"] {
+        return update::run_resume_service();
     }
     if !is_elevated() {
         relaunch_as_admin();

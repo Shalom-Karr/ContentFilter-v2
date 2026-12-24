@@ -17,6 +17,8 @@ const DOWNLOAD_BASE: &str = match option_env!("FILTER_DOWNLOADS") {
     None => "https://github.com/Shalom-Karr/ContentFilter-v2/releases/latest/download",
 };
 const FOLDER: &str = r"C:\ProgramData\ContentFilter\update";
+/// Setup removes it when the update is finished or undone. Until then it needs the files in FOLDER.
+const JOURNAL_FILE: &str = r"C:\ProgramData\ContentFilter\update\journal.json";
 /// Written by setup when it finishes, and read here by whichever version is then running.
 const RESULT_FILE: &str = r"C:\ProgramData\ContentFilter\update-result.json";
 const FIRST_CHECK: Duration = Duration::from_secs(5 * 60);
@@ -54,11 +56,18 @@ fn last_outcome() -> Option<Outcome> {
     serde_json::from_slice(&std::fs::read(RESULT_FILE).ok()?).ok()
 }
 
+fn is_unfinished() -> bool {
+    Path::new(JOURNAL_FILE).exists()
+}
+
 /// Tells the dashboard once how the last update went.
 fn report_last_outcome() {
     let marker = Path::new(FOLDER).join("unreported");
     if !marker.exists() {
         return;
+    }
+    if is_unfinished() {
+        return report("update_failed", "The update is not finished. It goes on when the PC starts again");
     }
     match last_outcome() {
         Some(Outcome { version, error: None }) => report("updated", &format!("Now on version {version}")),
@@ -101,6 +110,9 @@ async fn check(client: &reqwest::Client, asked: bool) -> Result<bool, Problem> {
         return Ok(false);
     }
 
+    if is_unfinished() {
+        return Err(Problem::Failed("The last update is not finished. Restart the PC".to_string()));
+    }
     let folder = Path::new(FOLDER);
     let _ = std::fs::remove_dir_all(folder);
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
@@ -135,6 +147,11 @@ async fn follow(shared: &SharedConfig) {
     let mut next = tokio::time::Instant::now() + FIRST_CHECK;
     // Setup is still watching this version, and writes its result within two minutes.
     tokio::time::sleep(Duration::from_secs(150)).await;
+    // After a power loss it takes longer.
+    let waited = tokio::time::Instant::now();
+    while is_unfinished() && waited.elapsed() < INSTALL_TIME {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
     report_last_outcome();
     loop {
         let asked = tokio::select! {

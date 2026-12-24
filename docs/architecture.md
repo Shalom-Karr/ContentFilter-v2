@@ -837,7 +837,18 @@ A release is the four programs plus `update.json` (version and SHA-384 of each f
 4. Setup keeps the old programs and puts the new files in place while the filter still runs. Only then does it restart the service. The agent hands its list of allowed addresses to the new version, so open calls and downloads are not cut.
 5. The new version has 90 seconds to answer with its version and download through its own DNS and firewall, twice, 15 seconds apart. Otherwise the old programs come back and the dashboard shows `update_failed`. That version is not tried again for a day.
 
-New site names cannot be looked up while the service restarts. If the PC loses power during a failed update, the old programs are not put back by themselves.
+New site names cannot be looked up while the service restarts.
+
+**Power loss during an update** (`installer/src/update.rs`). Before the first file is replaced, setup keeps the old programs, registers a Windows service named `ContentFilterUpdate`, and writes `update\journal.json` in the data folder. Everything is written through to the disk first. The service is a copy of the setup program that is running, so it does not depend on the new agent or watchdog. If the PC restarts before the update is finished, Windows starts the service, which reads the journal:
+
+| The power failed while | At the next start |
+|---|---|
+| replacing files (old and new may be mixed) | The old programs come back |
+| checking the new version | The same check runs once more, for up to 5 minutes because the network may be slow. If it fails, or the PC goes down again, the old programs come back |
+| going back | The old programs are put back again from the start |
+| the result was already saved | Only the leftovers are removed |
+
+After 5 starts without a result it gives up, leaves the files as they are and reports the update as failed. The service and the journal are removed when the update is finished or undone. The agent does not start another update while the journal exists. The service does not run in Safe Mode, so there it waits for the next normal start.
 
 Setup makes the same signature and file checks before it installs anything.
 

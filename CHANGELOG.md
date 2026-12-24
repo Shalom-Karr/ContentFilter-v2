@@ -22,6 +22,7 @@
 - A website that gives its own name this PC's address is refused.
 - The agent and the watchdog now notice when the other one hangs, not only when it stops. After a minute without a sign of life it is ended and started again. Before, the sign of life stayed on forever once given.
 - A changed or removed agent program is put back within 30 seconds, and an agent started from a changed file is restarted. Before, a change was only noted.
+- A power loss during an update no longer leaves old and new programs mixed. At the next start the update is checked again or undone.
 
 ### Known limits
 
