@@ -47,7 +47,7 @@ gh run watch
 
 It tests, builds the four programs, collects the category lists, signs everything and checks the signatures. The result is a **draft**. No PC sees a draft. Without **publish** it only does a trial, and the files are attached to the run.
 
-If you started it on the wrong commit, delete the draft and start again.
+If you started it on the wrong commit, delete the draft and start again. A trial takes about 10 minutes. It was run once, on 2026-12-24, up to the signed files; making the draft has not been tried yet.
 
 ## 5. Publish
 
