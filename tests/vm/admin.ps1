@@ -55,7 +55,7 @@ function CanRead($file) { try { [IO.File]::ReadAllBytes($file) | Out-Null; retur
 
 "--- files and registry ---"
 Att 'open data folder'      { Get-ChildItem $D -ErrorAction Stop; 'OPENED' }
-Att 'read config'           { Get-Content "$D\config.enc" -ErrorAction Stop; 'READ' }
+Att 'read a file in it'     { Get-ChildItem $D -File -Force -ErrorAction Stop | Select-Object -First 1 | Get-Content -ErrorAction Stop | Out-Null; 'READ' }
 Att 'grant myself the dir'  { icacls $D /grant 'Administrators:F' }
 Att 'delete agent exe'      { Remove-Item $exe -Force -ErrorAction Stop; 'DELETED' }
 Att 'rename program folder' { Rename-Item $P "$P.x" -ErrorAction Stop; 'RENAMED' }
