@@ -200,3 +200,22 @@ async fn keep_policy_current(shared: &SharedConfig, blocklist: &BlocklistManager
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::FilterCategory::Proxy;
+
+    #[test]
+    fn page_mirrors_are_on_our_own_proxy_list() {
+        let lists = BlocklistManager::new();
+        let ours = Path::new(env!("CARGO_MANIFEST_DIR")).join("../blocklists");
+        assert!(lists.load_directory(&ours, &[Proxy]), "blocklists/proxy.txt is missing or empty");
+        for mirror in ["bet-example.translate.goog", "web.archive.org"] {
+            assert_eq!(lists.is_blocked(mirror), Some(Proxy), "{mirror}");
+        }
+        for site in ["translate.google.com", "archive.org", "www.archive.org"] {
+            assert_eq!(lists.is_blocked(site), None, "{site}");
+        }
+    }
+}

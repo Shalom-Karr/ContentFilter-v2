@@ -174,13 +174,15 @@ Allowed queries are forwarded in this order:
 
 The network's own server is there for hotels, schools and sign-in pages that block all others. Our category lists still apply to its answers.
 
+**Names only the network knows:** when the public servers say a name does not exist, the network's own (DHCP) servers are asked too, for at most 0.3 seconds. The answer counts only if every address in it is private (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7) and it does not lead to a blocked name. Otherwise whoever controls the router could give a made-up name a blocked site's address. `wpad` is never accepted, because browsers look for a proxy under that name. With "Allowed sites only", such names must be on the allowed list. A DNS server typed in by hand is not used.
+
 The filter's own downloads (updates and category lists) are looked up the same way but skip the PC's own rules, so "Allowed sites only", no-internet hours or a block on GitHub cannot stop updates.
 
 ---
 
 ### Safe search
 
-`agent/src/dns/safesearch.rs` answers lookups for Google (all country sites), Bing, DuckDuckGo and YouTube with the address of their own safe version, for example `forcesafesearch.google.com`. YouTube uses the moderate setting. Other search engines are not covered.
+`agent/src/dns/safesearch.rs` answers lookups for Google and Yandex (all country sites), Bing, DuckDuckGo, Brave Search and YouTube with the address of their own safe version, for example `forcesafesearch.google.com`. YouTube uses the moderate setting. Startpage lookups go to `safe.startpage.com` too, but it is not confirmed that this hides explicit results. Other search engines are not covered.
 
 ### Upstream DNS
 

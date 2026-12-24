@@ -26,6 +26,12 @@
 - **Ended by force.** The manager sees when someone ends the filter on a PC, and gets an alert on the dashboard after three times within five minutes.
 - **Presets** for a child, teen, adult or work PC, when adding a PC or later. They fill in the categories, safe search, allowed sites and no-internet hours, and show every setting before it is saved. The child preset opens only a list of learning sites, which you can change.
 
+### Names and search (tested with local servers, not yet in a VM)
+
+- Names that only your own network knows, such as an office server or a printer, now open. The filter asks the network's DNS server when the public ones do not know a name, and accepts only addresses inside the network.
+- Google Translate's page proxy and the Wayback Machine are on the VPNs and proxies list. They show other sites' pages.
+- Safe search also covers Brave Search and Yandex. Startpage is sent to its safe address, but it is not confirmed that this hides explicit results.
+
 ### Fixed after the outside review (60 findings)
 
 **Dashboard**

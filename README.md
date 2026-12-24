@@ -7,11 +7,13 @@
 
 Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv4+IPv6), process monitoring, browser policy enforcement, PIN-based pause system, and a tamper-resistant watchdog. Admin dashboard at **filter.shalomkarr.com/admin**.
 
+> **The filtering categories are a demo for now.** The category lists (Adult, Gambling, Social media and the rest) come from public sources and are there to show how the filter works. They miss many sites, and they block or label some sites wrongly. In an outside test of v0.4.0, the gambling list matched only 8 of 37 licensed New Jersey gambling sites, and Google Analytics was listed as adult and as gambling. Do not rely on the categories to protect anyone yet, and do not judge a person by a category in the log. Better lists come later. Sites you block or allow yourself do not depend on these lists.
+
 ---
 
 ## Features
 
-- **DNS Filtering** — Local resolver on 127.0.0.1:53 and [::1]:53, enforced on every connected network, with category-based blocklists; pause-aware (bypasses blocklist during PIN pause)
+- **DNS Filtering** — Local resolver on 127.0.0.1:53 and [::1]:53, enforced on every connected network, with category-based blocklists (a demo for now, see above); pause-aware (bypasses blocklist during PIN pause)
 - **WFP Network Blocking** — IPv4 AND IPv6 filters blocking VPN, Tor, known DoH servers, DoT, SSH tunnels, SOCKS, HTTP/Squid proxies, Cloudflare WARP
 - **Browser Policy Enforcement** — Registry policies disable built-in DoH in Chrome, Edge, Firefox, Brave, Vivaldi, Opera, and Zen; put back when they change
 - **Process Monitoring** — Closes VPN, Tor and proxy programs, and the apps blocked in the dashboard, within seconds. Recognises them by file name, the original name inside the file, the company that signed them, or install folder, so renaming is not enough
@@ -26,7 +28,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Watch-Only Mode** — Off by default. One switch per PC in the dashboard, for the manager only. Blocks nothing and lists what would have been blocked; the dashboard, status page and tray say the PC is not protected. Ends by itself after 10 minutes without our server
 - **Report a Problem** — On the block page, status page and tray. Kept on the PC until the internet is back. Email and street addresses, phone numbers and names used on the PC are removed before sending; other names the person types are not recognised
 - **Presets** — Child, Teen, Adult and Work fill in the categories, safe search, allowed sites and no-internet hours. Child opens only learning sites. Every setting is shown before it is saved
-- **Safe Search** — On by default for Google, Bing, DuckDuckGo and YouTube (moderate), enforced through DNS
+- **Safe Search** — On by default for Google, Bing, DuckDuckGo, Brave Search, Yandex and YouTube (moderate), enforced through DNS
 - **No-Internet Hours** — Days and times without internet; whitelisted sites still open, unless only allowed sites are open at all. Uses the manager's time zone, not the PC's
 - **Blocked Apps** — Programs named in the dashboard are closed whenever they are opened, without a restart
 - **Config Sync + Log Upload** — Pulls the latest settings every 30 seconds and uploads activity logs every minute; keeps logs until the internet is back

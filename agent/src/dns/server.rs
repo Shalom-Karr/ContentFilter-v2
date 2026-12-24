@@ -1,4 +1,5 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,7 +15,10 @@ const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(4);
 /// How long to wait before also asking the next server.
 const PATIENCE: Duration = Duration::from_millis(700);
 const AVOID_SILENT: Duration = Duration::from_secs(30);
+/// How long a name that does not exist may take longer, to ask the network's own server too.
+const NETWORK_PATIENCE: Duration = Duration::from_millis(300);
 const RCODE_SERVFAIL: u8 = 2;
+const RCODE_NO_SUCH_NAME: u8 = 3;
 const RCODE_REFUSED: u8 = 5;
 
 const fn server(a: u8, b: u8, c: u8, d: u8) -> SocketAddr {
@@ -31,7 +35,10 @@ const MAX_DNS_PACKET: usize = 4096;
 
 const DNS_HEADER_LEN: usize = 12;
 const DNS_TYPE_A: u16 = 1;
+const DNS_TYPE_CNAME: u16 = 5;
 const DNS_TYPE_AAAA: u16 = 28;
+const DNS_TYPE_SVCB: u16 = 64;
+const DNS_TYPE_HTTPS: u16 = 65;
 const DNS_CLASS_IN: u16 = 1;
 
 pub struct DnsServer {
@@ -242,6 +249,19 @@ async fn handle_query(
     primary: SocketAddr,
     secondary: SocketAddr,
 ) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+    let network: Vec<_> = netcfg::network_servers().iter().map(|ip| SocketAddr::new((*ip).into(), 53)).collect();
+    answer_query(packet, blocklist, blocked_cache, pause, primary, secondary, &network).await
+}
+
+async fn answer_query(
+    packet: &[u8],
+    blocklist: &BlocklistManager,
+    blocked_cache: &BlockedDomainCache,
+    pause: &PauseManager,
+    primary: SocketAddr,
+    secondary: SocketAddr,
+    network: &[SocketAddr],
+) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
     if packet.len() < DNS_HEADER_LEN {
         return Err("Packet too short".into());
     }
@@ -274,7 +294,7 @@ async fn handle_query(
         PLAIN_UPSTREAM.to_vec()
     };
     // Some hotels, schools and sign-in pages allow only their own server. Our lists still apply to its answers.
-    upstream.extend(netcfg::network_servers().iter().map(|ip| SocketAddr::new((*ip).into(), 53)));
+    upstream.extend(network);
     if !lifted {
         if let Some(category) = blocklist.is_blocked(&domain) {
             info!(domain = %domain, category = ?category, "Blocked");
@@ -299,7 +319,19 @@ async fn handle_query(
     }
 
     debug!(domain = %domain, "Forwarding upstream");
-    let response = forward_upstream(packet, &upstream).await;
+    let mut response = forward_upstream(packet, &upstream).await;
+    if response[3] & 0x0F == RCODE_NO_SUCH_NAME && !finds_a_proxy(&domain) {
+        // With only allowed sites open, or at night, every other name counts as blocked. That is about
+        // the name that was asked, which has passed, and not about where it leads.
+        let blocked = |name: &str| {
+            use crate::config::FilterCategory::{NotListed, OffHours};
+            !lifted && blocklist.is_blocked(name).is_some_and(|c| !matches!(c, NotListed | OffHours))
+        };
+        if let Some(reply) = ask_network(packet, network, blocked).await {
+            debug!(domain = %domain, "Known only to the network's own server");
+            response = reply;
+        }
+    }
     let addresses = answer_addresses(&response);
     if names_this_pc(&addresses) {
         warn!(domain = %domain, "Refused an answer that points at this PC");
@@ -307,7 +339,7 @@ async fn handle_query(
     }
     // Blocking can come back while the answer was on its way.
     if watching && !blocklist.is_watching() {
-        return Box::pin(handle_query(packet, blocklist, blocked_cache, pause, primary, secondary)).await;
+        return Box::pin(answer_query(packet, blocklist, blocked_cache, pause, primary, secondary, network)).await;
     }
     crate::wfp::gate::allow(&domain, &addresses);
     Ok(response)
@@ -316,6 +348,57 @@ async fn handle_query(
 /// A website could otherwise give its own name this PC's address and talk to the pages we serve here.
 fn names_this_pc(addresses: &[IpAddr]) -> bool {
     addresses.iter().any(|ip| ip.to_canonical().is_loopback())
+}
+
+/// Browsers look for a proxy server under this name, and nobody here should be able to give them one.
+fn finds_a_proxy(domain: &str) -> bool {
+    domain.split('.').next().is_some_and(|first| first.eq_ignore_ascii_case("wpad"))
+}
+
+/// Asks the network's own servers for a name the public ones do not know, such as a printer or an office
+/// server. Whoever controls the router controls these answers, so none may lead out of the network:
+/// our firewall opens every address we hand out.
+async fn ask_network(query: &[u8], servers: &[SocketAddr], blocked: impl Fn(&str) -> bool) -> Option<Vec<u8>> {
+    let mut asks = tokio::task::JoinSet::new();
+    for &server in servers {
+        let query = query.to_vec();
+        asks.spawn(async move { ask(&query, server).await });
+    }
+    let deadline = tokio::time::Instant::now() + NETWORK_PATIENCE;
+    let mut empty = None;
+    while let Ok(Some(done)) = tokio::time::timeout_at(deadline, asks.join_next()).await {
+        let Ok(Ok(reply)) = done else { continue };
+        if !stays_in_the_network(&reply, &blocked) {
+            continue;
+        }
+        if reply[6..8] != [0, 0] {
+            return Some(reply);
+        }
+        // The name exists without this type of record. Another network may still know more.
+        empty = Some(reply);
+    }
+    empty
+}
+
+fn stays_in_the_network(reply: &[u8], blocked: impl Fn(&str) -> bool) -> bool {
+    let count = (6..12).step_by(2).map(|n| u16::from_be_bytes([reply[n], reply[n + 1]]) as usize).sum();
+    let records = records(reply, count);
+    reply[3] & 0x0F == 0
+        && records.len() == count
+        && records.into_iter().all(|(kind, data)| match kind {
+            DNS_TYPE_A | DNS_TYPE_AAAA => address(kind, &reply[data]).is_some_and(is_private),
+            DNS_TYPE_CNAME => read_domain_name(reply, data.start).is_ok_and(|(name, _)| !blocked(&name)),
+            // These can carry addresses too.
+            DNS_TYPE_SVCB | DNS_TYPE_HTTPS => false,
+            _ => true,
+        })
+}
+
+fn is_private(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => ip.is_private() || (ip.octets()[0] == 100 && ip.octets()[1] & 0xC0 == 64),
+        IpAddr::V6(ip) => ip.is_unique_local(),
+    }
 }
 
 /// Looks up the servers the filter itself downloads from. The PC's own rules must not stop its updates:
@@ -432,23 +515,35 @@ fn encode_domain_name(domain: &str) -> Vec<u8> {
     out
 }
 
-/// The A and AAAA records in a reply. Stops at the first malformed record.
-fn answer_addresses(packet: &[u8]) -> Vec<IpAddr> {
+/// The type of each record after the question, and where its data is. Stops at the first malformed one.
+fn records(packet: &[u8], count: usize) -> Vec<(u16, Range<usize>)> {
     let mut found = Vec::new();
     let Ok((_, _, _, mut pos)) = parse_question(packet) else { return found };
-    for _ in 0..u16::from_be_bytes([packet[6], packet[7]]) {
+    for _ in 0..count {
         let Ok((_, header)) = read_domain_name(packet, pos) else { break };
         let Some(fixed) = packet.get(header..header + 10) else { break };
         let start = header + 10;
         pos = start + u16::from_be_bytes([fixed[8], fixed[9]]) as usize;
-        let Some(data) = packet.get(start..pos) else { break };
-        if let (1, Ok(ip)) = (u16::from_be_bytes([fixed[0], fixed[1]]), <[u8; 4]>::try_from(data)) {
-            found.push(ip.into());
-        } else if let (28, Ok(ip)) = (u16::from_be_bytes([fixed[0], fixed[1]]), <[u8; 16]>::try_from(data)) {
-            found.push(ip.into());
+        if pos > packet.len() {
+            break;
         }
+        found.push((u16::from_be_bytes([fixed[0], fixed[1]]), start..pos));
     }
     found
+}
+
+fn address(kind: u16, data: &[u8]) -> Option<IpAddr> {
+    match kind {
+        DNS_TYPE_A => <[u8; 4]>::try_from(data).ok().map(IpAddr::from),
+        DNS_TYPE_AAAA => <[u8; 16]>::try_from(data).ok().map(IpAddr::from),
+        _ => None,
+    }
+}
+
+/// The A and AAAA records in a reply.
+fn answer_addresses(packet: &[u8]) -> Vec<IpAddr> {
+    let count = u16::from_be_bytes([packet[6], packet[7]]) as usize;
+    records(packet, count).into_iter().filter_map(|(kind, data)| address(kind, &packet[data])).collect()
 }
 
 fn build_empty_response(query: &[u8], id: u16, question_end: usize) -> Vec<u8> {
@@ -675,23 +770,153 @@ mod tests {
         assert_eq!(answer_addresses(&answer), [ip]);
     }
 
+    /// A DNS server on this PC. `reply` turns the question into the answer, or returns false to stay silent.
+    async fn fake(reply: impl Fn(&mut Vec<u8>) -> bool + Send + 'static) -> SocketAddr {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            while let Ok((len, from)) = socket.recv_from(&mut buf).await {
+                let mut answer = buf[..len].to_vec();
+                answer[2] |= 0x80;
+                if reply(&mut answer) {
+                    let _ = socket.send_to(&answer, from).await;
+                }
+            }
+        });
+        address
+    }
+
+    async fn no_such_name() -> SocketAddr {
+        fake(|a| { a[3] |= RCODE_NO_SUCH_NAME; true }).await
+    }
+
+    async fn answers_with(ips: &'static [&'static str]) -> SocketAddr {
+        fake(|a| { ips.iter().for_each(|ip| add_address(a, ip.parse().unwrap())); true }).await
+    }
+
+    fn add_record(reply: &mut Vec<u8>, kind: u16, data: &[u8]) {
+        reply[7] += 1;
+        reply.extend_from_slice(&[0xC0, 0x0C]);
+        reply.extend_from_slice(&kind.to_be_bytes());
+        reply.extend_from_slice(&[0, 1, 0, 0, 0, 60, 0, data.len() as u8]);
+        reply.extend_from_slice(data);
+    }
+
+    /// Uses the family servers, so that a test can put its own in their place.
+    fn lists() -> BlocklistManager {
+        let lists = BlocklistManager::new();
+        lists.load_directory(std::path::Path::new("missing"), &[crate::config::FilterCategory::Adult]);
+        lists
+    }
+
+    /// The error code and addresses a program on this PC gets.
+    async fn look_up(name: &str, lists: &BlocklistManager, public: SocketAddr, network: &[SocketAddr]) -> (u8, Vec<String>) {
+        let (cache, pause) = (BlockedDomainCache::new(), PauseManager::new());
+        let reply = answer_query(&build_test_query(name), lists, &cache, &pause, public, public, network).await.unwrap();
+        (reply[3] & 0x0F, answer_addresses(&reply).iter().map(|ip| ip.to_string()).collect())
+    }
+
+    #[tokio::test]
+    async fn names_only_the_network_knows_are_found() {
+        let (public, silent) = (no_such_name().await, fake(|_| false).await);
+        let nas = answers_with(&["192.168.1.20"]).await;
+        let found = (0, vec!["192.168.1.20".to_string()]);
+        for name in ["printer.corp.example", "nas.lan", "nas"] {
+            assert_eq!(look_up(name, &lists(), public, &[nas]).await, found, "{name}");
+        }
+        let empty = fake(|_| true).await;
+        assert_eq!(look_up("nas.lan", &lists(), public, &[silent, empty, public, nas]).await, found, "several networks");
+        assert_eq!(look_up("nas.lan", &lists(), public, &[empty]).await, (0, vec![]), "no address of this type");
+
+        let known = answers_with(&["203.0.113.9"]).await;
+        assert_eq!(look_up("shop.example", &lists(), known, &[nas]).await, (0, vec!["203.0.113.9".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn the_network_cannot_send_a_made_up_name_out_of_the_network() {
+        let public = no_such_name().await;
+        let refused = (RCODE_NO_SUCH_NAME, vec![]);
+        for ips in [&["203.0.113.9"][..], &["192.168.1.20", "203.0.113.9"], &["127.0.0.1"], &["0.0.0.0"], &["2001:db8::1"]] {
+            let router = answers_with(ips).await;
+            assert_eq!(look_up("made-up.example", &lists(), public, &[router]).await, refused, "{ips:?}");
+        }
+        let hint = fake(|a| { add_record(a, DNS_TYPE_HTTPS, &[0, 1, 0]); true }).await;
+        assert_eq!(look_up("made-up.example", &lists(), public, &[hint]).await, refused, "can hold addresses");
+        let cut_off = fake(|a| { add_address(a, "192.168.1.20".parse().unwrap()); a[7] = 2; true }).await;
+        assert_eq!(look_up("made-up.example", &lists(), public, &[cut_off]).await, refused, "cannot be read");
+        let extra = fake(|a| {
+            add_address(a, "192.168.1.20".parse().unwrap());
+            add_address(a, "203.0.113.9".parse().unwrap());
+            (a[7], a[11]) = (1, 1);
+            true
+        });
+        assert_eq!(look_up("made-up.example", &lists(), public, &[extra.await]).await, refused, "in the last section");
+        let nas = answers_with(&["192.168.1.20"]).await;
+        assert_eq!(look_up("WPAD.corp.example", &lists(), public, &[nas]).await, refused, "a proxy for the browser");
+    }
+
+    #[tokio::test]
+    async fn blocked_names_stay_blocked_when_the_network_knows_them() {
+        let public = no_such_name().await;
+        let nas = answers_with(&["192.168.1.20"]).await;
+        let lists = lists();
+        lists.add_blacklist("bet.example");
+        let block_page = (0, vec!["127.0.0.1".to_string()]);
+        assert_eq!(look_up("www.bet.example", &lists, public, &[nas]).await, block_page);
+
+        let leads_to = |target: &'static str| fake(move |a| {
+            add_record(a, DNS_TYPE_CNAME, &encode_domain_name(target));
+            add_address(a, "192.168.1.20".parse().unwrap());
+            true
+        });
+        let (to_blocked, to_server) = (leads_to("www.bet.example").await, leads_to("storage.lan").await);
+        assert_eq!(look_up("nas.lan", &lists, public, &[to_blocked]).await, (RCODE_NO_SUCH_NAME, vec![]));
+        let found = (0, vec!["192.168.1.20".to_string()]);
+        assert_eq!(look_up("nas.lan", &lists, public, &[to_server]).await, found);
+
+        lists.set_whitelist_only(true);
+        assert_eq!(look_up("nas.lan", &lists, public, &[nas]).await, block_page, "not an allowed site");
+        lists.add_whitelist("nas.lan");
+        assert_eq!(look_up("nas.lan", &lists, public, &[to_server]).await.0, 0);
+    }
+
+    #[tokio::test]
+    async fn a_mistyped_name_is_not_slowed_down_by_a_silent_network_server() {
+        let (public, silent) = (no_such_name().await, fake(|_| false).await);
+        let refused = (RCODE_NO_SUCH_NAME, vec![]);
+        assert_eq!(look_up("exmaple.example", &lists(), public, &[]).await, refused, "no server of its own");
+        let started = Instant::now();
+        assert_eq!(look_up("exmaple.example", &lists(), public, &[silent]).await, refused);
+        assert!(started.elapsed() < PATIENCE, "{:?}", started.elapsed());
+    }
+
+    #[tokio::test]
+    async fn the_network_is_asked_only_after_the_public_servers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let network = fake(move |_| { count.fetch_add(1, Ordering::SeqCst); true }).await;
+        let known = answers_with(&["203.0.113.9"]).await;
+        look_up("shop.example", &lists(), known, &[network]).await;
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        look_up("nas.lan", &lists(), no_such_name().await, &[network]).await;
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn only_addresses_inside_a_network_are_private() {
+        let private = |ip: &str| is_private(ip.parse().unwrap());
+        for ip in ["10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.0.1", "100.64.0.1", "100.127.255.255", "fc00::1", "fd12::1", "::ffff:10.0.0.1"] {
+            assert!(private(ip), "{ip}");
+        }
+        for ip in ["172.32.0.1", "100.63.255.255", "100.128.0.1", "127.0.0.1", "169.254.1.1", "0.0.0.0", "8.8.8.8", "::1", "fe80::1", "2001:db8::1", "::ffff:8.8.8.8"] {
+            assert!(!private(ip), "{ip}");
+        }
+    }
+
     #[tokio::test]
     async fn a_silent_or_lying_server_does_not_cost_the_answer() {
-        async fn fake(reply: impl Fn(&mut Vec<u8>) -> bool + Send + 'static) -> SocketAddr {
-            let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-            let address = socket.local_addr().unwrap();
-            tokio::spawn(async move {
-                let mut buf = [0u8; 512];
-                while let Ok((len, from)) = socket.recv_from(&mut buf).await {
-                    let mut answer = buf[..len].to_vec();
-                    answer[2] |= 0x80;
-                    if reply(&mut answer) {
-                        let _ = socket.send_to(&answer, from).await;
-                    }
-                }
-            });
-            address
-        }
         let query = build_test_query("example.com");
         let silent = fake(|_| false).await;
         let wrong_id = fake(|a| { a[0] ^= 1; true }).await;

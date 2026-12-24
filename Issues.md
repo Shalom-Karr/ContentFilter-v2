@@ -127,8 +127,15 @@ Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and
 | V21 | Setup, which runs with full rights, could be made to delete files outside the data folder by swapping a planted folder for a link while it cleaned up | DONE, 1 test. The old way of cleaning up fails it. Never released. VM |
 | V22 | Default lists blocked Google Tag Manager, DoubleClick and Google Analytics | DONE for the lists, which are published with 0.5.0. 1 test, and a check before publishing |
 | V23 | If the agent is broken there is no internet, so the uninstall code cannot be checked | DOING |
-| V24 | Names that only an office's own DNS server knows do not open | DOING |
-| V25 | Page mirrors (translate.goog, web.archive.org) show blocked sites; three search engines have no safe search | DOING |
+| V24 | Names that only an office's own DNS server knows do not open | FIXED in code with tests. Still to check in the VM with a real network server |
+| V25 | Page mirrors (translate.goog, web.archive.org) show blocked sites; three search engines have no safe search | FIXED in code with tests. The mirrors reach PCs with the next signed lists. Still to check in the VM that explicit results are hidden, Startpage first |
 | V26 | An allowed site on the same address as a blocked one opens that address | DOING. Looking at reading the site name from the connection, without a driver |
 | V27 | The watchdog trusts the agent file it finds when it starts. Changing it needs an administrator or another boot disk | TODO, low |
+| V28 | Setup says "filtering is active" for a PC that reported a missing firewall. The PC's own page says it rightly | DOING |
+| V29 | Office names are asked at public servers first, so they leave the office; DNS servers typed in by hand are not used for them | DOING |
+| V30 | A blocked site under an allowed one (`games.school.example` under `school.example`) opens, and the dashboard does not say so | TODO |
+| V31 | An update counts as good although lists are missing or settings were not saved | TODO |
+| V32 | Page checking reads some sign-in pages it should leave alone, such as `verified.capitalone.com` and `mychart.clevelandclinic.org` | TODO |
+| V33 | Server history and the audit log have no end date | TODO |
+| V34 | The category lists miss many sites and mislabel others. They are a demo for now, and the README says so | LATER, on the owner's word |
 | V12 | 60: one record per release | TODO with the 0.5.0 release |
