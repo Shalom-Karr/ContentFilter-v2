@@ -144,6 +144,7 @@ Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and
 | V40 | A home name such as `nas.lan` with a public IPv6 address gets "no such name" for IPv6; it should get an empty answer | TODO |
 | V41 | DNS policy table (NRPT) rules, used by some work VPNs, are blocked by the firewall | TODO |
 | V42 | Uninstalling leaves the window's folder `%LOCALAPPDATA%\ShalomKarr Filter` of each Windows user | DONE in code with a test. Still to see in the VM |
+| V43 | When the settings on the PC are damaged, the normal uninstall code fails with "The server could not check the code (HTTP 401)". The message should say to use the recovery code, which works then | TODO after 0.5.0 |
 | V33 | Server history and the audit log have no end date | TODO |
 | V34 | The category lists miss many sites and mislabel others. They are a demo for now, and the README says so | LATER, on the owner's word |
 | V12 | 60: one record per release | TODO with the 0.5.0 release |
