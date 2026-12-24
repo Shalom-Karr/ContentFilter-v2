@@ -100,6 +100,10 @@
             <span><strong>Allowed sites only</strong><small>Blocks every site that is not on the Whitelist below.</small></span></label>
           <label class="toggle rule"><input type="checkbox" id="watch-only" data-action="toggleWatchOnly"><span class="toggle-track"></span>
             <span><strong>Watch-only mode</strong><small id="watch-only-hint"></small></span></label>
+          <label class="toggle rule"><input type="checkbox" id="allow-work-tools" data-action="toggleSetting" data-arg="allow_work_tools"><span class="toggle-track"></span>
+            <span><strong>Work tools</strong><small>Allows SSH, work VPNs (IKEv2, L2TP). Turn on only for someone you trust: a VPN can get around the filter.</small></span></label>
+          <label class="toggle rule"><input type="checkbox" id="strict-udp" data-action="toggleSetting" data-arg="strict_udp"><span class="toggle-track"></span>
+            <span><strong>Block unknown calls</strong><small>Also blocks apps that connect without looking up a name first. Stricter, but video calls and some games stop working.</small></span></label>
         </div>
 
         <div class="detail-section">

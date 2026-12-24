@@ -184,6 +184,17 @@ test('the server makes the device ID', async () => {
   for (const name of scripts) assert.doesNotMatch(read(name), /getRandomValues|Math\.random/, name);
 });
 
+test('the new switches save one setting and keep the others', async () => {
+  const page = await open('devices.html', server({ 'GET /devices/d1': { body: { id: 'd1', settings: { safe_search: true } } } }));
+  await page.act('selectDevice', 'd1');
+  await page.act('toggleSetting', 'allow_work_tools', { checked: true });
+  await page.act('toggleSetting', 'strict_udp', { checked: true });
+  assert.deepEqual(page.calls.filter(c => c.method === 'PUT').map(c => c.body.settings), [
+    { safe_search: true, allow_work_tools: true },
+    { safe_search: true, allow_work_tools: true, strict_udp: true },
+  ]);
+});
+
 test('a code that could not be sent again is not called sent', async () => {
   const answer = status => (method, path) => path === '/auth/login' ? { body: { requires_otp: true, email: 'casey@example.test', challenge: 'c1' } }
     : { status, body: status < 400 ? {} : { error: 'Too many codes were sent. Try again in an hour.' } };

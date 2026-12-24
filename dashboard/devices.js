@@ -217,6 +217,8 @@ async function selectDevice(id) {
 
     document.getElementById('safe-search').checked = settings.safe_search !== false;
     document.getElementById('whitelist-only').checked = settings.whitelist_only === true;
+    document.getElementById('allow-work-tools').checked = settings.allow_work_tools === true;
+    document.getElementById('strict-udp').checked = settings.strict_udp === true;
     document.getElementById('time-zone').textContent = (settings.timezone || MY_TIME_ZONE).replace(/_/g, ' ');
     document.getElementById('schedule-days').innerHTML = '<legend>Starting on</legend>' +
       DAYS.map((name, day) => `<label><input type="checkbox" value="${day}" checked> ${name}</label>`).join('');
