@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <gupdate xmlns='http://www.google.com/update2/response' protocol='2.0'>
-  <app appid='oeimefkgdpkbmfmfdemdcdlbmhmlbjob'>
-    <updatecheck codebase='https://filter.shalomkarr.com/shalomkarr-filter.crx' version='0.4.0' />
+  <app appid='bjebekkjnajleikflkhffnbfkpmmmjek'>
+    <updatecheck codebase='https://filter.shalomkarr.com/shalomkarr-filter.crx' version='0.5.0' />
   </app>
 </gupdate>

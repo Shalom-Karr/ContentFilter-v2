@@ -93,6 +93,8 @@ fn apply(folder: &Path, version: &str) -> Result<(), String> {
     let _ = hidden_command("reg")
         .args(["add", UNINSTALL_KEY, "/v", "DisplayVersion", "/t", "REG_SZ", "/d", version, "/f"])
         .output();
+    // The extension ID can change between versions.
+    let _ = crate::install_extension_policy();
     Ok(())
 }
 

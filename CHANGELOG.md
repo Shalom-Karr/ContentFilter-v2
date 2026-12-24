@@ -36,6 +36,8 @@
 - Partners show their number of PCs.
 - Buttons are large enough for a finger on phones, and switches can be used with the keyboard.
 - The download page shows the newest version by itself.
+- The browser extension's file was in a format that browsers no longer accept, and its ID was worked out wrongly. Both are fixed. It has a new ID, and setup and updates remove the old one from the browser policies.
+- The browser extension says "This site is not blocked" instead of offering an unblock request for every site. It checks the filter once a minute, not on every page.
 - Dating and violence are blocked by default, for every PC whose categories were never changed.
 - With "Allowed sites only" on, no-internet hours now close the allowed sites too. Without it, allowed sites stay open during those hours, as before.
 - A website that gives its own name this PC's address is refused.
@@ -53,6 +55,7 @@
 - Videos on learning sites that come from YouTube do not play with the child preset.
 - A name is removed from a report only if it is the name of an account or folder on that PC, or follows words like "my name is". The form asks people not to write names.
 - A PC needs version 0.5.0 before watch-only mode can be turned on for it.
+- The browser extension does not install by itself on a home PC. Chrome and Edge need it in their stores, and Firefox needs it signed by Mozilla. The filter works without it.
 
 ## 0.4.0 (2026-12-23)
 

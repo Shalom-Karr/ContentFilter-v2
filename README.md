@@ -34,7 +34,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Signed Updates** — Checks every 6 hours by itself, or at once for one, several or all PCs from the dashboard; installs only releases signed with our key, and puts the old version back if the new one cannot filter or reach the internet
 - **Status Page on the PC** — `http://127.0.0.1/`, also in the Start Menu and tray: filter status, device ID, whether web pages are checked, and pausing with the PIN
 - **System Tray App** — Shows filter status and opens the status page, dashboard or uninstaller; starts at login
-- **Browser Extension** — MV3 extension force-installed via enterprise policy on Chrome, Edge, Brave, Vivaldi, Opera (CRX), Firefox, and Zen (XPI); shows per-tab filter status with one-click unblock requests
+- **Browser Extension** — Shows whether the filter on this PC is on or paused, and asks for a blocked site to be opened. **It does not install by itself on a home PC yet:** Chrome, Edge and Firefox refuse it until it is in their stores or signed by Mozilla. The filter works without it. See [Browser Extension](docs/architecture.md#browser-extension)
 - **Admin Dashboard** — Web UI at filter.shalomkarr.com/admin with device management, PIN config, activity logs, unblock request review
 - **Role-Based Access** — Super Admin + IT Partners (manually approved sub-admins who manage their own devices)
 - **Remote Console** — Run a fixed set of commands on a PC from the dashboard: check the filter, test the internet, see events and open programs, check a site, restart the filter or the PC
@@ -103,7 +103,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 | **tray** | Rust (Win32) | System tray app — status display, dashboard link, uninstall |
 | **installer** | Rust (Win32) | Setup, update and uninstall program |
 | **release** | Rust | Signs releases and category lists; checks the signatures |
-| **extension** | JavaScript (MV3) | Chrome/Edge/Firefox/Brave/Vivaldi/Opera/Zen browser extension — per-tab status, unblock requests |
+| **extension** | JavaScript (MV3) | Browser extension for Chromium browsers and Firefox — filter status, unblock requests |
 | **blocklists** | Plain text | One domain per line; category-based files |
 
 ## Project Structure
@@ -167,9 +167,11 @@ ContentFilter-v2/
 │       └── main.rs                     # Win32 Shell_NotifyIcon tray app
 ├── extension/
 │   ├── manifest.json                   # Chrome/Edge MV3 manifest
-│   ├── background.js                   # Service worker for badge updates
+│   ├── background.js                   # Badge, updated once a minute
 │   ├── popup.html                      # Extension popup UI
-│   └── popup.js                        # Popup logic (status, unblock)
+│   ├── popup.js                        # Popup logic (status, unblock)
+│   ├── build-crx.js                    # Makes the .crx, .xpi and updates.xml
+│   └── *.test.js                       # Package and popup tests
 ├── dashboard/                              # Admin web UI
 │   ├── login.html                      # Sign in, code from the email, password reset
 │   ├── register.html                   # IT Partner registration

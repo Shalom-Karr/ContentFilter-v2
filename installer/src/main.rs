@@ -94,7 +94,9 @@ const UNINSTALL_STEPS: [&str; TOTAL_STEPS] = [
 
 const UNINSTALL_KEY: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter";
 const FEATURES_VALUE: &str = "DisabledFeatures";
-const EXTENSION_ID: &str = "oeimefkgdpkbmfmfdemdcdlbmhmlbjob";
+const EXTENSION_ID: &str = "bjebekkjnajleikflkhffnbfkpmmmjek";
+/// Ours first, then the one that versions before 0.5.0 put in the browser policies.
+const EXTENSION_IDS: [&str; 2] = [EXTENSION_ID, "oeimefkgdpkbmfmfdemdcdlbmhmlbjob"];
 const GECKO_ID: &str = "shalomkarr-filter@shalomkarr.com";
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
@@ -913,7 +915,7 @@ fn remove_extension_policy() {
     ];
     for key in chromium {
         let list = format!(r"{key}\ExtensionInstallForcelist");
-        browser_policy::remove_forced_extension(&list, EXTENSION_ID);
+        browser_policy::remove_forced_extension(&list, &EXTENSION_IDS);
         reg_delete(&[key, "/v", "DnsOverHttpsMode"]);
         remove_empty_keys(&list);
     }
@@ -929,9 +931,7 @@ fn tracing_note(_msg: &str) {
 }
 
 fn install_extension_policy() -> Result<(), String> {
-    let ext_id = EXTENSION_ID;
-    let update_url = "https://filter.shalomkarr.com/updates.xml";
-    let force_install_value = format!("{ext_id};{update_url}");
+    let force_install_value = format!("{EXTENSION_ID};https://filter.shalomkarr.com/updates.xml");
 
     // Chromium browsers: CRX via ExtensionInstallForcelist
     let chromium_policies = [
@@ -942,7 +942,7 @@ fn install_extension_policy() -> Result<(), String> {
         r"HKLM\SOFTWARE\Policies\Opera Software\Opera\ExtensionInstallForcelist",
     ];
     for policy_path in &chromium_policies {
-        browser_policy::add_forced_extension(policy_path, ext_id, &force_install_value);
+        browser_policy::add_forced_extension(policy_path, &EXTENSION_IDS, &force_install_value);
     }
 
     let ours = serde_json::json!({

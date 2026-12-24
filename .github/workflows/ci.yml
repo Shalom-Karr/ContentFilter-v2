@@ -30,6 +30,15 @@ jobs:
           path: target/release/*.exe
           if-no-files-found: error
 
+  extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test extension/crx.test.js extension/extension.test.js
+
   workers:
     runs-on: ubuntu-latest
     defaults:

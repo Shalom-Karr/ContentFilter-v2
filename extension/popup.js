@@ -7,19 +7,19 @@ const unblockBtn = document.getElementById('unblockBtn');
 const dashboardBtn = document.getElementById('dashboardBtn');
 const messageEl = document.getElementById('message');
 
-let currentDomain = '';
+// Same as in agent/src/blockpage/page.html.
+const BLOCK_PAGE_TITLE = 'Site Blocked - ShalomKarr Filter';
+
+let blockedDomain = '';
 
 async function init() {
-  // Get current tab domain
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab && tab.url) {
-    try {
-      const url = new URL(tab.url);
-      currentDomain = url.hostname;
-      domainEl.textContent = currentDomain;
-    } catch {
-      domainEl.textContent = 'N/A';
-    }
+    const { protocol, hostname } = new URL(tab.url);
+    domainEl.textContent = hostname || 'N/A';
+    // shortcut: a site could copy this title, which only lets someone ask for a site that is open.
+    // Needs an answer from the filter if a request ever does more than ask.
+    if (/^https?:$/.test(protocol) && tab.title === BLOCK_PAGE_TITLE) blockedDomain = hostname;
   }
 
   // Check filter status
@@ -37,7 +37,8 @@ async function init() {
         dot.className = 'dot active';
         statusText.textContent = 'Active';
       }
-      unblockBtn.disabled = false;
+      unblockBtn.disabled = !blockedDomain;
+      if (!blockedDomain) unblockBtn.textContent = 'This site is not blocked';
     } else {
       throw new Error('API error');
     }
@@ -48,7 +49,7 @@ async function init() {
 }
 
 unblockBtn.addEventListener('click', async () => {
-  if (!currentDomain) return;
+  if (!blockedDomain) return;
   unblockBtn.disabled = true;
   unblockBtn.textContent = 'Sending...';
 
@@ -56,7 +57,7 @@ unblockBtn.addEventListener('click', async () => {
     const resp = await fetch(`${FILTER_API}/api/request-unblock`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ domain: currentDomain, reason: 'Requested via browser extension' }),
+      body: JSON.stringify({ domain: blockedDomain, reason: 'Requested via browser extension' }),
     });
     if (resp.ok) {
       messageEl.style.display = 'block';

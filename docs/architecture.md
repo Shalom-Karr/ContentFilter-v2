@@ -19,7 +19,7 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
 | `ShalomKarrFilterTray.exe` | Rust (Win32) | System tray app — status display, dashboard shortcut, uninstall |
 | Cloudflare Worker | TypeScript | Remote API + dashboard at `filter.shalomkarr.com` — device management, config sync, blocklists, admin/account pages |
 | `ShalomKarrFilterSetup.exe` | Rust (Win32 GUI) | Installer/uninstaller — activation key, service install, Add/Remove Programs, blocklist seeding |
-| Browser Extension | JavaScript (MV3) | Chrome/Edge/Firefox/Brave/Vivaldi/Opera/Zen extension — per-tab filter status, unblock request button |
+| Browser Extension | JavaScript (MV3) | Filter status and unblock requests in Chromium browsers and Firefox. Does not install by itself on a home PC yet |
 | D1 Database | SQLite (Cloudflare) | Persistent storage for accounts, devices, blocklists, activity logs, OTPs, rate limits |
 
 **Security layers:**
@@ -882,31 +882,67 @@ Keep the private key off GitHub and in more than one safe place. Without it, ins
 
 ## Browser Extension
 
-MV3 extension for per-tab filter visibility, force-installed via enterprise policy on all major browsers:
+A small extension (Manifest V3) that shows the filter's status and asks for a blocked site to be opened. The filter does not need it: blocking happens in the agent.
 
-- **Manifest V3** — service worker (`background.js`) for Chromium, background scripts for Firefox/Zen + popup UI (`popup.html`)
-- **Badge:** Updates based on pause status from `http://127.0.0.1/api/pause-status`
-- **Popup:** Shows current domain, filter status (active/paused), and block state
-- **Request Unblock:** Sends domain to `http://127.0.0.1/api/request-unblock`, which the agent forwards to the backend for admin review
-- **Host permissions:** `http://127.0.0.1/*` only (communicates with the local agent)
-- **Icons:** Blue shield with white lock (16, 48, 128px PNGs)
-- **Gecko ID:** `shalomkarr-filter@shalomkarr.com` (for Firefox/Zen)
+- **Badge:** nothing when the filter is on, `P` when paused, `!` when watch-only or not running. It is one status for the whole PC, read once a minute from `http://127.0.0.1/api/pause-status`
+- **Popup:** the status and the current site
+- **Request Unblock:** only for a tab that shows our block page, which the popup knows by the page's title. It sends the domain to `http://127.0.0.1/api/request-unblock`, and the agent passes it to the server. If the browser shows an error instead of the block page, the button stays off
+- **Permissions:** `activeTab`, `alarms`, and `http://127.0.0.1/*`
 
-### Force-Install via Enterprise Policy
+### Does it install by itself?
 
-Two extension packages are built — CRX2 for Chromium browsers, XPI for Firefox-based browsers:
+**Not on an ordinary home PC.** Setup writes the policies below, but the browsers refuse them for an extension that comes from our own server:
 
-1. **Build:** `node extension/build-crx.js` generates `key.pem` (first run), packs `dashboard/shalomkarr-filter.crx` + `dashboard/shalomkarr-filter.xpi`, writes `dashboard/updates.xml`, and outputs the extension ID
-2. **Hosting:** Worker serves `/shalomkarr-filter.crx` (`application/x-chrome-extension`), `/shalomkarr-filter.xpi` (`application/x-xpinstall`), and `/updates.xml` (`application/xml`)
-3. **Chromium policy:** Installer adds an `ExtensionInstallForcelist` entry for Chrome, Edge, Brave, Vivaldi, and Opera, in the first free number so entries of other products stay:
-   - `HKLM\SOFTWARE\Policies\Google\Chrome\ExtensionInstallForcelist\<free number>` = `<extension-id>;https://filter.shalomkarr.com/updates.xml`
-   - Same pattern for `Microsoft\Edge`, `BraveSoftware\Brave`, `Vivaldi`, `Opera Software\Opera`
-4. **Firefox/Zen policy:** Installer adds our entry to the `ExtensionSettings` JSON policy and keeps what is already there:
-   - `HKLM\SOFTWARE\Policies\Mozilla\Firefox` → `ExtensionSettings` = `{"shalomkarr-filter@shalomkarr.com": {"installation_mode": "force_installed", "install_url": "https://filter.shalomkarr.com/shalomkarr-filter.xpi"}}`
-   - Same for `Policies\Zen\Zen`
-5. **DoH policies:** Installer disables DNS-over-HTTPS for all browsers at install time (agent re-enforces every 3 seconds)
-6. **Result:** All browsers auto-install the extension on next launch; user cannot uninstall it (managed by policy)
-7. **Uninstall:** The uninstaller removes only our own extension entries and DoH policies
+| Browser | Rule | What would make it work |
+|---|---|---|
+| Chrome | Outside the Chrome Web Store only on a PC joined to Active Directory or Entra ID (Azure AD), or enrolled in Chrome Enterprise Core ([Chromium's policy text](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/components/policy/resources/templates/policy_definitions/Extensions/ExtensionInstallForcelist.yaml), [Google](https://support.google.com/chrome/a/answer/7532015)) | Publish in the Chrome Web Store |
+| Edge | Outside Edge Add-ons only on a PC joined to an Active Directory domain ([Microsoft](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-browser-policies/extensioninstallforcelist)) | Publish in Edge Add-ons |
+| Firefox | Release and beta versions install only extensions signed by Mozilla, also by policy ([Mozilla](https://extensionworkshop.com/documentation/enterprise/enterprise-distribution/)) | Have Mozilla sign the `.xpi` |
+| Brave | Says it supports Chromium's policies ([Brave](https://support.brave.app/hc/en-us/articles/360039248271-Group-Policy)). We found nothing about extensions from outside a store | Not known |
+| Vivaldi, Opera, Zen | We found no official statement | Not known |
+
+It has not been seen to install by itself in any browser. It does load by hand: `chrome://extensions`, **Developer mode**, **Load unpacked**, the `extension/` folder.
+
+### Packages
+
+| File in `dashboard/` | For |
+|---|---|
+| `shalomkarr-filter.crx` | Chromium browsers. CRX3, signed with our key |
+| `shalomkarr-filter.xpi` | Firefox and Zen. **Not signed by Mozilla** |
+| `updates.xml` | Tells Chromium browsers the ID, version and address of the `.crx` |
+
+The Worker serves all three from the site's root. After changing the extension, raise `version` in `manifest.json` and run:
+
+```bash
+node extension/build-crx.js <path to the signing key>     # or set EXTENSION_KEY
+node --test extension/crx.test.js extension/extension.test.js
+```
+
+- The ID, `bjebekkjnajleikflkhffnbfkpmmmjek`, comes from the key. The script stops if the key is missing or gives another ID. **Keep a backup of the key**, outside the repository.
+- `--new-key` makes a new key, and so a new ID. Then change `EXTENSION_ID` in `installer/src/main.rs` and add the old one to `EXTENSION_IDS`.
+- `crx.test.js` reads the packages with its own code. It checks the format, signature, ID, and that they hold the current files.
+
+### Policies that setup writes
+
+- **Chromium browsers:** `<extension ID>;https://filter.shalomkarr.com/updates.xml` in the first free number under `HKLM\SOFTWARE\Policies\<browser>\ExtensionInstallForcelist`, where `<browser>` is `Google\Chrome`, `Microsoft\Edge`, `BraveSoftware\Brave`, `Vivaldi` or `Opera Software\Opera`
+- **Firefox and Zen:** our entry (`shalomkarr-filter@shalomkarr.com`) in the `ExtensionSettings` JSON under `Policies\Mozilla\Firefox` and `Policies\Zen\Zen`
+- **Encrypted DNS** is turned off in all of them. The agent checks this every 3 seconds
+
+Entries of other products stay. Setup and updates replace an entry that has our old ID (before 0.5.0), and uninstall removes both.
+
+### Publishing it (owner)
+
+**Chrome Web Store and Edge Add-ons**
+
+1. Make a developer account: [Chrome](https://developer.chrome.com/docs/webstore/register) (one-time fee), [Edge](https://learn.microsoft.com/en-us/microsoft-edge/extensions-chromium/publish/create-dev-account) (free).
+2. Upload a ZIP of the extension without `update_url` in the manifest.
+3. A store can give the extension its own ID. Put the ID and the store's update address in the policy that setup writes for that browser.
+
+**Firefox**
+
+1. Make an API key at [addons.mozilla.org](https://addons.mozilla.org/developers/addon/api/key/) and put it in `WEB_EXT_API_KEY` and `WEB_EXT_API_SECRET`.
+2. Unzip `dashboard/shalomkarr-filter.xpi` into an empty folder and run `npx web-ext sign --channel unlisted --source-dir <folder>`.
+3. Replace `dashboard/shalomkarr-filter.xpi` with the signed file. `build-crx.js` overwrites it, so sign again after every build. Mozilla signs each version number once.
 
 ---
 
