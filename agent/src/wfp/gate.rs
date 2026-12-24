@@ -13,7 +13,7 @@ use tracing::{error, info, warn};
 use windows::core::Error;
 use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 
-use super::engine::WfpEngine;
+use super::engine::{Outbound, Remote, WfpEngine};
 
 const KEEP_UNUSED: Duration = Duration::from_secs(24 * 60 * 60);
 /// Allowed addresses kept over a restart, so an update does not cut open calls and downloads.
@@ -51,31 +51,32 @@ struct Gate {
 
 static GATE: Mutex<Gate> = Mutex::new(Gate { engine: None, fixed_filters: 0, addresses: None });
 
-fn permit(engine: &WfpEngine, ip: IpAddr, prefix: u8) -> Result<u64, Error> {
-    let name = "Permit address from DNS";
-    match ip {
-        IpAddr::V4(ip) => {
-            engine.add_outbound_filter(name, FWP_ACTION_PERMIT, PERMIT, Some((ip, prefix)), None, None, None, false)
-        }
-        IpAddr::V6(ip) => {
-            engine.add_outbound_filter_v6(name, FWP_ACTION_PERMIT, PERMIT, Some((ip, prefix)), None, None, None, false)
-        }
-    }
+fn permit(engine: &WfpEngine, remote: Remote) -> Result<u64, Error> {
+    engine.add_outbound(&Outbound {
+        name: "Permit address from DNS",
+        action: FWP_ACTION_PERMIT,
+        weight: PERMIT,
+        remote,
+        port: None,
+        protocol: None,
+        app: None,
+        persistent: false,
+    })
 }
 
 fn install(engine: &WfpEngine, addresses: &mut HashMap<IpAddr, Address>) -> Result<usize, Error> {
     engine.add_sublayer("ShalomKarr Filter addresses", 0x7000, false)?;
     let mut fixed = 0;
     for (ip, prefix) in LOCAL_V4 {
-        permit(engine, ip.into(), prefix)?;
+        permit(engine, Remote::Net(ip.into(), prefix))?;
         fixed += 1;
     }
     for (ip, prefix) in LOCAL_V6 {
-        permit(engine, ip.into(), prefix)?;
+        permit(engine, Remote::Net(ip.into(), prefix))?;
         fixed += 1;
     }
     for (ip, address) in addresses.iter_mut() {
-        address.filter = Some(permit(engine, *ip, max_prefix(*ip))?);
+        address.filter = Some(permit(engine, Remote::host(*ip))?);
     }
     // Our own DNS server asks its upstream by address. The other firewall rules keep port 53 from everyone else.
     let dns = ("Permit DNS over TCP", FWP_ACTION_PERMIT, PERMIT, Some(53), 6);
@@ -83,15 +84,12 @@ fn install(engine: &WfpEngine, addresses: &mut HashMap<IpAddr, Address>) -> Resu
     let tcp = ("Block address not from DNS", FWP_ACTION_BLOCK, BLOCK, None, 6);
     let quic = ("Block address not from DNS", FWP_ACTION_BLOCK, BLOCK, Some(443), 17);
     for (name, action, weight, port, protocol) in [dns, tcp, quic] {
-        engine.add_outbound_filter(name, action, weight, None, port, Some(protocol), None, false)?;
-        engine.add_outbound_filter_v6(name, action, weight, None, port, Some(protocol), None, false)?;
-        fixed += 2;
+        for remote in [Remote::AnyV4, Remote::AnyV6] {
+            engine.add_outbound(&Outbound { name, action, weight, remote, port, protocol: Some(protocol), app: None, persistent: false })?;
+            fixed += 1;
+        }
     }
     Ok(fixed)
-}
-
-fn max_prefix(ip: IpAddr) -> u8 {
-    if ip.is_ipv4() { 32 } else { 128 }
 }
 
 impl Gate {
@@ -171,7 +169,7 @@ pub fn allow(domain: &str, ips: &[IpAddr]) {
         address.domains.insert(domain.to_string(), Instant::now());
         if address.filter.is_none() {
             if let Some(engine) = engine {
-                match permit(engine, ip, max_prefix(ip)) {
+                match permit(engine, Remote::host(ip)) {
                     Ok(id) => address.filter = Some(id),
                     Err(e) => warn!(%e, "Could not permit an address"),
                 }

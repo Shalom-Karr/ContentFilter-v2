@@ -634,13 +634,7 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
     // Register tray app to run at login for all users
     let tray_path = format!(r"{}\ShalomKarrFilterTray.exe", INSTALL_DIR);
     if Path::new(&tray_path).exists() {
-        let _ = hidden_command("reg").args([
-            "add", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
-            "/v", "ShalomKarrFilter",
-            "/t", "REG_SZ",
-            "/d", &format!("\"{}\"", tray_path),
-            "/f",
-        ]).output();
+        reg_add(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "ShalomKarrFilter", "REG_SZ", &format!("\"{tray_path}\""));
     }
     install_extension_policy().unwrap_or_else(|e| {
         tracing_note(&format!("Warning: failed to set extension policy: {e}"));
@@ -758,22 +752,19 @@ fn register_uninstaller() -> Result<(), String> {
     }
     let uninstall_cmd_installed = format!("\"{}\" /uninstall", dest);
 
-    let key_path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter";
-    let output = hidden_command("reg")
-        .args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayName", "/t", "REG_SZ", "/d", "ShalomKarr Filter", "/f"])
-        .output()
-        .map_err(|e| format!("reg add failed: {e}"))?;
-    if !output.status.success() {
+    if !reg_add(UNINSTALL_KEY, "DisplayName", "REG_SZ", "ShalomKarr Filter") {
         return Err("Failed to register DisplayName".into());
     }
-
-    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "UninstallString", "/t", "REG_SZ", "/d", &uninstall_cmd_installed, "/f"]).output();
-    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayIcon", "/t", "REG_SZ", "/d", &dest, "/f"]).output();
-    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "Publisher", "/t", "REG_SZ", "/d", "ShalomKarr", "/f"]).output();
-    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayVersion", "/t", "REG_SZ", "/d", filter_release::VERSION, "/f"]).output();
-    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "NoModify", "/t", "REG_DWORD", "/d", "1", "/f"]).output();
-    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "NoRepair", "/t", "REG_DWORD", "/d", "1", "/f"]).output();
-
+    for (name, kind, value) in [
+        ("UninstallString", "REG_SZ", uninstall_cmd_installed.as_str()),
+        ("DisplayIcon", "REG_SZ", &dest),
+        ("Publisher", "REG_SZ", "ShalomKarr"),
+        ("DisplayVersion", "REG_SZ", filter_release::VERSION),
+        ("NoModify", "REG_DWORD", "1"),
+        ("NoRepair", "REG_DWORD", "1"),
+    ] {
+        reg_add(UNINSTALL_KEY, name, kind, value);
+    }
     Ok(())
 }
 
@@ -814,6 +805,12 @@ fn stop_service(name: &str, exe: &str) -> Result<(), String> {
     let _ = hidden_command("taskkill").args(["/F", "/IM", exe]).output();
     thread::sleep(Duration::from_secs(2));
     if stopped() { Ok(()) } else { Err(format!("{name} could not be stopped.")) }
+}
+
+/// Returns whether it worked.
+fn reg_add(key: &str, name: &str, kind: &str, value: &str) -> bool {
+    let output = hidden_command("reg").args(["add", key, "/v", name, "/t", kind, "/d", value, "/f"]).output();
+    output.is_ok_and(|o| o.status.success())
 }
 
 fn reg_delete(args: &[&str]) {

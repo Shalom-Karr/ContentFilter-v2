@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use filter_release::{FILES, MANIFEST};
 
-use crate::{hidden_command, run_sc, set_recovery, stop_service, DATA_DIR, DOWNLOAD_BASE, INSTALL_DIR, UNINSTALL_KEY};
+use crate::{reg_add, run_sc, set_recovery, stop_service, DATA_DIR, DOWNLOAD_BASE, INSTALL_DIR, UNINSTALL_KEY};
 
 const HEALTHY_WITHIN: Duration = Duration::from_secs(90);
 
@@ -90,9 +90,7 @@ fn apply(folder: &Path, version: &str) -> Result<(), String> {
         start();
         return Err(restored.err().map_or(e.clone(), |r| format!("{e}. Going back also failed: {r}")));
     }
-    let _ = hidden_command("reg")
-        .args(["add", UNINSTALL_KEY, "/v", "DisplayVersion", "/t", "REG_SZ", "/d", version, "/f"])
-        .output();
+    reg_add(UNINSTALL_KEY, "DisplayVersion", "REG_SZ", version);
     Ok(())
 }
 

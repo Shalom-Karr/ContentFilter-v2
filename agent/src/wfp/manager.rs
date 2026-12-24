@@ -1,11 +1,10 @@
-use std::net::Ipv6Addr;
 use std::time::Duration;
 
 use tracing::{error, info, warn};
 use windows::core::Error;
 use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 
-use super::engine::WfpEngine;
+use super::engine::{Outbound, Remote, WfpEngine};
 use super::rules::{self, WfpAction, WfpRule};
 use crate::shared_config::SharedConfig;
 
@@ -64,17 +63,19 @@ fn add_rule(engine: &WfpEngine, rule: &WfpRule) -> Result<usize, Error> {
     let app = rule.app_path.as_deref().map(|path| engine.get_app_id(path)).transpose()?;
     let protocol = rule.protocol.iana_number();
 
-    let ip = rule.ip.map(|ip| (ip, 32));
-    let mut result = engine
-        .add_outbound_filter(&rule.description, action, rule.weight, ip, rule.port, protocol, app, rule.persistent)
-        .map(|_| 1);
-    if rule.ipv6 && result.is_ok() {
-        let name = format!("{} [v6]", rule.description);
-        let ip = rule.ip.filter(|ip| ip.is_loopback()).map(|_| (Ipv6Addr::LOCALHOST, 128));
-        result = engine
-            .add_outbound_filter_v6(&name, action, rule.weight, ip, rule.port, protocol, app, rule.persistent)
-            .map(|_| 2);
-    }
+    let remotes = match rule.ip {
+        Some(ip) => vec![Remote::host(ip)],
+        None => vec![Remote::AnyV4, Remote::AnyV6],
+    };
+    let add = |&remote: &Remote| {
+        let name = match remote {
+            Remote::AnyV6 => format!("{} [v6]", rule.description),
+            _ => rule.description.clone(),
+        };
+        let (weight, port, persistent) = (rule.weight, rule.port, rule.persistent);
+        engine.add_outbound(&Outbound { name: &name, action, weight, remote, port, protocol, app, persistent })
+    };
+    let result = remotes.iter().try_for_each(|remote| add(remote).map(drop)).map(|()| remotes.len());
     if let Some(blob) = app {
         unsafe { WfpEngine::free_app_id(blob) };
     }

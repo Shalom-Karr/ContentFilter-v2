@@ -1,4 +1,4 @@
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WfpAction {
@@ -26,14 +26,14 @@ impl WfpProtocol {
 #[derive(Debug, Clone)]
 pub struct WfpRule {
     pub description: String,
-    pub ip: Option<Ipv4Addr>,
+    /// None means every address, both IPv4 and IPv6.
+    pub ip: Option<IpAddr>,
     pub port: Option<u16>,
     pub protocol: WfpProtocol,
     pub app_path: Option<String>,
     pub action: WfpAction,
     pub weight: u8,
     pub persistent: bool,
-    pub ipv6: bool,
 }
 
 impl WfpRule {
@@ -47,7 +47,6 @@ impl WfpRule {
             action: WfpAction::Block,
             weight: 10,
             persistent: true,
-            ipv6: true,
         }
     }
 
@@ -56,8 +55,8 @@ impl WfpRule {
         self
     }
 
-    fn ip(mut self, ip: Ipv4Addr) -> Self {
-        self.ip = Some(ip);
+    fn ip(mut self, ip: impl Into<IpAddr>) -> Self {
+        self.ip = Some(ip.into());
         self
     }
 
@@ -78,11 +77,6 @@ impl WfpRule {
 
     fn app(mut self, path: &str) -> Self {
         self.app_path = Some(path.to_string());
-        self
-    }
-
-    fn ipv4_only(mut self) -> Self {
-        self.ipv6 = false;
         self
     }
 }
@@ -114,14 +108,16 @@ pub fn default_rules() -> Vec<WfpRule> {
 
     // Connections to our own resolver pass the same firewall layer, so they need a permit too
     for protocol in [WfpProtocol::Udp, WfpProtocol::Tcp] {
-        rules.push(
-            WfpRule::block(&format!("Permit DNS to the filter ({protocol:?})"))
-                .permit()
-                .ip(Ipv4Addr::LOCALHOST)
-                .port(53)
-                .protocol(protocol)
-                .weight(15),
-        );
+        for ip in [IpAddr::from(Ipv4Addr::LOCALHOST), Ipv6Addr::LOCALHOST.into()] {
+            rules.push(
+                WfpRule::block(&format!("Permit DNS to the filter ({protocol:?})"))
+                    .permit()
+                    .ip(ip)
+                    .port(53)
+                    .protocol(protocol)
+                    .weight(15),
+            );
+        }
     }
 
     // Block all outbound DNS
@@ -176,8 +172,7 @@ pub fn default_rules() -> Vec<WfpRule> {
             WfpRule::block(&format!("Block DoH {ip}:443"))
                 .ip(ip)
                 .port(443)
-                .protocol(WfpProtocol::Tcp)
-                .ipv4_only(),
+                .protocol(WfpProtocol::Tcp),
         );
     }
 
