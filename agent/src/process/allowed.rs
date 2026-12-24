@@ -5,10 +5,13 @@ use std::path::{Path, PathBuf};
 
 use super::identity;
 
-/// Programs in the Windows folder that run commands or scripts, which would start anything else.
+/// Programs in the Windows folder that run commands, scripts or code from a file they are given, or start something
+/// else. Not all there are: Windows itself needs rundll32.exe and msiexec.exe.
 const WAYS_AROUND: &[&str] = &[
     "cmd.exe", "powershell.exe", "powershell_ise.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "mshta.exe", "wsl.exe",
     "wslhost.exe", "bash.exe", "msbuild.exe", "csc.exe", "vbc.exe", "installutil.exe", "regasm.exe", "regsvcs.exe",
+    "regsvr32.exe", "cmstp.exe", "odbcconf.exe", "jsc.exe", "microsoft.workflow.compiler.exe", "aspnet_compiler.exe",
+    "presentationhost.exe", "wmic.exe", "forfiles.exe", "pcalua.exe", "hh.exe",
 ];
 
 const WINDOWS: &str = r"c:\windows\";
@@ -180,7 +183,7 @@ mod tests {
         for file in ["explorer.exe", r"System32\LogonUI.exe", r"System32\osk.exe", r"System32\ctfmon.exe", r"splwow64.exe", r"ImmersiveControlPanel\SystemSettings.exe"] {
             assert!(installed(&format!(r"C:\Windows\{file}"), "", "Microsoft Windows"), "{file}");
         }
-        for file in ["cmd.exe", "powershell.exe", "wscript.exe", "cscript.exe", "mshta.exe", "msbuild.exe"] {
+        for file in ["cmd.exe", "powershell.exe", "wscript.exe", "cscript.exe", "mshta.exe", "msbuild.exe", "regsvr32.exe", "wmic.exe", "hh.exe"] {
             assert!(!installed(&format!(r"C:\Windows\System32\{file}"), "", "Microsoft Windows"), "{file}");
         }
         assert!(!installed(r"C:\Windows\System32\tool.exe", "cmd.exe", "Microsoft Windows"), "under another name");

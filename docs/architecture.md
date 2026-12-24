@@ -392,7 +392,7 @@ Detects and kills applications that could be used to bypass the filter.
 
 While `full_block` is on and `allowed_programs` is not empty, `agent/src/process/allowed.rs` decides about each program that a person opened. Programs of Windows' service accounts and in session 0 are left alone. Of the others, these may run:
 
-1. Files in `C:\Windows` that Windows or an administrator put there, except those that run commands or scripts (`cmd`, `powershell`, `wscript`, `cscript`, `mshta`, `msbuild` and similar), unless listed. So sign-in, Explorer, Settings, the screen keyboard, input methods and print dialogs go on, and so does everything else in that folder, such as Registry Editor or the old Notepad.
+1. Files in `C:\Windows` that Windows or an administrator put there, except those that run commands or scripts (`cmd`, `powershell`, `wscript`, `cscript`, `mshta`, `msbuild`, `regsvr32`, `wmic` and similar; the full list is `WAYS_AROUND`), unless listed. So sign-in, Explorer, Settings, the screen keyboard, input methods and print dialogs go on, and so does everything else in that folder, such as Registry Editor or the old Notepad.
 2. Our own programs, Microsoft Defender, the touch keyboard, and store packages that are part of Windows (known by the maker's id at the end of the folder name).
 3. A listed program, by file name or original name, that an administrator put under Program Files. Also programs in a folder below it (Adobe Reader's window), and one with the same name and another ending (`soffice.bin`).
 4. A listed program anywhere else, if its original name is on the list **and** its signature is valid. A browser renamed to `winword.exe` is closed. So is an unsigned program in a personal folder, even when it is listed: install it for all users.
@@ -400,7 +400,7 @@ While `full_block` is on and `allowed_programs` is not empty, `agent/src/process
 
 The owner of the file tells who put it there: TrustedInstaller, SYSTEM or the administrators. A blocked app stays blocked when it is also listed. The event names the closed program, at most once an hour for each file.
 
-Limits: a program runs for up to about 2 seconds before it is closed, it is not prevented from starting. Whoever has an administrator password can install a program under a listed name. Input methods and helpers of makers not on our list are closed until the manager adds them. A certificate that was withdrawn still counts, because the PC cannot ask.
+Limits: a program runs for up to about 2 seconds before it is closed, it is not prevented from starting. The list keeps people from opening other programs; it does not stop someone skilled from running code inside a Windows program that must stay open, such as `rundll32` or `msiexec`. That code has no internet either, because the firewall blocks every program. Whoever has an administrator password can install a program under a listed name. Input methods and helpers of makers not on our list are closed until the manager adds them. A certificate that was withdrawn still counts, because the PC cannot ask.
 
 ### Default blocked applications
 
