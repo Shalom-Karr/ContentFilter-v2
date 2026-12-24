@@ -351,7 +351,7 @@ function sidebarHTML() {
       <a href="/admin/index.html">${Icons.dashboard} Dashboard</a>
       <a href="/admin/devices.html">${Icons.monitor} Devices</a>
       <a href="/admin/partners.html" data-role="super_admin">${Icons.users} Partners</a>
-      <a href="/admin/logs.html">${Icons.list} Logs</a>
+      <a href="/admin/logs.html">${Icons.list} Activity</a>
       <a href="/admin/unblock-requests.html">${Icons.unlock} Unblock Requests</a>
       <a href="/admin/reports.html">${Icons.alert} Problem Reports</a>
       <a href="/admin/audit.html" data-role="super_admin">${Icons.shield} Audit Log</a>

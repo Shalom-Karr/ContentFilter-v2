@@ -2,7 +2,7 @@ import { cleanupExpiredEntries } from './ratelimit';
 import { Env } from './types';
 import { jsonResponse, fromDashboard, logout, notFromDashboard } from './middleware';
 import { login, register, verifyEmail, verifyLoginOtp, resendOtp, forgotPassword, resetPassword, changePassword, getProfile, updateProfile } from './auth';
-import { dashboardStats, listDevices, createDevice, getDevice, updateDevice, deleteDevice, restoreDevice, syncConfig, uploadLogs, getDeviceLogs, listAllLogs, activateDevice } from './devices';
+import { dashboardStats, listDevices, createDevice, getDevice, updateDevice, deleteDevice, restoreDevice, syncConfig, uploadLogs, getDeviceLogs, activateDevice } from './devices';
 import { listPartners, approvePartner, denyPartner, suspendPartner, activatePartner, unlockCategories } from './partners';
 import { setPin, pauseDevice, resumeDevice } from './pin';
 import { createCommand, listCommands, saveCommandOutput } from './commands';
@@ -11,6 +11,7 @@ import { createReport, listReports, updateReport } from './reports';
 import { createUninstallCode, redeemUninstallCode, showRecoveryCode } from './uninstall';
 import { createUnblockRequest, getDeviceUnblockRequests, listAllUnblockRequests, reviewUnblockRequest } from './blocklists';
 import { listAuditLogs } from './audit';
+import { blockedStats, exportLogs, overview, searchLogs } from './stats';
 
 type RouteHandler = (request: Request, env: Env, ...args: string[]) => Promise<Response>;
 
@@ -49,9 +50,12 @@ const routes: Route[] = [
 
   // Dashboard stats
   { method: 'GET', pattern: /^\/api\/dashboard\/stats$/, handler: dashboardStats },
+  { method: 'GET', pattern: /^\/api\/dashboard\/overview$/, handler: overview },
+  { method: 'GET', pattern: /^\/api\/dashboard\/blocked$/, handler: blockedStats },
 
   // Global logs (admin)
-  { method: 'GET', pattern: /^\/api\/logs$/, handler: listAllLogs },
+  { method: 'GET', pattern: /^\/api\/logs$/, handler: searchLogs },
+  { method: 'GET', pattern: /^\/api\/logs\/export$/, handler: exportLogs },
 
   // Audit log (super admin)
   { method: 'GET', pattern: /^\/api\/audit-logs$/, handler: listAuditLogs },

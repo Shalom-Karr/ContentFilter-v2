@@ -28,12 +28,10 @@ export async function dashboardStats(request: Request, env: Env): Promise<Respon
     ownerParams
   );
 
-  const deviceSubquery = account.role === 'super_admin'
-    ? ''
-    : ' AND device_id IN (SELECT id FROM devices WHERE managed_by = ?)';
+  const own = `device_id IN (SELECT id FROM devices${account.role === 'super_admin' ? '' : ' WHERE managed_by = ?'})`;
   const blockedResult = await queryOne<{ count: number }>(
     env.DB,
-    `SELECT COUNT(*) as count FROM activity_log WHERE event_type = 'blocked' AND created_at > datetime('now', '-1 day')${deviceSubquery}`,
+    `SELECT COUNT(*) as count FROM activity_log WHERE event_type = 'blocked' AND at > datetime('now', '-1 day') AND ${own}`,
     ownerParams
   );
   const unblockResult = await queryOne<{ count: number }>(
@@ -44,13 +42,13 @@ export async function dashboardStats(request: Request, env: Env): Promise<Respon
 
   // Someone keeps ending the filter: the third time within five minutes, seen in the last day.
   const { results: alerts } = await env.DB.prepare(
-    `SELECT e.device_id, d.name, MAX(e.created_at) AS last_at FROM (
-       SELECT device_id, created_at, LAG(created_at, 2) OVER (PARTITION BY device_id ORDER BY datetime(created_at)) AS third_last
+    `SELECT e.device_id, d.name, MAX(e.at) AS last_at FROM (
+       SELECT device_id, at, LAG(at, 2) OVER (PARTITION BY device_id ORDER BY at) AS third_last
        FROM activity_log
-       WHERE event_type = 'bypass_attempt' AND created_at > datetime('now', '-1 day')
+       WHERE event_type = 'bypass_attempt' AND at > datetime('now', '-1 day') AND ${own}
          AND json_valid(details) AND json_extract(details, '$.type') = 'filter_ended'
      ) e JOIN devices d ON d.id = e.device_id
-     WHERE datetime(e.created_at) <= datetime(e.third_last, '+5 minutes')${account.role === 'super_admin' ? '' : ' AND d.managed_by = ?'}
+     WHERE e.at <= datetime(e.third_last, '+5 minutes')
      GROUP BY e.device_id ORDER BY last_at DESC`
   ).bind(...ownerParams).all();
 
@@ -444,15 +442,6 @@ export async function uploadLogs(request: Request, env: Env): Promise<Response> 
   }
 
   return jsonResponse({ received: body.logs.length });
-}
-
-export async function listAllLogs(request: Request, env: Env): Promise<Response> {
-  const auth = await adminAuth(request, env);
-  if (auth instanceof Response) return auth;
-  const { account } = auth;
-
-  const url = new URL(request.url);
-  return findLogs(url, env, account, url.searchParams.get('device_id'));
 }
 
 async function findLogs(url: URL, env: Env, account: Account, deviceId: string | null): Promise<Response> {

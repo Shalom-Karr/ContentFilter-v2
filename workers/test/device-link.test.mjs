@@ -110,6 +110,17 @@ test('ending the filter three times within five minutes raises an alert for its 
   assert.equal((await alerts('stranger')).length, 0);
 });
 
+test('the start page counts the last day, however the PC writes its times, and only the own PCs', async () => {
+  const d = await newDevice('last-day');
+  const seen = async who => (await call('GET', '/dashboard/stats', as(who))).body;
+  const [mine, all, others] = [await seen('owner'), await seen('chief'), await seen('stranger')];
+  const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString();
+  const logs = [ago(1438), ago(1438).slice(0, 19).replace('T', ' '), ago(1442), ago(1442).slice(0, 19).replace('T', ' ')];
+  await call('POST', '/devices/logs', d.token, { logs: logs.map(timestamp => ({ event_type: 'blocked', timestamp })) });
+  assert.deepEqual([(await seen('owner')).blocked_today - mine.blocked_today, (await seen('chief')).blocked_today - all.blocked_today], [2, 2]);
+  assert.equal((await seen('stranger')).blocked_today, others.blocked_today);
+});
+
 test('two changes at the same moment cannot undo each other', async () => {
   const d = await newDevice('two-tabs');
   const { settings_revision } = (await call('GET', `/devices/${d.id}`, as('owner'))).body;

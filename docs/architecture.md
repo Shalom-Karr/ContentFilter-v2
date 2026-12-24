@@ -790,7 +790,10 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 | `PUT` | `/api/account/profile` | Session | Update profile |
 | `POST` | `/api/account/change-password` | Session | Change password |
 | `GET` | `/api/dashboard/stats` | Session | Dashboard stats (device count, active, blocked lookups in the last 24 hours, pending unblocks) |
-| `GET` | `/api/logs` | Session | Activity logs, filtered by device_id, event_type, from and before. `X-Total-Count` gives the number of matching rows |
+| `GET` | `/api/dashboard/overview` | Session | Every PC with what it last said about itself, and how many site requests and problem reports wait |
+| `GET` | `/api/dashboard/blocked?edges=t0,t1,…` | Session | Blocked lookups for each PC between the given times (seconds, at most 32 times and 31 days), the ten most blocked sites, and the numbers per category |
+| `GET` | `/api/logs` | Session | Activity, newest first. Filters: `device_id`, `event_type` and `category` (several, separated by commas), `q` (part of a site or program), `from`, `before`; also `limit`, `offset`, and `count=0` to leave the total out. Without `from` it is the last 30 days; at most 31 days. `X-Total-Count` stops at 10,001 |
+| `GET` | `/api/logs/export` | Session | The newest 5,000 matches with the same filters |
 | `GET` | `/api/devices` | Session | List user's devices, without their settings. `limit`, `offset`, and `removed=1` for removed ones. `X-Total-Count` gives the number of all |
 | `POST` | `/api/devices` | Session | Create device → returns activation_key. Takes the name, settings, PIN and longest pause together. The same `request_id` again gives the same device |
 | `POST` | `/api/devices/activate` | None | Installer activates with key and its own `device_token` → gets device_id, account_id and device_token |
@@ -801,7 +804,7 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 | `GET` | `/api/updates` | Session | The PCs that "Update all" would ask |
 | `POST` | `/api/updates` | Session | Ask PCs to update now: `{"device_ids": [...]}`, or `{}` for all of the account's PCs |
 | `PUT` | `/api/devices/{id}/pin` | Session | Set the PIN, whether it may pause, and the longest pause |
-| `GET` | `/api/devices/{id}/logs` | Session | Activity logs of one PC. Same filters and paging as `/api/logs`; `X-Total-Count` gives the number of all matches |
+| `GET` | `/api/devices/{id}/logs` | Session | Activity logs of one PC. Filters: event_type, from and before; `X-Total-Count` gives the number of all matches |
 | `GET` | `/api/devices/{id}/unblock-requests` | Session | Device-specific unblock requests |
 | `POST` | `/api/devices/sync` | Device | Send the applied revision, the pause that is running and any problems; get the current policy, its revision and any pause command. Also marks the device as seen |
 | `POST` | `/api/devices/logs` | Device | Upload activity logs. An entry with an `id` is stored once, however often it is sent. At most 1000 entries and 2 MB at once |

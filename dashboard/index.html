@@ -10,40 +10,82 @@
 <div class="layout">
   <div class="main">
     <div class="content">
-      <div id="alerts" role="alert"></div>
+      <section class="card overview-card" aria-labelledby="attention-title">
+        <div class="card-header"><h2 id="attention-title">Needs your attention</h2><small id="attention-time"></small></div>
+        <ul class="attention" id="attention"><li class="empty-state"><span class="spinner"></span></li></ul>
+      </section>
+
       <div class="card" id="stats-failed" role="alert" style="display:none;margin-bottom:1.5rem;padding:1rem">
         <p id="stats-failed-text"></p>
         <button class="btn btn-outline btn-sm" data-action="loadStats" style="margin-top:.75rem">Try again</button>
       </div>
       <div class="stats" id="stats">
         <div class="stat-card">
-          <div class="label">Total Devices</div>
+          <div class="label">PCs</div>
           <div class="value" id="stat-total">--</div>
         </div>
         <div class="stat-card">
-          <div class="label">Active Devices</div>
+          <div class="label">Online now</div>
           <div class="value" id="stat-active">--</div>
-          <div class="sub">Online in last 5 min</div>
+          <div class="sub">Seen in the last 5 minutes</div>
         </div>
         <div class="stat-card">
-          <div class="label">Blocked Lookups</div>
+          <div class="label">Blocked lookups</div>
           <div class="value" id="stat-blocked">--</div>
           <div class="sub">Last 24 hours. One visit can count several times</div>
         </div>
         <div class="stat-card">
-          <div class="label">Pending Unblock Requests</div>
+          <div class="label">Waiting site requests</div>
           <div class="value" id="stat-unblock">--</div>
         </div>
       </div>
 
-      <div class="card" style="margin-bottom:1.5rem">
+      <div class="range-row">
+        <h2>What was blocked</h2>
+        <div class="segments" role="group" aria-label="Time">
+          <button data-action="setRange" data-arg="24h" aria-pressed="false">24 hours</button>
+          <button data-action="setRange" data-arg="7d" aria-pressed="true">7 days</button>
+          <button data-action="setRange" data-arg="30d" aria-pressed="false">30 days</button>
+        </div>
+      </div>
+      <div class="card" id="blocked-failed" role="alert" style="display:none;margin-bottom:1.5rem;padding:1rem">
+        <p id="blocked-failed-text"></p>
+        <button class="btn btn-outline btn-sm" data-action="loadBlocked" style="margin-top:.75rem">Try again</button>
+      </div>
+      <div id="blocked" aria-busy="true">
+        <section class="card overview-card" aria-labelledby="chart-title">
+          <div class="card-header"><h2 id="chart-title">Blocked lookups</h2><small id="chart-total"></small></div>
+          <div class="card-body"><div id="chart"><span class="spinner"></span></div></div>
+        </section>
+        <div class="overview-pair">
+          <section class="card" aria-labelledby="sites-title">
+            <div class="card-header"><h2 id="sites-title">Most blocked sites</h2></div>
+            <ol class="ranked" id="top-sites"></ol>
+          </section>
+          <section class="card" aria-labelledby="categories-title">
+            <div class="card-header"><h2 id="categories-title">Blocked by category</h2></div>
+            <ol class="ranked" id="top-categories"></ol>
+          </section>
+        </div>
+      </div>
+
+      <section class="card overview-card" aria-labelledby="pcs-title">
+        <div class="card-header"><h2 id="pcs-title">Your PCs</h2><a href="/admin/devices.html" class="btn btn-ghost btn-sm">Manage PCs</a></div>
+        <table class="pc-table">
+          <thead><tr><th>Name</th><th>Now</th><th class="wide-only">Last seen</th><th class="wide-only">Blocked over time</th><th class="number">Blocked</th></tr></thead>
+          <tbody id="pc-list"><tr class="loading-row"><td colspan="5"><span class="spinner"></span></td></tr></tbody>
+        </table>
+        <button class="link-btn pc-more" id="pc-more" data-action="showAllPcs" hidden></button>
+      </section>
+
+      <div class="card overview-card">
         <div class="card-header">
-          <h2>Recent Activity</h2>
+          <h2>Recent activity</h2>
           <a href="/admin/logs.html" class="btn btn-ghost btn-sm">View all</a>
         </div>
         <div class="table-wrap">
-          <table>
-            <thead><tr><th>Time</th><th>Device</th><th>Event</th><th>Details</th></tr></thead>
+          <table class="stack-table">
+            <thead><tr><th>Time</th><th>PC</th><th>What happened</th><th>Details</th></tr></thead>
             <tbody id="recent-logs"><tr class="loading-row"><td colspan="4"><span class="spinner"></span></td></tr></tbody>
           </table>
         </div>
@@ -51,11 +93,11 @@
 
       <div class="card" data-role="super_admin">
         <div class="card-header">
-          <h2>Pending Partner Applications</h2>
+          <h2>Pending partner applications</h2>
           <a href="/admin/partners.html" class="btn btn-ghost btn-sm">Manage</a>
         </div>
         <div class="table-wrap">
-          <table>
+          <table class="stack-table">
             <thead><tr><th>Name</th><th>Organization</th><th>Applied</th><th>Actions</th></tr></thead>
             <tbody id="pending-partners"><tr class="loading-row"><td colspan="4"><span class="spinner"></span></td></tr></tbody>
           </table>
@@ -66,6 +108,8 @@
 </div>
 <script src="/admin/app.js"></script>
 <script src="/admin/events.js"></script>
+<script src="/admin/presets.js"></script>
+<script src="/admin/charts.js"></script>
 <script src="/admin/index.js"></script>
 </body>
 </html>

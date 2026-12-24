@@ -3,51 +3,61 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Logs - ShalomKarr Filter</title>
+<title>Activity - ShalomKarr Filter</title>
 <link rel="stylesheet" href="/admin/style.css">
 </head>
 <body>
 <div class="layout">
   <div class="main">
     <div class="content">
-      <h2 class="page-title">Activity Logs</h2>
+      <form class="log-filters" id="filters" data-action="applyFilters">
+        <div class="form-group log-search">
+          <label for="filter-q">Search by site or program</label>
+          <div class="search-row">
+            <input type="search" class="form-input" id="filter-q" placeholder="example.com or game.exe" maxlength="253" autocapitalize="none" spellcheck="false">
+            <button class="btn btn-primary">Search</button>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="filter-range">Time</label>
+          <select class="form-input" id="filter-range" data-action="applyFilters">
+            <option value="">Last 30 days</option>
+            <option value="7d">Last 7 days</option>
+            <option value="24h">Last 24 hours</option>
+            <option value="custom">Choose dates</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="filter-pc">PC</label>
+          <select class="form-input" id="filter-pc" data-action="applyFilters"><option value="">All PCs</option></select>
+        </div>
+        <div class="form-group">
+          <label for="filter-event">What happened</label>
+          <select class="form-input" id="filter-event" data-action="applyFilters"><option value="">Everything</option></select>
+        </div>
+        <div class="form-group">
+          <label for="filter-category">Why it was blocked</label>
+          <select class="form-input" id="filter-category" data-action="applyFilters"><option value="">Any reason</option></select>
+        </div>
+        <div class="log-dates" id="filter-dates" hidden>
+          <div class="form-group"><label for="filter-start">First day</label><input type="date" class="form-input" id="filter-start" data-action="applyFilters"></div>
+          <div class="form-group"><label for="filter-end">Last day</label><input type="date" class="form-input" id="filter-end" data-action="applyFilters"></div>
+        </div>
+      </form>
+      <div class="chips" id="chips" role="group" aria-label="Filters in use"></div>
 
-      <div class="filters">
-        <div class="form-group">
-          <label>Start Date</label>
-          <input type="date" class="form-input" id="filter-start">
-        </div>
-        <div class="form-group">
-          <label>End Date</label>
-          <input type="date" class="form-input" id="filter-end">
-        </div>
-        <div class="form-group">
-          <label>Device</label>
-          <select class="form-input" id="filter-device">
-            <option value="">All devices</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label>Event Type</label>
-          <select class="form-input" id="filter-event">
-            <option value="">All events</option>
-            <option value="blocked">Site blocked</option>
-            <option value="app_blocked">Program closed</option>
-            <option value="bypass_attempt">Bypass attempt stopped</option>
-            <option value="pause">Filter paused</option>
-            <option value="uninstall_attempt">Wrong uninstall code</option>
-          </select>
-        </div>
-        <div class="form-group" style="display:flex;align-items:flex-end">
-          <button class="btn btn-primary" data-action="applyFilters">Filter</button>
+      <div class="log-bar">
+        <span id="log-count" role="status"></span>
+        <div>
+          <button class="btn btn-outline btn-sm" id="live-btn" data-action="toggleLive">Stop live refresh</button>
+          <button class="btn btn-outline btn-sm" id="export-btn" data-action="exportCsv"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M4 21h16"/></svg> Download as CSV</button>
         </div>
       </div>
-
       <div class="card">
         <div class="table-wrap">
-          <table>
-            <thead><tr><th>Timestamp</th><th>Device</th><th>Event</th><th>Domain / Details</th></tr></thead>
-            <tbody id="log-list"><tr class="loading-row"><td colspan="4"><span class="spinner"></span></td></tr></tbody>
+          <table class="stack-table">
+            <thead><tr><th>Time</th><th>PC</th><th>What happened</th><th>Site, program or details</th><th>Why</th></tr></thead>
+            <tbody id="log-list"><tr class="loading-row"><td colspan="5"><span class="spinner"></span></td></tr></tbody>
           </table>
         </div>
       </div>
@@ -55,8 +65,28 @@
     </div>
   </div>
 </div>
+
+<div class="modal-overlay" id="entry-modal">
+  <div class="modal">
+    <div class="modal-header"><h3>One entry</h3><button class="btn btn-ghost btn-sm" data-close-modal>Close</button></div>
+    <div class="modal-body">
+      <dl class="entry" id="entry"></dl>
+      <form class="entry-allow" id="entry-allow" data-action="allowSite">
+        <label for="allow-site" id="allow-label"></label>
+        <div class="search-row">
+          <input class="form-input" id="allow-site" autocapitalize="none" spellcheck="false" autocomplete="off" required>
+          <button class="btn btn-primary" id="allow-btn">Allow this site</button>
+        </div>
+        <p class="form-hint" id="allow-hint"></p>
+      </form>
+    </div>
+    <div class="modal-footer" id="entry-links"></div>
+  </div>
+</div>
 <script src="/admin/app.js"></script>
 <script src="/admin/events.js"></script>
+<script src="/admin/presets.js"></script>
+<script src="/admin/charts.js"></script>
 <script src="/admin/logs.js"></script>
 </body>
 </html>
