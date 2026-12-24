@@ -233,4 +233,4 @@ That report says all 12 tests passed. These results do not support that:
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push. All three jobs must pass before a release: Windows (lints, tests, build), the browser extension, and the server with the dashboard in a real Chrome.
+`.github/workflows/ci.yml` runs on every push, except when only `.md` files or `docs/` changed. All three jobs must pass before a release: Windows (lints, tests, build), the browser extension, and the server with the dashboard in a real Chrome.

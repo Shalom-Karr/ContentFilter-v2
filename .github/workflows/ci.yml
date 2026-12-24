@@ -1,8 +1,11 @@
 name: CI
 
 on:
+  # Text and films change nothing that is tested here.
   push:
+    paths-ignore: ['**.md', 'docs/**']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**']
 
 permissions:
   contents: read
