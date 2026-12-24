@@ -215,6 +215,21 @@ Windows 11 VM, the files from the GitHub releases (hashes compared with `docs/re
 
 Windows in the VM crashed once during these tests. The report names only Windows' own code, and the step was repeated.
 
+### Run O: 0.5.1 (2026-12-24, builds 22089d6 and 845b119)
+
+Windows 11 VM, test key, local test server. The first five points ran on 22089d6, the rest on 845b119, which adds the last two fixes to the same programs. Not finished: see the last point.
+
+- **Update from 0.5.0:** a blocked site, a gambling site and a blocked app stayed blocked, also without internet right after the agent was ended.
+- **Tray program:** after the update to 0.5.1 the old one ran until the next sign-in, as expected. After the update to the next version the new one took over by itself, 392 seconds after the dashboard showed the update (V46).
+- **Watch-only mode ended by the PC itself, then switched on anew:** the dashboard did not say "confirmed" while the PC still blocked (V48). That it says so afterwards was not watched.
+- **Only my sites, or nothing, at certain hours:** worked in all three modes, set through the server, not by clicking. Changes came within 12 seconds of the set time, and a running download was ended. Where both kinds of hours overlap, nothing opened. An allowed kind of site that closes during the hours has not been shown yet.
+- **Uninstall and power cuts:** a cut while the last window was open left no program folder after the restart, and a filter installed again before that restart was not touched (V44). Browser policies of others came back on the second try of an uninstall that was cut off (V47).
+- **Fault found and fixed: DNS servers typed in by hand were lost at uninstall (V52).** On 845b119 they came back in all seven cases, also after a restart: typed in with `netsh`, with PowerShell, in the Settings app, and there with DNS over HTTPS; two servers per family; a PC updated from 0.5.0; and with the network cable out.
+- **Fault found and fixed: an uninstall cut off between its two services could not be finished.** Cut at exactly that moment, the filter now goes on blocking after the restart, and a second try removes everything. It needs a new recovery code when the PC was online in between, because the used one is replaced.
+- **Not finished when this was written:** names of an office network, programs that get around the filter, another program on the DNS port, "Work tools", an update that loses its lists, and changed release files.
+
+The VM stood still several times, once for 34 minutes. Results from those times were thrown away and the steps repeated.
+
 ## Gap list (2026-12-24, updated for 0.5.0)
 
 ### 1. Install
@@ -229,6 +244,7 @@ Windows in the VM crashed once during these tests. The report names only Windows
 - Safe Mode with Networking, the process monitor and the proxy guard are part of the 0.4.0 VM run, which is not finished.
 
 ### 4. Uninstall
+- DNS servers typed in by hand are lost when 0.4.0 or 0.5.0 is removed. Fixed in 0.5.1 (run O).
 - Uninstall needs the server. From 0.5.0 a PC that was removed from the list can still get a code. One that was deleted for good cannot.
 
 ### 5. Self-update

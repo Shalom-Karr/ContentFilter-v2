@@ -2,7 +2,7 @@
 
 ## 0.5.1 (not released yet)
 
-Covered by unit tests and server tests. None of it has been seen in a VM yet.
+What was seen in a Windows 11 VM, and what was not, is in [PROOF.md](PROOF.md), run O. The rest is covered by unit tests and server tests.
 
 ### New
 
