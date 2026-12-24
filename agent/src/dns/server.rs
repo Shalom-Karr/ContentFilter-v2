@@ -216,7 +216,7 @@ async fn handle_tcp_client(
             return Ok(());
         }
         let msg_len = u16::from_be_bytes(len_buf) as usize;
-        if msg_len < DNS_HEADER_LEN || msg_len > MAX_DNS_PACKET {
+        if !(DNS_HEADER_LEN..=MAX_DNS_PACKET).contains(&msg_len) {
             return Ok(());
         }
 
@@ -225,7 +225,7 @@ async fn handle_tcp_client(
 
         let response = handle_query(&msg, blocklist, blocked_cache, pause, primary, secondary)
             .await
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
 
         let resp_len = (response.len() as u16).to_be_bytes();
         stream.write_all(&resp_len).await?;

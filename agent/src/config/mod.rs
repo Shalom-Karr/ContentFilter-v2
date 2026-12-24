@@ -74,7 +74,7 @@ pub struct FilterConfig {
     pub revision: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PauseState {
     pub active: bool,
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,

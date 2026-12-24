@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::btree_map::{BTreeMap, Entry};
 use std::net::Ipv4Addr;
 use std::process::Command;
 use std::sync::Mutex;
@@ -46,8 +46,8 @@ pub fn redirect_all_adapters() -> Vec<String> {
             // The saved file must hold the original before it is overwritten, in case we crash.
             let mut backup = saved_backup();
             let key = format!("{}/{}", family.name, adapter.id);
-            if !backup.contains_key(&key) {
-                backup.insert(key, current.clone());
+            if let Entry::Vacant(original) = backup.entry(key) {
+                original.insert(current.clone());
                 if let Err(e) = save_backup(&backup) {
                     error!(error = %e, "Failed to save original DNS");
                 }

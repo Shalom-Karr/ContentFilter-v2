@@ -400,11 +400,9 @@ impl Inspector {
 
     /// False in watch-only mode, which records the site instead. Never the page: its address is private.
     fn refuses(&self, rules: &Rules, site: &Site, reason: &'static str) -> bool {
-        if rules.watch_only {
-            if self.recorded.lock().unwrap().insert((site.host.clone(), reason), ()) {
-                if let Some(logger) = crate::logging::logger() {
-                    logger.log_would_block("would_block", &site.host, reason);
-                }
+        if rules.watch_only && self.recorded.lock().unwrap().insert((site.host.clone(), reason), ()) {
+            if let Some(logger) = crate::logging::logger() {
+                logger.log_would_block("would_block", &site.host, reason);
             }
         }
         !rules.watch_only

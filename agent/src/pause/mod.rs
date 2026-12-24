@@ -8,6 +8,7 @@ use tracing::info;
 
 use crate::config::PauseState;
 
+#[derive(Default)]
 pub struct PauseManager {
     state: Arc<RwLock<PauseState>>,
     changed: Notify,
@@ -15,13 +16,7 @@ pub struct PauseManager {
 
 impl PauseManager {
     pub fn new() -> Self {
-        Self {
-            state: Arc::new(RwLock::new(PauseState {
-                active: false,
-                expires_at: None,
-            })),
-            changed: Notify::new(),
-        }
+        Self::default()
     }
 
     pub async fn is_paused(&self) -> bool {
@@ -96,7 +91,7 @@ impl PauseManager {
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
             let should_cancel = {
                 let state = self.state.read().await;
-                state.active && state.expires_at.map_or(false, |exp| Utc::now() >= exp)
+                state.active && state.expires_at.is_some_and(|exp| Utc::now() >= exp)
             };
             if should_cancel {
                 self.cancel_pause().await;

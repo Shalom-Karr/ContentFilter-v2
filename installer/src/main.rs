@@ -226,10 +226,12 @@ fn activate_key(key: &str) -> Result<ActivateResponse, String> {
 }
 
 fn make_font(height: i32, weight: i32) -> HFONT {
-    let mut lf = LOGFONTW::default();
-    lf.lfHeight = height;
-    lf.lfWeight = weight;
-    lf.lfQuality = FONT_QUALITY(5); // CLEARTYPE_QUALITY
+    let mut lf = LOGFONTW {
+        lfHeight: height,
+        lfWeight: weight,
+        lfQuality: FONT_QUALITY(5), // CLEARTYPE_QUALITY
+        ..Default::default()
+    };
     let face = wide("Segoe UI");
     let n = face.len().min(32);
     lf.lfFaceName[..n].copy_from_slice(&face[..n]);
@@ -269,6 +271,7 @@ fn is_elevated() -> bool {
 // UI creation helpers
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn create_static(
     parent: HWND,
     inst: HMODULE,
@@ -298,6 +301,7 @@ unsafe fn create_static(
     .unwrap_or_default()
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn create_owner_button(
     parent: HWND,
     inst: HMODULE,
@@ -785,7 +789,7 @@ fn authorize_uninstall(code: &str) -> Result<(), String> {
 
 fn stop_service(name: &str, exe: &str) -> Result<(), String> {
     let stopped = || {
-        hidden_command("sc").args(["query", name]).output().map_or(false, |o| {
+        hidden_command("sc").args(["query", name]).output().is_ok_and(|o| {
             let text = String::from_utf8_lossy(&o.stdout).into_owned();
             text.contains("STOPPED") || text.contains("1060")
         })
@@ -1394,7 +1398,7 @@ fn get_key_from_args() -> Option<String> {
     for arg in &args[1..] {
         let upper = arg.to_uppercase();
         if upper.starts_with("/KEY=") || upper.starts_with("--KEY=") {
-            return Some(arg.splitn(2, '=').nth(1)?.trim().to_string());
+            return Some(arg.split_once('=')?.1.trim().to_string());
         }
     }
     // Check for --uninstall flag

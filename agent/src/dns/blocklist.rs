@@ -9,6 +9,7 @@ use tracing::{info, warn};
 use crate::config::FilterCategory;
 use crate::dns::{matcher, safesearch};
 
+#[derive(Default)]
 pub struct BlockedDomainCache {
     entries: RwLock<HashMap<String, (FilterCategory, Instant)>>,
     watched: RwLock<HashMap<String, Instant>>,
@@ -16,10 +17,7 @@ pub struct BlockedDomainCache {
 
 impl BlockedDomainCache {
     pub fn new() -> Self {
-        Self {
-            entries: RwLock::new(HashMap::new()),
-            watched: RwLock::default(),
-        }
+        Self::default()
     }
 
     /// Returns true if this domain was not already blocked in the last five minutes.
@@ -29,7 +27,7 @@ impl BlockedDomainCache {
         let previous = entries.insert(normalized, (category, Instant::now()));
         // Evict entries older than 5 minutes
         entries.retain(|_, (_, ts)| ts.elapsed().as_secs() < 300);
-        previous.map_or(true, |(_, ts)| ts.elapsed().as_secs() >= 300)
+        previous.is_none_or(|(_, ts)| ts.elapsed().as_secs() >= 300)
     }
 
     /// The same for a site that was let through in watch-only mode. Kept apart, so that the first real
@@ -53,6 +51,7 @@ impl BlockedDomainCache {
     }
 }
 
+#[derive(Default)]
 pub struct BlocklistManager {
     /// Sorted, so a site on several lists always gets the same category.
     categories: RwLock<BTreeMap<FilterCategory, HashSet<String>>>,
@@ -96,17 +95,7 @@ impl BlocklistManager {
     }
 
     pub fn new() -> Self {
-        Self {
-            categories: RwLock::new(BTreeMap::new()),
-            whitelist: RwLock::new(HashSet::new()),
-            blacklist: RwLock::new(HashSet::new()),
-            whitelist_only: RwLock::new(false),
-            watch_only: RwLock::new(false),
-            server: RwLock::new(String::new()),
-            off_hours: RwLock::new(false),
-            safe_search: RwLock::new(false),
-            adult: RwLock::new(false),
-        }
+        Self::default()
     }
 
     /// Load all blocklist files from a directory.
