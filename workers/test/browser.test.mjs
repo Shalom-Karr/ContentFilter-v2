@@ -60,6 +60,9 @@ async function tab() {
   const opened = await context.newPage();
   opened.on('pageerror', e => errors.push(String(e)));
   opened.asked = [];
+  opened.busy = new Set();
+  opened.on('request', r => { opened.busy.add(r); opened.lastBusy = Date.now(); });
+  for (const done of ['requestfinished', 'requestfailed']) opened.on(done, r => { opened.busy.delete(r); opened.lastBusy = Date.now(); });
   opened.on('dialog', d => {
     opened.asked.push(d.message());
     return opened.refuse ? d.dismiss() : d.accept(d.type() === 'prompt' ? opened.typed : undefined);
@@ -110,7 +113,12 @@ async function until(check, arg, on = page) {
   }
 }
 /** Waits until the pages have asked everything they wanted to ask. */
-const quiet = async (on = page) => { await on.waitForLoadState('networkidle'); await on.waitForTimeout(150); };
+const quiet = async (on = page) => {
+  await on.waitForLoadState('networkidle');
+  // That state is reached once per page and does not end with the next request. On a busy PC an answer can take long.
+  const end = Date.now() + 8000;
+  do await on.waitForTimeout(150); while (Date.now() < end && (on.busy.size || Date.now() - on.lastBusy < 150));
+};
 
 /** Holds back the answers to matching requests. The server has already done the work. */
 async function hold(method, path, on = page) {
@@ -825,13 +833,16 @@ test('only the sites on the list: always, or only at certain hours', async () =>
   await page.click('#site-mode [value=all]');
   await page.click('#mode-save');
   await page.locator('#mode-list').waitFor({ state: 'hidden' });
+  await quiet();
   await part('hours');
   assert.match(await text('schedule-hint'), /your list is empty: nothing will open\. Add sites to your list/);
   await shot('list-empty');
 });
 
 test('the overview says what opens at this hour, and old hours say what they do in each mode', async () => {
-  const a = await pc('Study PC', { mode: 'all', whitelisted_domains: FIVE, schedules: [aroundNow('list')] }, '0.5.1');
+  // Once: the minute can change while the page loads.
+  const now = aroundNow('list');
+  const a = await pc('Study PC', { mode: 'all', whitelisted_domains: FIVE, schedules: [now] }, '0.5.1');
   await page.goto(`${base}/admin/devices.html`);
   const seen = async (settings, version = '0.5.1') => {
     await db.prepare('UPDATE devices SET settings = ? WHERE id = ?').bind(JSON.stringify({ whitelisted_domains: FIVE, ...settings }), a.id).run();
@@ -841,7 +852,7 @@ test('the overview says what opens at this hour, and old hours say what they do 
     return [await text('opens-now'), await text('schedules')];
   };
   await open(a);
-  const end = await page.evaluate(end => new Date(2000, 0, 1, 0, end).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), aroundNow().end);
+  const end = await page.evaluate(end => new Date(2000, 0, 1, 0, end).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), now.end);
   assert.equal(await text('opens-now'), `Only 5 sites open until ${end}.`);
   await shot('overview-now');
   // aroundNow() moves on with the clock, so its end is not compared again.

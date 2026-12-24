@@ -235,8 +235,12 @@ mod tests {
     async fn a_program_that_took_our_port_loses_it() {
         // Alone on the address, and on every address of this PC in a way that shuts others out.
         for (ip, exclusive) in [("Loopback", false), ("Any", true)] {
-            // The server needs the number for TCP as well, where another program or Windows itself can have it.
-            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            // Free for TCP, which the server needs too, and for UDP: another program or Windows itself can have either.
+            let free = (0..100).find_map(|_| {
+                let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let port = tcp.local_addr().unwrap().port();
+                std::net::UdpSocket::bind(("0.0.0.0", port)).is_ok().then_some(port)
+            }).unwrap();
             let script = format!(
                 "$s=[Net.Sockets.Socket]::new('InterNetwork','Dgram','Udp'); $s.ExclusiveAddressUse=${exclusive}; \
                  $s.Bind([Net.IPEndPoint]::new([Net.IPAddress]::{ip},{free})); $s.LocalEndPoint.Port; Start-Sleep 60"
