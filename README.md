@@ -12,7 +12,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 ## Features
 
 - **DNS Filtering** — Local resolver on 127.0.0.1:53 and [::1]:53, enforced on every connected network, with category-based blocklists; pause-aware (bypasses blocklist during PIN pause)
-- **WFP Network Blocking** — IPv4 AND IPv6 filters blocking VPN, Tor, DoH (21 provider IPs), DoT, SSH tunnels, SOCKS, HTTP/Squid proxies, Cloudflare WARP
+- **WFP Network Blocking** — IPv4 AND IPv6 filters blocking VPN, Tor, known DoH servers, DoT, SSH tunnels, SOCKS, HTTP/Squid proxies, Cloudflare WARP
 - **Browser Policy Enforcement** — Registry policies disable built-in DoH in Chrome, Edge, Firefox, Brave, Vivaldi, Opera, and Zen; re-enforced every 3 seconds
 - **Process Monitoring** — Closes VPN, Tor and proxy programs, and the apps blocked in the dashboard, within seconds. Recognises them by file name, the original name inside the file, the company that signed them, or install folder, so renaming is not enough
 - **Proxy Lock & Hosts Guard** — Windows ignores each user's own proxy settings, managed browsers cannot be given another proxy, and changes to the hosts file are reverted within seconds

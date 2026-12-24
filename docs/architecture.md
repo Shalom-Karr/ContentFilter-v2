@@ -240,13 +240,7 @@ Installed atomically in a WFP transaction on startup:
 | Permit DNS to the filter | 53 UDP/TCP, loopback | **PERMIT** (weight 15) | Let programs reach our resolver |
 | Permit own process DNS | 53 UDP/TCP | **PERMIT** (weight 15) | Let our agent forward DNS queries |
 | Block all DNS | 53 UDP/TCP | BLOCK | Prevent direct DNS to external resolvers |
-| Block DoH (8.8.8.8) | 443 TCP | BLOCK | Google DNS over HTTPS |
-| Block DoH (8.8.4.4) | 443 TCP | BLOCK | Google DNS over HTTPS |
-| Block DoH (1.1.1.1) | 443 TCP | BLOCK | Cloudflare DNS over HTTPS |
-| Block DoH (1.0.0.1) | 443 TCP | BLOCK | Cloudflare DNS over HTTPS |
-| Block DoH (9.9.9.9) | 443 TCP | BLOCK | Quad9 DNS over HTTPS |
-| Block DoH (208.67.222.222) | 443 TCP | BLOCK | OpenDNS over HTTPS |
-| Block DoH (208.67.220.220) | 443 TCP | BLOCK | OpenDNS over HTTPS |
+| Block DoH, one rule per address | 443 TCP | BLOCK | Encrypted DNS servers of 11 providers, IPv4 and IPv6 (`DOH_SERVERS` in `rules.rs`) |
 | Block DoT | 853 TCP | BLOCK | DNS over TLS |
 | Block OpenVPN | 1194 UDP/TCP | BLOCK | OpenVPN protocol |
 | Block WireGuard | 51820 UDP | BLOCK | WireGuard protocol |
@@ -255,6 +249,17 @@ Installed atomically in a WFP transaction on startup:
 | Block IKEv2 | 500, 4500 UDP | BLOCK | IPsec/IKEv2 VPN |
 | Block SOCKS | 1080 TCP | BLOCK | SOCKS proxy |
 | Block Tor | 9050 TCP | BLOCK | Tor SOCKS proxy |
+
+### What the list of encrypted DNS addresses adds
+
+While the agent runs, the list adds little. Programs can only connect to addresses our DNS server handed out (next section), and it does not hand out names on the Proxy list (when that category is on) or on the built-in list of encrypted DNS names. The list matters in two cases:
+
+- **The agent is not running.** The limit on addresses ends with it, but these rules stay. Encrypted DNS servers that are not on the list can then be reached.
+- **Someone points an ordinary name at such a server.** Our DNS server would hand out the address, and this block still wins.
+
+It covers TCP only. HTTP/3 to these servers uses UDP 443, which only the limit on addresses stops.
+
+The list is part of the program, so it changes only with an update. Before a release, run `cargo test -p content-filter-agent -- --ignored encrypted_dns_addresses`. It looks up each provider and names any address that is missing. NextDNS answers with a different server in each place, so only its shared addresses are listed.
 
 ### Connections only to addresses from our DNS
 
@@ -921,7 +926,7 @@ The installer disables Windows features that provide isolated network stacks cap
 |---------|---------------------|-------------------|
 | **Language** | C# (trivially decompilable with ILSpy/dnSpy) | Rust (compiled to native code, hard to reverse-engineer) |
 | **Network filtering** | WFP + LSP (LSP is deprecated since Vista, unreliable) | WFP only (modern, kernel-integrated, reliable, IPv4+IPv6) |
-| **DNS bypass protection** | Limited | Blocks DoH (21 providers), DoT, browser policies enforced, all external DNS |
+| **DNS bypass protection** | Limited | Blocks known DoH servers, DoT, browser policies enforced, all external DNS |
 | **VPN blocking** | Varies | Blocks OpenVPN, WireGuard, L2TP, PPTP, IKEv2, SSH, SOCKS, WARP, Tor |
 | **Self-healing** | Basic watchdog | Dual-service mutual monitoring + WFP auto-repair + registry revert |
 | **File integrity** | Rare | SHA-256 binary verification every 30 seconds |

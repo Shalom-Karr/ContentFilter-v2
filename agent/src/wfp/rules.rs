@@ -81,6 +81,28 @@ impl WfpRule {
     }
 }
 
+/// Public encrypted DNS servers: a name to compare the addresses with, or a note, and the addresses.
+/// docs/architecture.md says what this list adds and how to check it.
+pub const DOH_SERVERS: [(&str, &[&str]); 16] = [
+    ("dns.google", &["8.8.8.8", "8.8.4.4", "2001:4860:4860::8888", "2001:4860:4860::8844"]),
+    ("one.one.one.one", &["1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"]),
+    ("cloudflare-dns.com", &["104.16.248.249", "104.16.249.249", "2606:4700::6810:f8f9", "2606:4700::6810:f9f9"]),
+    ("dns.quad9.net", &["9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9"]),
+    ("doh.opendns.com", &["146.112.41.2", "2620:119:fc::2"]),
+    ("OpenDNS, plain", &["208.67.222.222", "208.67.220.220", "2620:119:35::35", "2620:119:53::53"]),
+    // The name leads to a nearby server, a different one in each place. Those are not listed.
+    ("NextDNS, shared", &["45.90.28.0", "45.90.30.0", "2a07:a8c0::", "2a07:a8c1::"]),
+    ("dns.adguard-dns.com", &["94.140.14.14", "94.140.15.15", "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff"]),
+    ("doh.cleanbrowsing.org", &["185.228.168.10", "185.228.168.168"]),
+    ("CleanBrowsing, others", &["185.228.169.168", "2a0d:2a00:1::", "2a0d:2a00:2::"]),
+    ("dns.mullvad.net", &["194.242.2.2", "2a07:e340::2"]),
+    ("freedns.controld.com", &["76.76.2.11", "2606:1a40::11"]),
+    ("dns.controld.com", &["76.76.2.22", "2606:1a40::22"]),
+    ("Control D, plain", &["76.76.2.0", "76.76.10.0", "2606:1a40::", "2606:1a40:1::"]),
+    ("dns.sb", &["185.222.222.222", "45.11.45.11", "2a09::", "2a11::"]),
+    ("doh.libredns.gr", &["116.202.176.26", "2a01:4f8:1c0c:8274::1"]),
+];
+
 pub fn default_rules() -> Vec<WfpRule> {
     let self_exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
@@ -132,42 +154,8 @@ pub fn default_rules() -> Vec<WfpRule> {
             .protocol(WfpProtocol::Tcp),
     );
 
-    // Block DoH endpoints by IP:443
-    let doh_ips: &[Ipv4Addr] = &[
-        // Google
-        Ipv4Addr::new(8, 8, 8, 8),
-        Ipv4Addr::new(8, 8, 4, 4),
-        // Cloudflare
-        Ipv4Addr::new(1, 1, 1, 1),
-        Ipv4Addr::new(1, 0, 0, 1),
-        Ipv4Addr::new(104, 16, 248, 249),
-        Ipv4Addr::new(104, 16, 249, 249),
-        // Quad9
-        Ipv4Addr::new(9, 9, 9, 9),
-        // OpenDNS
-        Ipv4Addr::new(208, 67, 222, 222),
-        Ipv4Addr::new(208, 67, 220, 220),
-        // NextDNS
-        Ipv4Addr::new(45, 90, 28, 0),
-        Ipv4Addr::new(45, 90, 30, 0),
-        // AdGuard
-        Ipv4Addr::new(94, 140, 14, 14),
-        Ipv4Addr::new(94, 140, 15, 15),
-        // CleanBrowsing
-        Ipv4Addr::new(185, 228, 168, 168),
-        Ipv4Addr::new(185, 228, 169, 168),
-        // Mullvad
-        Ipv4Addr::new(194, 242, 2, 2),
-        // Control D
-        Ipv4Addr::new(76, 76, 2, 0),
-        Ipv4Addr::new(76, 76, 10, 0),
-        // DNS.SB
-        Ipv4Addr::new(185, 222, 222, 222),
-        Ipv4Addr::new(185, 184, 222, 222),
-        // LibreDNS
-        Ipv4Addr::new(116, 202, 176, 26),
-    ];
-    for &ip in doh_ips {
+    for ip in DOH_SERVERS.iter().flat_map(|(_, addresses)| *addresses) {
+        let ip: IpAddr = ip.parse().expect("the list holds only addresses");
         rules.push(
             WfpRule::block(&format!("Block DoH {ip}:443"))
                 .ip(ip)
@@ -239,4 +227,33 @@ pub fn default_rules() -> Vec<WfpRule> {
     );
 
     rules
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encrypted_dns_is_blocked_by_ipv4_and_ipv6_address() {
+        let rules = default_rules();
+        let blocked = |ip: &str| {
+            let ip: IpAddr = ip.parse().unwrap();
+            rules.iter().any(|r| r.ip == Some(ip) && r.port == Some(443) && r.action == WfpAction::Block)
+        };
+        assert!(blocked("8.8.8.8") && blocked("2001:4860:4860::8888") && blocked("2606:4700:4700::1111"));
+        assert!(!blocked("127.0.0.1") && !blocked("::1"));
+        let mut all: Vec<_> = DOH_SERVERS.iter().flat_map(|(_, addresses)| *addresses).collect();
+        let listed = all.len();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), listed, "an address is listed twice");
+    }
+
+    #[test]
+    fn our_own_dns_server_can_be_reached_over_both_protocols() {
+        for ip in ["127.0.0.1", "::1"] {
+            let permits = default_rules().into_iter().filter(|r| r.ip == Some(ip.parse().unwrap()) && r.port == Some(53));
+            assert_eq!(permits.filter(|r| r.action == WfpAction::Permit && r.weight == 15).count(), 2, "{ip}");
+        }
+    }
 }

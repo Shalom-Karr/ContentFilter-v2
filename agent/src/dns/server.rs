@@ -598,6 +598,18 @@ mod tests {
         assert!(reply.status().is_success());
     }
 
+    #[tokio::test]
+    #[ignore = "needs the internet"]
+    async fn the_encrypted_dns_addresses_are_current() {
+        for (name, listed) in crate::wfp::rules::DOH_SERVERS.iter().filter(|(name, _)| !name.contains(' ')) {
+            let found = own_lookup(name).await;
+            assert!(!found.is_empty(), "{name} was not found");
+            for ip in found {
+                assert!(listed.contains(&ip.to_string().as_str()), "{name} now also uses {ip}");
+            }
+        }
+    }
+
     #[test]
     fn answers_that_point_at_this_pc_are_refused() {
         let named = |ip: &str| names_this_pc(&["93.184.216.34".parse().unwrap(), ip.parse().unwrap()]);
