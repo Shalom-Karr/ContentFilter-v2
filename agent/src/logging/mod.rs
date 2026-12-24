@@ -141,6 +141,15 @@ impl ActivityLogger {
         }
     }
 
+    /// One the watchdog noted while we were not running. `at` is in seconds since 1970.
+    pub fn log_noted_attempt(&self, at: u64, attempt_type: &str, details: &str) {
+        let Ok(conn) = self.conn.lock() else { return };
+        let sql = "INSERT INTO bypass_attempts (timestamp, attempt_type, details, reverted) VALUES (datetime(?1, 'unixepoch'), ?2, ?3, 1)";
+        if let Err(e) = conn.execute(sql, params![at as i64, attempt_type, details]) {
+            warn!("Failed to log a noted attempt: {e}");
+        }
+    }
+
     pub fn log_service_event(&self, event_type: &str, message: &str) {
         let Ok(conn) = self.conn.lock() else {
             error!("Logger lock poisoned");

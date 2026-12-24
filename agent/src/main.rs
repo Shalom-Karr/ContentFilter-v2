@@ -46,6 +46,9 @@ fn service_main(args: Vec<OsString>) {
 fn run_service(_args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     logging::init();
     info!("{SERVICE_NAME} starting");
+    if let Err(e) = content_filter_watchdog::ended::protect_process() {
+        error!("This process is not protected: {e}");
+    }
     // Before anything that could hang, so the watchdog knows to expect signs of life.
     let beat = Beat::create(AGENT_BEAT).inspect_err(|e| error!("No heartbeat: {e}")).ok();
 

@@ -37,7 +37,20 @@ export async function dashboardStats(request: Request, env: Env): Promise<Respon
     ownerParams
   );
 
+  // Someone keeps ending the filter: the third time within five minutes, seen in the last day.
+  const { results: alerts } = await env.DB.prepare(
+    `SELECT e.device_id, d.name, MAX(e.created_at) AS last_at FROM (
+       SELECT device_id, created_at, LAG(created_at, 2) OVER (PARTITION BY device_id ORDER BY datetime(created_at)) AS third_last
+       FROM activity_log
+       WHERE event_type = 'bypass_attempt' AND created_at > datetime('now', '-1 day')
+         AND json_valid(details) AND json_extract(details, '$.type') = 'filter_ended'
+     ) e JOIN devices d ON d.id = e.device_id
+     WHERE datetime(e.created_at) <= datetime(e.third_last, '+5 minutes')${account.role === 'super_admin' ? '' : ' AND d.managed_by = ?'}
+     GROUP BY e.device_id ORDER BY last_at DESC`
+  ).bind(...ownerParams).all();
+
   return jsonResponse({
+    alerts,
     total_devices: totalResult?.count ?? 0,
     active_devices: activeResult?.count ?? 0,
     blocked_today: blockedResult?.count ?? 0,

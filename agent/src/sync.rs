@@ -265,6 +265,11 @@ pub async fn run_log_upload(shared: Arc<SharedConfig>, shutdown_rx: &mut watch::
     loop {
         tokio::select! {
             _ = interval.tick() => {
+                if let Some(logger) = crate::logging::logger() {
+                    if let Err(e) = content_filter_watchdog::ended::take_notes(|at, what, details| logger.log_noted_attempt(at, what, details)) {
+                        warn!("Could not read the watchdog's notes: {e}");
+                    }
+                }
                 if let Err(e) = upload_logs(&client, &shared.current()).await {
                     warn!("Log upload failed, will retry: {e}");
                 }

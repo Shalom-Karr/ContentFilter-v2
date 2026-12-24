@@ -10,6 +10,7 @@ const EVENT_NAMES = {
   pause_requested: 'Pause sent', resume_requested: 'Resume sent',
   uninstall_authorized: 'Uninstall approved', uninstall_attempt: 'Wrong uninstall code',
   bypass_attempt: 'Bypass attempt stopped', dns_changed: 'DNS setting was changed',
+  filter_ended: 'Filter was ended by force', watchdog_ended: 'Watchdog was ended by force',
   firewall_changed: 'Firewall was changed', hosts_file_tamper: 'Hosts file was changed',
 };
 

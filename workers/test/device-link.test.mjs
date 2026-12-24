@@ -88,6 +88,22 @@ test('a PC counts as filtering only after it said so, not when its key was used'
   assert.equal((await shown()).applied_revision, revision);
 });
 
+test('ending the filter three times within five minutes raises an alert for its manager only', async () => {
+  const d = await newDevice('kept-ending');
+  const at = seconds => new Date(Date.now() - seconds * 1000).toISOString().slice(0, 19).replace('T', ' ');
+  const report = (type, ...times) => call('POST', '/devices/logs', d.token, {
+    logs: times.map(seconds => ({ event_type: 'bypass_attempt', details: JSON.stringify({ type, details: 'exit code 1' }), timestamp: at(seconds) })),
+  });
+  const alerts = async who => (await call('GET', '/dashboard/stats', as(who))).body.alerts.filter(a => a.device_id === d.id);
+  await report('filter_ended', 2000, 1000, 600);
+  await report('dns_changed', 590, 580, 570);
+  assert.equal((await alerts('owner')).length, 0, 'too far apart, or something else');
+  await report('filter_ended', 400, 310);
+  const [alert] = await alerts('owner');
+  assert.deepEqual([alert.name, alert.last_at], ['kept-ending', at(310)]);
+  assert.equal((await alerts('stranger')).length, 0);
+});
+
 test('two changes at the same moment cannot undo each other', async () => {
   const d = await newDevice('two-tabs');
   const { settings_revision } = (await call('GET', `/devices/${d.id}`, as('owner'))).body;

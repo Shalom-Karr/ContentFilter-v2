@@ -252,6 +252,8 @@ Installed atomically in a WFP transaction on startup:
 | Block SSH | 22 TCP | BLOCK | SSH tunnels |
 | Block WARP | 2408 UDP | BLOCK | Cloudflare WARP |
 | Block web proxies | 8080, 3128 TCP | BLOCK | HTTP and Squid proxies |
+| Permit local network | Any, local addresses | **PERMIT** (weight 5) | This PC, the home network, DHCP |
+| Block address not from DNS | All TCP, 443 UDP | BLOCK (weight 1) | Everything the address gate below has not permitted |
 
 **`allow_work_tools`** (off unless the server sends it) leaves out the rules for SSH (22), IKEv2 (500, 4500) and L2TP (1701), for git over SSH and a VPN from work. The other rules stay, and connections still only go to addresses our DNS server handed out. The price: with SSH or such a VPN, a person who has a server elsewhere can go around the filter. Use it for someone who needs these tools for work, not for a child.
 
@@ -259,7 +261,7 @@ Installed atomically in a WFP transaction on startup:
 
 While the agent runs, the list adds little. Programs can only connect to addresses our DNS server handed out (next section), and it does not hand out names on the Proxy list (when that category is on) or on the built-in list of encrypted DNS names. The list matters in two cases:
 
-- **The agent is not running.** The limit on addresses ends with it, but these rules stay. Encrypted DNS servers that are not on the list can then be reached.
+- **After an update to a version that has more addresses.** An address permitted a moment before is then closed.
 - **Someone points an ordinary name at such a server.** Our DNS server would hand out the address, and this block still wins.
 
 It covers TCP only. HTTP/3 to these servers uses UDP 443, which only the limit on addresses stops.
@@ -268,12 +270,14 @@ The list is part of the program, so it changes only with an update. Before a rel
 
 ### Connections only to addresses from our DNS
 
-`agent/src/wfp/gate.rs` blocks all TCP and UDP 443 (QUIC) to every address, except:
+Two rules in `rules.rs` block all TCP and UDP 443 (QUIC) to every address. Only these are permitted:
 
 - the local network and this PC
-- addresses our DNS server returned for an allowed site. The permit is added before the DNS answer is sent
+- addresses our DNS server returned for an allowed site. `agent/src/wfp/gate.rs` adds the permit before the DNS answer is sent
 
-When a site becomes blocked or a pause ends, addresses used only by blocked sites are withdrawn. Permits not renewed by a lookup for 24 hours are dropped. These filters have their own sublayer in a dynamic WFP session, so Windows removes them if the agent stops. The agent checks them every 15 seconds.
+When a site becomes blocked or a pause ends, addresses used only by blocked sites are withdrawn. Permits not renewed by a lookup for 24 hours are dropped. The agent checks the permits every 15 seconds.
+
+**It fails closed.** The blocking rules are persistent. The permits belong to the agent's own WFP session, so Windows removes them if the agent is killed, and only the local network can be reached until it runs again. A normal stop, which only SYSTEM can ask for, leaves the current permits in place so an update does not cut open calls and downloads. All of it is in the one sublayer that versions before 0.5.0 also empty at start, so going back to an older version does not leave the PC without internet.
 
 Limits:
 
@@ -514,6 +518,8 @@ The agent and the watchdog each revert changes to the hosts file. DNS and proxy 
 - **Locked to SYSTEM** (`agent/src/lockdown.rs`): the watchdog runs `content-filter-agent.exe --lock` each time it starts. Administrators can then see the services and start them, but not stop, change or delete them. They cannot open the data folder or change the program folder or the services' registry keys
 - When the server accepts an uninstall code, the agent gives administrators access again, and the uninstaller runs as before. If the uninstall is abandoned, the lock returns when the watchdog next starts
 - An administrator can still take ownership of the files or run a program as SYSTEM. The person being filtered should have a standard Windows account
+- **An administrator can end both processes.** They have no right to do so on the processes themselves (`watchdog/src/ended.rs`), but that is only a speed bump: `taskkill` in an administrator's window switches on the debug privilege and passes it. We do not try to prevent it with a critical-process flag or a driver. Instead the internet stays closed while the agent is dead, Windows starts it again, and the manager is told
+- The watchdog notes each end of the agent that nobody asked for in `ended.log`, and at its own start notes that it was ended itself. The agent sends the notes as bypass attempts. Three ends of the agent within five minutes show as an alert on the dashboard for a day. A crash counts too, because it looks the same from outside
 - Windows restarts a service that ends unexpectedly after 5, 10 and then every 30 seconds
 
 ---

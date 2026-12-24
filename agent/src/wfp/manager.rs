@@ -14,24 +14,24 @@ const VERIFY_INTERVAL: Duration = Duration::from_secs(15);
 /// Watch-only mode blocks nothing, so none of our rules may be there. Returns true if some were.
 fn remove_rules() -> Result<bool, Error> {
     let engine = WfpEngine::open()?;
-    if engine.our_filters()?.is_empty() {
+    if engine.our_filters(true)?.is_empty() {
         return Ok(false);
     }
     engine.transaction_begin()?;
-    engine.delete_all_filters().and_then(|()| engine.transaction_commit()).inspect_err(|_| {
+    engine.delete_filters(true).and_then(|()| engine.transaction_commit()).inspect_err(|_| {
         let _ = engine.transaction_abort();
     })?;
     Ok(true)
 }
 
 /// Installs the rules unless exactly the expected set is already in place. Returns true if it had to.
-fn ensure_rules(expected: &mut usize, allow_work_tools: bool) -> Result<bool, Error> {
+fn ensure_rules(expected: &mut usize, allow_work_tools: bool, strict_udp: bool) -> Result<bool, Error> {
     let engine = WfpEngine::open()?;
-    if *expected > 0 && engine.our_filters()?.len() == *expected {
+    if *expected > 0 && engine.our_filters(true)?.len() == *expected {
         return Ok(false);
     }
     engine.transaction_begin()?;
-    match replace_rules(&engine, allow_work_tools) {
+    match replace_rules(&engine, allow_work_tools, strict_udp) {
         Ok(count) => {
             engine.transaction_commit()?;
             *expected = count;
@@ -44,12 +44,11 @@ fn ensure_rules(expected: &mut usize, allow_work_tools: bool) -> Result<bool, Er
     }
 }
 
-fn replace_rules(engine: &WfpEngine, allow_work_tools: bool) -> Result<usize, Error> {
-    engine.delete_all_filters()?;
-    // Fails when a crashed run left the sublayer behind, which is fine.
-    let _ = engine.add_sublayer("ShalomKarr Filter", 0x8000, true);
+fn replace_rules(engine: &WfpEngine, allow_work_tools: bool, strict_udp: bool) -> Result<usize, Error> {
+    engine.delete_filters(true)?;
+    let _ = engine.add_sublayer();
     let mut count = 0;
-    for rule in rules::default_rules(allow_work_tools) {
+    for rule in rules::default_rules(allow_work_tools, strict_udp) {
         count += add_rule(engine, &rule)?;
     }
     Ok(count)
@@ -64,7 +63,7 @@ fn add_rule(engine: &WfpEngine, rule: &WfpRule) -> Result<usize, Error> {
     let protocol = rule.protocol.iana_number();
 
     let remotes = match rule.ip {
-        Some(ip) => vec![Remote::host(ip)],
+        Some(ip) => vec![rule.prefix.map_or(Remote::host(ip), |prefix| Remote::Net(ip, prefix))],
         None => vec![Remote::AnyV4, Remote::AnyV6],
     };
     let add = |&remote: &Remote| {
@@ -85,7 +84,7 @@ fn add_rule(engine: &WfpEngine, rule: &WfpRule) -> Result<usize, Error> {
 /// Used by uninstall, after the service has stopped. Returns true if nothing of ours is left.
 pub fn cleanup() -> bool {
     let Ok(engine) = WfpEngine::open() else { return false };
-    let removed = engine.delete_all_filters().is_ok();
+    let removed = [true, false].map(|persistent| engine.delete_filters(persistent).is_ok()) == [true, true];
     let _ = engine.delete_sublayer();
     removed
 }
@@ -93,7 +92,7 @@ pub fn cleanup() -> bool {
 pub async fn run(shared: &SharedConfig, shutdown: &mut tokio::sync::watch::Receiver<bool>) {
     let mut config = shared.subscribe();
     let mut expected = 0;
-    let mut allow_work_tools = false;
+    let mut options = (false, false);
     let mut interval = tokio::time::interval(VERIFY_INTERVAL);
     loop {
         tokio::select! {
@@ -111,11 +110,14 @@ pub async fn run(shared: &SharedConfig, shutdown: &mut tokio::sync::watch::Recei
                     }
                     continue;
                 }
-                if std::mem::replace(&mut allow_work_tools, wanted.allow_work_tools) != wanted.allow_work_tools {
+                let wanted_options = (wanted.allow_work_tools, wanted.strict_udp);
+                if std::mem::replace(&mut options, wanted_options) != wanted_options {
                     expected = 0;
                 }
+                // First, so that open calls survive a restart: the rules below replace the permits that `gate::save` left.
+                let permits_ready = super::gate::ensure();
                 let first = expected == 0;
-                match ensure_rules(&mut expected, allow_work_tools) {
+                match ensure_rules(&mut expected, options.0, options.1) {
                     Ok(true) if first => info!(count = expected, "Firewall rules installed"),
                     Ok(true) => {
                         warn!("Firewall rules had been changed, reinstalled");
@@ -129,7 +131,7 @@ pub async fn run(shared: &SharedConfig, shutdown: &mut tokio::sync::watch::Recei
                         expected = 0;
                     }
                 }
-                if super::gate::ensure(wanted.strict_udp) && expected > 0 {
+                if permits_ready && expected > 0 {
                     super::set_unprotected(false);
                 }
             }

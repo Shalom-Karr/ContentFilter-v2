@@ -8,6 +8,12 @@ registerActions({
 
   try {
     const stats = await API.get('/dashboard/stats');
+    document.getElementById('alerts').innerHTML = (stats.alerts || []).map(a => `
+      <div class="card" style="margin-bottom:1.5rem;padding:1rem;border-color:var(--danger)">
+        <span class="badge badge-red">Someone keeps ending the filter</span>
+        <p style="margin-top:.5rem"><strong>${escapeHtml(a.name)}</strong>: ended by force at least 3 times within 5 minutes, last ${timeAgo(a.last_at)}. It starts again by itself. This needs an administrator account on the PC, so give the person using it a standard one.</p>
+        <a href="/admin/logs.html" class="btn btn-outline btn-sm" style="margin-top:.75rem">See the log</a>
+      </div>`).join('');
     document.getElementById('stat-total').textContent = stats.total_devices ?? 0;
     document.getElementById('stat-active').textContent = stats.active_devices ?? 0;
     document.getElementById('stat-blocked').textContent = stats.blocked_today ?? 0;

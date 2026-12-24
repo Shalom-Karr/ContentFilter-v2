@@ -49,6 +49,8 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 | A7 | UDP open on ports other than 443 | DOING. Merged, unit tests only. Not run in the VM yet. Per-PC switch "Block unknown calls" |
 | A8 | SSH/IKEv2/L2TP blocked for everyone, no work-tools switch | DOING. Merged, unit tests only. Not run in the VM yet. Per-PC switch "Work tools" |
 | A9 | Seed malware list blocked security-research sites | DOING. List removed. PCs keep the old one until new signed lists are published |
+| A11 | Killing the agent opened every address known to a program until it ran again | DOING. Blocking rules now persistent, 1 test on the rules. The VM run with admin.ps1 before and after is still to do |
+| A12 | Nobody was told when the filter was killed | DOING. Watchdog notes it, dashboard alert after 3 in 5 minutes, 5 tests. Not yet seen on a PC |
 | A10 | Installer is one 1,523-line main.rs | TODO |
 
 ## Extension

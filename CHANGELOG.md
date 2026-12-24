@@ -23,6 +23,7 @@
 - **Watch-only mode.** One switch per PC. It blocks nothing and lists what would have been blocked, for finding wrong blocks on a new PC. Only the manager can turn it on, in the dashboard. The dashboard, the PC's status page and the tray say the PC is not protected.
 - **Report a problem** on the block page, the status page and the tray. Reports wait on the PC while there is no internet. The manager sees them under Problem Reports.
 - **Work tools** and **Block unknown calls**: two switches per PC, both off at first. The first allows SSH and work VPNs, the second also blocks programs that connect without looking up a name.
+- **Ended by force.** The manager sees when someone ends the filter on a PC, and gets an alert on the dashboard after three times within five minutes.
 - **Presets** for a child, teen, adult or work PC, when adding a PC or later. They fill in the categories, safe search, allowed sites and no-internet hours, and show every setting before it is saved. The child preset opens only a list of learning sites, which you can change.
 
 ### Changed
@@ -58,6 +59,7 @@
 
 - Messages said "Partner denyd" and "Partner suspendd".
 - Signing out on the approval page did not end the session.
+- Ending the agent by force opened every address to programs that already knew one, until it ran again. The blocking rules now stay in Windows and the running agent adds the permits, so the internet stays closed instead.
 - Two settings changed at the same moment, for example in two tabs, could undo each other without a word. Both are now kept.
 - The setup page said that filtering was active as soon as the key was used, before the filter was installed. A PC's page said "Filter on" for a PC that was offline or never installed. Both now wait for the PC to say so.
 - Typing a wrong current password on the account page signed you out.

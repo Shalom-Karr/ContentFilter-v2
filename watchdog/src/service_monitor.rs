@@ -6,6 +6,7 @@ use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_T
 use windows_service::service::{Service, ServiceAccess, ServiceState};
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
+use crate::ended::{Process, RESTART_EXIT};
 use crate::files::setup_is_running;
 use crate::heartbeat::{Beat, Liveness, AGENT_BEAT, WATCHDOG_BEAT};
 
@@ -21,6 +22,10 @@ pub struct Peer {
     beat: Option<Beat>,
     liveness: Liveness,
     pid: u32,
+    process: Option<Process>,
+    /// We ended it ourselves, so its end is no surprise.
+    ended_here: bool,
+    unexpected_exit: Option<u32>,
 }
 
 impl Peer {
@@ -34,7 +39,7 @@ impl Peer {
     }
 
     fn new(service: &'static str, beat_name: &'static str, start_after: u32) -> Self {
-        Self { service, beat_name, start_after, stopped: 0, beat: None, liveness: Liveness::default(), pid: 0 }
+        Self { service, beat_name, start_after, stopped: 0, beat: None, liveness: Liveness::default(), pid: 0, process: None, ended_here: false, unexpected_exit: None }
     }
 
     /// The process seen at the last check, or 0.
@@ -42,11 +47,30 @@ impl Peer {
         self.pid
     }
 
+    /// The exit code, once, if someone else ended the process since the last check.
+    pub fn take_unexpected_exit(&mut self) -> Option<u32> {
+        self.unexpected_exit.take()
+    }
+
+    fn follow_process(&mut self) {
+        if let Some(code) = self.process.as_ref().and_then(Process::exit_code) {
+            self.process = None;
+            let ended_here = std::mem::take(&mut self.ended_here);
+            if is_unexpected(code) && !ended_here && !setup_is_running() {
+                self.unexpected_exit = Some(code);
+            }
+        }
+        if self.process.is_none() && self.pid != 0 {
+            self.process = Process::open(self.pid);
+        }
+    }
+
     /// Call once per heartbeat::INTERVAL.
     pub fn check(&mut self) -> Result<()> {
         let service = self.open(ServiceAccess::QUERY_STATUS | ServiceAccess::START)?;
         let status = service.query_status()?;
         self.pid = status.process_id.unwrap_or(0);
+        self.follow_process();
 
         if status.current_state == ServiceState::Stopped {
             self.stopped += 1;
@@ -72,7 +96,7 @@ impl Peer {
     }
 
     /// Ends the service's process. The next check starts it again, unless Windows did so already.
-    pub fn end(&self, pid: u32) -> Result<()> {
+    pub fn end(&mut self, pid: u32) -> Result<()> {
         let service = self.open(ServiceAccess::QUERY_STATUS)?;
         unsafe {
             let process = OpenProcess(PROCESS_TERMINATE, false, pid)?;
@@ -82,6 +106,7 @@ impl Peer {
             let _ = CloseHandle(process);
             ended?;
             if is_service {
+                self.ended_here = true;
                 info!("Ended process {pid} of {}", self.service);
             }
         }
@@ -90,5 +115,36 @@ impl Peer {
 
     fn open(&self, access: ServiceAccess) -> windows_service::Result<Service> {
         ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?.open_service(self.service, access)
+    }
+}
+
+/// A service that stops when asked ends with 0.
+fn is_unexpected(exit_code: u32) -> bool {
+    exit_code != 0 && exit_code != RESTART_EXIT as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_and_an_asked_restart_are_no_surprise() {
+        assert_eq!([0, RESTART_EXIT as u32, 1, 101, 0xC000_0409].map(is_unexpected), [false, false, true, true, true]);
+    }
+
+    #[test]
+    fn an_end_from_outside_is_told_once_and_our_own_is_not() {
+        for (ended_here, told) in [(false, Some(1)), (true, None)] {
+            let mut child = std::process::Command::new("cmd").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+            let mut peer = Peer::agent();
+            peer.pid = child.id();
+            peer.follow_process();
+            assert_eq!(peer.take_unexpected_exit(), None);
+            child.kill().unwrap();
+            child.wait().unwrap();
+            (peer.pid, peer.ended_here) = (0, ended_here);
+            peer.follow_process();
+            assert_eq!((peer.take_unexpected_exit(), peer.take_unexpected_exit()), (told, None));
+        }
     }
 }

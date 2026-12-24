@@ -44,7 +44,7 @@ pub fn start(
             }
             if command.command == "restart-filter" {
                 // Windows starts the service again after a failure, not after a clean stop.
-                std::process::exit(1);
+                std::process::exit(content_filter_watchdog::ended::RESTART_EXIT);
             }
         }
     });

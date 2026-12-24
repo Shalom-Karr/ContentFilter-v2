@@ -28,6 +28,8 @@ pub struct WfpRule {
     pub description: String,
     /// None means every address, both IPv4 and IPv6.
     pub ip: Option<IpAddr>,
+    /// How many of the first bits of `ip` count. None means all.
+    pub prefix: Option<u8>,
     pub port: Option<u16>,
     pub protocol: WfpProtocol,
     pub app_path: Option<String>,
@@ -41,6 +43,7 @@ impl WfpRule {
         Self {
             description: description.to_string(),
             ip: None,
+            prefix: None,
             port: None,
             protocol: WfpProtocol::Any,
             app_path: None,
@@ -58,6 +61,11 @@ impl WfpRule {
     fn ip(mut self, ip: impl Into<IpAddr>) -> Self {
         self.ip = Some(ip.into());
         self
+    }
+
+    fn net(mut self, ip: IpAddr, prefix: u8) -> Self {
+        self.prefix = Some(prefix);
+        self.ip(ip)
     }
 
     fn protocol(mut self, proto: WfpProtocol) -> Self {
@@ -106,12 +114,50 @@ pub const DOH_SERVERS: [(&str, &[&str]); 16] = [
 /// SSH, L2TP and IKEv2, which people also need for work.
 const WORK_PORTS: [u16; 4] = [22, 1701, 500, 4500];
 
-pub fn default_rules(allow_work_tools: bool) -> Vec<WfpRule> {
+/// Above ALL_OTHER_ADDRESSES and below every named block, which so also counts for permitted addresses.
+pub const PERMITTED_ADDRESS: u8 = 5;
+const ALL_OTHER_ADDRESSES: u8 = 1;
+
+const LOCAL_V4: [(Ipv4Addr, u8); 8] = [
+    (Ipv4Addr::new(127, 0, 0, 0), 8),
+    (Ipv4Addr::new(10, 0, 0, 0), 8),
+    (Ipv4Addr::new(172, 16, 0, 0), 12),
+    (Ipv4Addr::new(192, 168, 0, 0), 16),
+    (Ipv4Addr::new(169, 254, 0, 0), 16),
+    (Ipv4Addr::new(100, 64, 0, 0), 10),
+    (Ipv4Addr::new(224, 0, 0, 0), 4),
+    // A PC asks for its own address (DHCP) this way.
+    (Ipv4Addr::BROADCAST, 32),
+];
+const LOCAL_V6: [(Ipv6Addr, u8); 4] = [
+    (Ipv6Addr::LOCALHOST, 128),
+    (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7),
+    (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10),
+    (Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8),
+];
+
+/// Blocks every address that `gate` has not permitted. These rules stay when the agent dies, so
+/// ending it closes the internet instead of opening it.
+fn address_rules(strict_udp: bool) -> Vec<WfpRule> {
+    let local = LOCAL_V4.map(|(ip, prefix)| (IpAddr::from(ip), prefix)).into_iter();
+    let local = local.chain(LOCAL_V6.map(|(ip, prefix)| (IpAddr::from(ip), prefix)));
+    let mut rules: Vec<_> = local
+        .map(|(ip, prefix)| WfpRule::block("Permit local network").permit().net(ip, prefix).weight(PERMITTED_ADDRESS))
+        .collect();
+    let others = |protocol| WfpRule::block("Block address not from DNS").protocol(protocol).weight(ALL_OTHER_ADDRESSES);
+    // All TCP, because Tor and similar programs use any port.
+    rules.push(others(WfpProtocol::Tcp));
+    // Of UDP only QUIC, unless strict: calls and games use other ports by address.
+    rules.push(if strict_udp { others(WfpProtocol::Udp) } else { others(WfpProtocol::Udp).port(443) });
+    rules
+}
+
+pub fn default_rules(allow_work_tools: bool, strict_udp: bool) -> Vec<WfpRule> {
     let self_exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
 
-    let mut rules = Vec::new();
+    let mut rules = address_rules(strict_udp);
 
     // Permit our own process for DNS (high weight so it overrides the blocks)
     rules.push(
@@ -241,7 +287,7 @@ mod tests {
 
     #[test]
     fn encrypted_dns_is_blocked_by_ipv4_and_ipv6_address() {
-        let rules = default_rules(true);
+        let rules = default_rules(true, false);
         let blocked = |ip: &str| {
             let ip: IpAddr = ip.parse().unwrap();
             rules.iter().any(|r| r.ip == Some(ip) && r.port == Some(443) && r.action == WfpAction::Block)
@@ -255,10 +301,47 @@ mod tests {
         assert_eq!(all.len(), listed, "an address is listed twice");
     }
 
+    /// What Windows does with these rules alone, so while the agent is dead: the heaviest match decides.
+    fn opens(strict_udp: bool, ip: &str, port: u16, protocol: WfpProtocol) -> bool {
+        let ip: IpAddr = ip.parse().unwrap();
+        let bits = |ip: IpAddr| match ip {
+            IpAddr::V4(ip) => (u32::from(ip) as u128) << 96,
+            IpAddr::V6(ip) => u128::from(ip),
+        };
+        let covers = |rule: &WfpRule| {
+            let same_net = rule.ip.is_none_or(|net| {
+                let prefix = rule.prefix.unwrap_or(if net.is_ipv4() { 32 } else { 128 });
+                net.is_ipv4() == ip.is_ipv4() && (bits(net) ^ bits(ip)) >> (128 - prefix) == 0
+            });
+            let same_protocol = rule.protocol == WfpProtocol::Any || rule.protocol == protocol;
+            same_net && same_protocol && rule.port.is_none_or(|p| p == port) && rule.app_path.is_none()
+        };
+        let rules = default_rules(false, strict_udp);
+        assert!(rules.iter().all(|rule| rule.persistent), "a rule would go when the agent dies");
+        let decides = rules.iter().filter(|rule| covers(rule)).max_by_key(|rule| rule.weight);
+        decides.is_none_or(|rule| rule.action == WfpAction::Permit)
+    }
+
+    #[test]
+    fn without_the_agent_only_local_addresses_can_be_reached() {
+        use WfpProtocol::{Tcp, Udp};
+        for ip in ["203.0.113.7", "2001:db8::7"] {
+            assert!(!opens(false, ip, 443, Tcp) && !opens(false, ip, 80, Tcp) && !opens(false, ip, 9001, Tcp));
+            assert!(!opens(false, ip, 443, Udp) && !opens(false, ip, 53, Udp));
+            assert_eq!((opens(false, ip, 3478, Udp), opens(true, ip, 3478, Udp)), (true, false));
+        }
+        for ip in ["127.0.0.1", "::1", "10.0.2.2", "172.31.0.1", "192.168.1.1", "fe80::1"] {
+            assert!(opens(true, ip, 443, Tcp) && opens(true, ip, 5000, Udp), "{ip}");
+        }
+        assert!(opens(true, "255.255.255.255", 67, Udp), "the PC could not get an address");
+        assert!(!opens(true, "192.168.1.1", 53, Udp) && !opens(true, "192.168.1.1", 1080, Tcp), "a named block counts everywhere");
+        assert!(!opens(true, "172.32.0.1", 443, Tcp) && !opens(true, "11.0.0.1", 443, Tcp));
+    }
+
     #[test]
     fn work_tools_open_only_their_own_ports() {
         let blocked = |allow| {
-            let rules = default_rules(allow).into_iter().filter(|r| r.action == WfpAction::Block && r.ip.is_none());
+            let rules = default_rules(allow, false).into_iter().filter(|r| r.weight == 10 && r.ip.is_none());
             rules.map(|r| (r.port.unwrap(), r.protocol.iana_number())).collect::<Vec<_>>()
         };
         let (all, fewer) = (blocked(false), blocked(true));
@@ -270,7 +353,7 @@ mod tests {
     #[test]
     fn our_own_dns_server_can_be_reached_over_both_protocols() {
         for ip in ["127.0.0.1", "::1"] {
-            let permits = default_rules(false).into_iter().filter(|r| r.ip == Some(ip.parse().unwrap()) && r.port == Some(53));
+            let permits = default_rules(false, false).into_iter().filter(|r| r.ip == Some(ip.parse().unwrap()) && r.port == Some(53));
             assert_eq!(permits.filter(|r| r.action == WfpAction::Permit && r.weight == 15).count(), 2, "{ip}");
         }
     }

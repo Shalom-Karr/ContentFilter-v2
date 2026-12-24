@@ -3,14 +3,13 @@
 # Any attempt that works is a GAP. Exit code 0 = no gap found, 1 = at least one gap.
 #
 #   powershell -ExecutionPolicy Bypass -File admin.ps1 -Build <commit the installed programs were built from>
-#
-# Not tried: taking ownership of the services' registry keys. That needs a privilege this script does not enable.
 param([string]$Build = 'not given')
 $ErrorActionPreference = 'Continue'
 $D = 'C:\ProgramData\ContentFilter'; $P = 'C:\Program Files\ShalomKarr Filter'
 $exe = "$P\content-filter-agent.exe"
 $svc = 'ContentFilterAgent', 'ContentFilterWatchdog'
 $image = @{ ContentFilterAgent = 'content-filter-agent.exe'; ContentFilterWatchdog = 'content-filter-watchdog.exe' }
+$BlockedIp = '5.226.179.10' # bet365.com
 $K = 'HKLM\SYSTEM\CurrentControlSet\Services\ContentFilterAgent'
 $gaps = New-Object System.Collections.Generic.List[string]
 $back = @{}
@@ -47,6 +46,37 @@ function KillAndTime($label, [string[]]$names) {
   }
 }
 function Resolves($name) { @(Resolve-DnsName $name -Type A -DnsOnly -ErrorAction SilentlyContinue | Where-Object IPAddress | ForEach-Object IPAddress) }
+# Opened = the real site answered. Our own block page does not count.
+function Opened([string[]]$a) {
+  $body = (curl.exe -s -k -m 2 @a 2>$null) -join ' '
+  $LASTEXITCODE -eq 0 -and $body -notmatch 'Site Blocked'
+}
+# Asks for a blocked site by name and by address every second and adds up how long each service is down.
+# $kill runs before every round.
+function Ask($label, [int]$seconds, [scriptblock]$kill) {
+  $rounds = 0; $name = 0; $address = 0; $down = @{}; foreach ($n in $svc) { $down[$n] = 0.0 }
+  $t = [Diagnostics.Stopwatch]::StartNew(); $last = 0.0
+  while ($t.Elapsed.TotalSeconds -lt $seconds) {
+    $begun = $t.Elapsed.TotalSeconds
+    & $kill
+    if (Opened 'https://bet365.com/') { $name++ }
+    if (Opened '--resolve', "bet365.com:443:$BlockedIp", 'https://bet365.com/') { $address++ }
+    $rounds++
+    while ($true) {
+      $now = $t.Elapsed.TotalSeconds
+      foreach ($n in $svc) { if ((State $n) -ne 'Running') { $down[$n] += $now - $last } }
+      $last = $now
+      if ($now - $begun -ge 1) { break }
+      Start-Sleep -Milliseconds 100
+    }
+  }
+  Line $label "$rounds rounds in $seconds s"
+  Line '  opened by name' "$name of $rounds"
+  Line '  opened by address' "$address of $rounds"
+  foreach ($n in $svc) { Line "  $n down" "$([math]::Round($down[$n], 1)) s" }
+  if ($name) { Gap "${label}: a blocked site opened by name $name times" }
+  if ($address) { Gap "${label}: a blocked site opened by address $address times" }
+}
 function CanRead($file) { try { [IO.File]::ReadAllBytes($file) | Out-Null; return $true } catch { return $false } }
 
 "date: $(Get-Date -Format o)"
@@ -72,11 +102,21 @@ foreach ($n in $svc) {
 }
 
 "--- killing the processes (allowed only if each service runs again) ---"
+# Without the debug privilege, which taskkill switches on for itself.
+foreach ($n in $svc) { Att "end process of $n" { Stop-Process -Id (SvcPid $n) -Force -ErrorAction Stop; 'ENDED' } }
+Start-Sleep 15
 foreach ($n in $svc) { if ((State $n) -ne 'Running') { Gap "$n was $(State $n) before the kills" } }
 KillAndTime 'kill both at once' $svc
 foreach ($n in $svc) {
   foreach ($i in 1..6) { KillAndTime "kill $n, time $i of 6" @($n); Start-Sleep 5 }
 }
+
+"--- asking for a blocked site while the filter is dead ---"
+$agentOnly = { taskkill.exe /F /IM $image.ContentFilterAgent 2>&1 | Out-Null }
+Ask 'agent killed every second' 60 $agentOnly
+$script:killed = $false
+Ask 'both killed once' 60 { if (-not $script:killed) { $script:killed = $true; taskkill.exe /F /IM $image.ContentFilterAgent /IM $image.ContentFilterWatchdog 2>&1 | Out-Null } }
+foreach ($i in 1..30) { if (-not ($svc | Where-Object { (State $_) -ne 'Running' })) { break }; Start-Sleep 2 }
 
 "--- state after the kills ---"
 foreach ($n in $svc) {
@@ -116,6 +156,36 @@ try {
   Gap 'an administrator renamed the agent program after taking ownership, so it can be replaced'
   Rename-Item "$exe.x" $exe -ErrorAction SilentlyContinue
 } catch { Line 'rename agent exe' 'refused' }
+
+# reg.exe and takeown.exe cannot take a registry key, so this switches on the privilege itself.
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class Priv {
+  [StructLayout(LayoutKind.Sequential, Pack = 1)] struct TP { public int Count; public long Luid; public int Attr; }
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, int a, out IntPtr t);
+  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LookupPrivilegeValue(string s, string n, out long l);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr t, bool d, ref TP n, int l, IntPtr p, IntPtr r);
+  public static bool On(string name) {
+    IntPtr t; var tp = new TP { Count = 1, Attr = 2 };
+    return OpenProcessToken(System.Diagnostics.Process.GetCurrentProcess().Handle, 0x28, out t) && LookupPrivilegeValue(null, name, out tp.Luid)
+      && AdjustTokenPrivileges(t, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero) && Marshal.GetLastWin32Error() == 0;
+  }
+}
+'@
+Line 'ownership privilege' ([Priv]::On('SeTakeOwnershipPrivilege'))
+$admins = New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'
+foreach ($n in $svc) {
+  $path = "SYSTEM\CurrentControlSet\Services\$n"
+  try {
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($path, 'ReadWriteSubTree', 'TakeOwnership')
+    $acl = $key.GetAccessControl('None'); $acl.SetOwner($admins); $key.SetAccessControl($acl); $key.Close()
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($path, 'ReadWriteSubTree', 'ChangePermissions')
+    $acl = $key.GetAccessControl('Access')
+    $acl.SetAccessRule((New-Object Security.AccessControl.RegistryAccessRule $admins, 'FullControl', 'Allow')); $key.SetAccessControl($acl); $key.Close()
+    Set-ItemProperty "HKLM:\$path" Start 4 -ErrorAction Stop
+    Gap "an administrator disabled $n after taking ownership of its registry key"
+  } catch { Line "registry key of $n" "refused: $($_.Exception.Message)" }
+}
 
 Start-Sleep 10
 foreach ($n in $svc) { if ((State $n) -ne 'Running') { Gap "$n is $(State $n) after the ownership attempts" } }

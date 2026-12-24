@@ -4,6 +4,7 @@ mod hosts_guard;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use content_filter_watchdog::ended;
 use content_filter_watchdog::files::setup_is_running;
 use content_filter_watchdog::heartbeat::{Beat, INTERVAL, WATCHDOG_BEAT};
 use content_filter_watchdog::service_monitor::Peer;
@@ -72,6 +73,9 @@ fn run_service() -> Result<(), Box<dyn std::error::Error>> {
     })?;
 
     info!("{SERVICE_NAME} started");
+    if let Err(e) = ended::protect_process() {
+        error!("This process is not protected: {e}");
+    }
     lock_filter();
 
     run_watchdog_loop(Some(&shutdown_rx))?;
@@ -97,6 +101,8 @@ fn run_watchdog_loop(
     let mut agent_file = file_integrity::TrustedCopy::new(AGENT_EXE_PATH);
     let beat = Beat::create(WATCHDOG_BEAT)?;
     let mut agent = Peer::agent();
+    let mut left_behind = ended::remembered_agent();
+    let mut remembered = None;
 
     let mut last_integrity_check = Instant::now();
 
@@ -104,12 +110,26 @@ fn run_watchdog_loop(
         if let Some(rx) = shutdown_rx {
             if rx.try_recv().is_ok() {
                 info!("Shutdown signal received");
+                ended::forget_agent();
                 break;
             }
         }
 
         if let Err(e) = agent.check() {
             error!("Service monitor error: {e}");
+        }
+        if let Some(code) = agent.take_unexpected_exit() {
+            note("filter_ended", &format!("exit code {code}"));
+        }
+        if let Some(pid) = left_behind.take() {
+            note("watchdog_ended", "found at its next start");
+            if pid != 0 && pid != agent.pid() {
+                note("filter_ended", "together with the watchdog");
+            }
+        }
+        if agent.pid() != 0 && remembered != Some(agent.pid()) {
+            ended::remember_agent(agent.pid());
+            remembered = Some(agent.pid());
         }
 
         if let Err(e) = hosts.enforce() {
@@ -133,6 +153,13 @@ fn run_watchdog_loop(
     }
 
     Ok(())
+}
+
+fn note(event: &str, details: &str) {
+    info!("{event}: {details}");
+    if let Err(e) = ended::note(event, details) {
+        error!("Could not note it: {e}");
+    }
 }
 
 fn init_logging() {

@@ -11,13 +11,6 @@ pub const CONTENT_FILTER_SUBLAYER_KEY: GUID = GUID::from_values(
     [0xAB, 0xCD, 0xEF, 0x01, 0x23, 0x45, 0x67, 0x89],
 );
 
-const ADDRESS_GATE_SUBLAYER_KEY: GUID = GUID::from_values(
-    0x5D0C7A31,
-    0x9E42,
-    0x4B6F,
-    [0x8A, 0x17, 0x3C, 0xD2, 0x60, 0xB9, 0x4E, 0xF5],
-);
-
 fn win32_ok(code: u32) -> Result<(), Error> {
     if code == 0 {
         Ok(())
@@ -111,7 +104,6 @@ fn conditions(rule: &Outbound, address: &mut Address) -> Vec<FWPM_FILTER_CONDITI
 
 pub struct WfpEngine {
     handle: HANDLE,
-    sublayer: GUID,
 }
 
 unsafe impl Send for WfpEngine {}
@@ -119,16 +111,16 @@ unsafe impl Sync for WfpEngine {}
 
 impl WfpEngine {
     pub fn open() -> Result<Self, Error> {
-        Self::open_session(None, CONTENT_FILTER_SUBLAYER_KEY)
+        Self::open_session(None)
     }
 
     /// Windows removes everything added through this engine when it closes.
     pub fn open_temporary() -> Result<Self, Error> {
         let session = FWPM_SESSION0 { flags: FWPM_SESSION_FLAG_DYNAMIC, ..Default::default() };
-        Self::open_session(Some(&session), ADDRESS_GATE_SUBLAYER_KEY)
+        Self::open_session(Some(&session))
     }
 
-    fn open_session(session: Option<*const FWPM_SESSION0>, sublayer: GUID) -> Result<Self, Error> {
+    fn open_session(session: Option<*const FWPM_SESSION0>) -> Result<Self, Error> {
         let mut handle = HANDLE::default();
         unsafe {
             win32_ok(FwpmEngineOpen0(
@@ -139,7 +131,7 @@ impl WfpEngine {
                 &mut handle,
             ))?;
         }
-        Ok(Self { handle, sublayer })
+        Ok(Self { handle })
     }
 
     pub fn transaction_begin(&self) -> Result<(), Error> {
@@ -154,32 +146,33 @@ impl WfpEngine {
         unsafe { win32_ok(FwpmTransactionAbort0(self.handle)) }
     }
 
-    pub fn add_sublayer(&self, name: &str, weight: u16, persistent: bool) -> Result<(), Error> {
-        let name_w = to_wide(name);
+    /// Fails when it is already there.
+    pub fn add_sublayer(&self) -> Result<(), Error> {
+        let name_w = to_wide("ShalomKarr Filter");
         let sublayer = FWPM_SUBLAYER0 {
-            subLayerKey: self.sublayer,
+            subLayerKey: CONTENT_FILTER_SUBLAYER_KEY,
             displayData: FWPM_DISPLAY_DATA0 {
                 name: PWSTR(name_w.as_ptr() as *mut _),
                 description: PWSTR::null(),
             },
-            flags: if persistent { FWPM_SUBLAYER_FLAG_PERSISTENT } else { 0 },
+            flags: FWPM_SUBLAYER_FLAG_PERSISTENT,
             providerKey: std::ptr::null_mut(),
             providerData: FWP_BYTE_BLOB::default(),
-            weight,
+            weight: 0x8000,
         };
         unsafe { win32_ok(FwpmSubLayerAdd0(self.handle, &sublayer, None)) }
     }
 
     pub fn delete_sublayer(&self) -> Result<(), Error> {
-        unsafe { win32_ok(FwpmSubLayerDeleteByKey0(self.handle, &self.sublayer)) }
+        unsafe { win32_ok(FwpmSubLayerDeleteByKey0(self.handle, &CONTENT_FILTER_SUBLAYER_KEY)) }
     }
 
     pub fn delete_filter(&self, id: u64) -> Result<(), Error> {
         unsafe { win32_ok(FwpmFilterDeleteById0(self.handle, id)) }
     }
 
-    /// Every filter in our sublayer, including ones left by a crashed run.
-    pub fn our_filters(&self) -> Result<Vec<u64>, Error> {
+    /// The filters in our sublayer: those that stay without the agent, or those that go when it ends.
+    pub fn our_filters(&self, persistent: bool) -> Result<Vec<u64>, Error> {
         const BATCH: u32 = 512;
         let mut ids = Vec::new();
         unsafe {
@@ -193,7 +186,8 @@ impl WfpEngine {
                 }
                 if !entries.is_null() {
                     for &filter in std::slice::from_raw_parts(entries, count as usize) {
-                        if (*filter).subLayerKey == self.sublayer {
+                        let stays = (*filter).flags.0 & FWPM_FILTER_FLAG_PERSISTENT.0 != 0;
+                        if (*filter).subLayerKey == CONTENT_FILTER_SUBLAYER_KEY && stays == persistent {
                             ids.push((*filter).filterId);
                         }
                     }
@@ -209,8 +203,8 @@ impl WfpEngine {
         Ok(ids)
     }
 
-    pub fn delete_all_filters(&self) -> Result<(), Error> {
-        self.our_filters()?.into_iter().try_for_each(|id| self.delete_filter(id))
+    pub fn delete_filters(&self, persistent: bool) -> Result<(), Error> {
+        self.our_filters(persistent)?.into_iter().try_for_each(|id| self.delete_filter(id))
     }
 
     pub fn get_app_id(&self, path: &str) -> Result<*mut FWP_BYTE_BLOB, Error> {
@@ -246,7 +240,7 @@ impl WfpEngine {
                 description: PWSTR::null(),
             },
             layerKey: rule.remote.layer(),
-            subLayerKey: self.sublayer,
+            subLayerKey: CONTENT_FILTER_SUBLAYER_KEY,
             weight: FWP_VALUE0 {
                 r#type: FWP_UINT8,
                 Anonymous: FWP_VALUE0_0 { uint8: rule.weight },
