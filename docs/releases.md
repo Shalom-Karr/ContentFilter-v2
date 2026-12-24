@@ -8,7 +8,7 @@ What runs at filter.shalomkarr.com. Newest on top. The commit is the one whose s
 
 | Time (UTC) | Commit | Database | Backup before | Checked afterwards |
 |---|---|---|---|---|
-| 2026-12-24 09:25:59 | `04822fc` (server of 0.5.1, before its programs) | 0012 applied, tried on a copy first; accounts and PCs are all there | Full export, 09:25 | Pages load, a wrong password is refused, no access without signing in, the new sign-up and privacy pages show. A PC with 0.5.0 on it is being checked |
+| 2026-12-24 09:25:59 | `04822fc` (server of 0.5.1, before its programs) | 0012 applied, tried on a copy first; accounts and PCs are all there | Full export, 09:25 | Pages load, a wrong password is refused, no access without signing in, the new sign-up and privacy pages show. A VM with the published 0.5.0: sync, blocking, watch-only mode, a PIN from before the change, a request, a report, activity, wrong codes of both kinds, and removal with the recovery code and with the uninstall code all worked. Not checked: signing in, making codes in the dashboard, linking a new PC, families, partners, and a PC on 0.4.0 |
 | 2026-12-24 07:29:27 | `00f5c5d` (0.5.0) | 0005 to 0011 applied, tried on a copy first; no row was lost in the copy | Full export, 07:29 | Pages load, a wrong password is refused, no access without signing in. A Windows 11 VM with the published 0.4.0 programs syncs with it and blocks (checked at 08:05) |
 | 2026-12-24 00:36:29 | Not recorded | 0001 to 0004 | Not recorded | Not recorded |
 
