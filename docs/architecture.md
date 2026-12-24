@@ -8,7 +8,7 @@ A complete technical reference for every component, protocol, and security layer
 
 ShalomKarr Filter is a multi-layer Windows content filter that blocks unwanted internet access at every level of the network stack, resists tampering, and is managed remotely via a web dashboard.
 
-It was built from scratch in Rust and TypeScript, designed to avoid the weaknesses common in .NET-based content filters (trivially decompilable, LSP-dependent, heavy runtime).
+It was built from scratch in Rust and TypeScript, so its Windows programs need no runtime.
 
 **Components:**
 
@@ -18,7 +18,7 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
 | `content-filter-watchdog.exe` | Rust (std threads) | Guardian — monitors agent, protects registry, verifies binary integrity |
 | `ShalomKarrFilterTray.exe` | Rust (Win32) | System tray app — status display, dashboard shortcut, uninstall |
 | Cloudflare Worker | TypeScript | Remote API + dashboard at `filter.shalomkarr.com` — device management, config sync, blocklists, admin/account pages |
-| `ShalomKarrFilterSetup.exe` | Rust (Win32 GUI) | Installer/uninstaller — activation key, service install, Add/Remove Programs, blocklist seeding |
+| `ShalomKarrFilterSetup.exe` | Rust (Win32 GUI) | Installer/uninstaller — activation key, service install, Add/Remove Programs |
 | Browser Extension | JavaScript (MV3) | Chrome/Edge/Firefox/Brave/Vivaldi/Opera/Zen extension — per-tab filter status, unblock request button |
 | D1 Database | SQLite (Cloudflare) | Persistent storage for accounts, devices, blocklists, activity logs, OTPs, rate limits |
 
@@ -92,7 +92,7 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
  |  named events     |          |  named events      |
  +--------+----------+          +-------------------+
           |
-          v (every 2 min config / 15 min logs)
+          v (every 30 s config / 60 s logs)
  +--------+----------+
  |   Backend API     |
  |   Config sync     |
@@ -229,7 +229,7 @@ WFP (Windows Filtering Platform) is a kernel-integrated firewall framework built
 
 ### Our WFP sublayer
 
-We create a persistent sublayer with a fixed GUID and weight `0x0F00`. All our filter rules live in this sublayer. The sublayer persists across service restarts.
+We create a persistent sublayer with a fixed GUID and weight `0x8000`. All our filter rules live in this sublayer. The sublayer persists across service restarts.
 
 ### Default rules
 
@@ -479,7 +479,7 @@ Uses Windows named events for cross-process signaling:
 |----------|-------|----------|
 | Runtime | tokio (async) | std threads (no runtime) |
 | Dependencies | Many (DNS, WFP, SQLite, crypto) | Minimal (Win32 API, sha2) |
-| Binary size | ~5-8 MB | ~1-2 MB |
+| Binary size | 11.3 MB | 0.6 MB |
 | Attack surface | Larger | Minimal |
 
 The watchdog is intentionally minimal. Even if an attacker finds a way to crash the agent (through a malformed DNS packet, for example), the watchdog has almost no attack surface and will restart the agent.
@@ -603,7 +603,7 @@ An optional per-device mode where **all** domains are blocked by default, and on
 Native Win32 GUI built in Rust using the `windows` crate (0.58). Statically linked CRT (no VC++ runtime dependency). Three-screen flow:
 
 1. **Key entry screen** — auto-focused text field for 32-character hex activation key; supports keyboard input and `/KEY=` command-line pre-fill
-2. **Progress screen** — validates key format, calls activation API, installs services, seeds blocklists
+2. **Progress screen** — validates key format, calls activation API, installs services, writes a first gambling list
 3. **Done screen** — shows success with link to `filter.shalomkarr.com/account`
 
 ### Activation key flow
@@ -956,21 +956,21 @@ The installer disables Windows features that provide isolated network stacks cap
 
 ---
 
-## Advantages Over .NET-Based Filters
+## Summary
 
-| Feature | Typical .NET Filter | ShalomKarr Filter |
-|---------|---------------------|-------------------|
-| **Language** | C# (trivially decompilable with ILSpy/dnSpy) | Rust (compiled to native code, hard to reverse-engineer) |
-| **Network filtering** | WFP + LSP (LSP is deprecated since Vista, unreliable) | WFP only (modern, kernel-integrated, reliable, IPv4+IPv6) |
-| **DNS bypass protection** | Limited | Blocks known DoH servers, DoT, browser policies enforced, all external DNS |
-| **VPN blocking** | Varies | Blocks OpenVPN, WireGuard, L2TP, PPTP, IKEv2, SSH, SOCKS, WARP, Tor |
-| **Self-healing** | Basic watchdog | Dual-service mutual monitoring + WFP auto-repair + registry revert |
-| **File integrity** | Rare | SHA-256 binary verification every 30 seconds |
-| **Config encryption** | Varies | Folder only SYSTEM can open, and encrypted by Windows (DPAPI) |
-| **Block page** | Basic | Branded (filter.shalomkarr.com) with dark mode + PIN API |
-| **Backend** | Proprietary | Open source Cloudflare Workers API with D1 database |
-| **Source code** | Closed source | Open source (MIT license) |
-| **Binary size** | ~10 MB installer + .NET runtime | ~7 MB standalone (no runtime needed) |
-| **Memory footprint** | ~50-100 MB (.NET GC) | ~2-5 MB (no garbage collector) |
-| **Installer** | Commercial packaging | Native Win32 GUI EXE (ShalomKarrFilterSetup.exe) |
-| **Cost** | Subscription | Free (Cloudflare free tier) |
+Each line can be checked in the code. Other filters were not measured, so there is no comparison with them.
+
+| Subject | What this filter does | Where |
+|---|---|---|
+| **Language** | Rust, compiled to native programs. No runtime to install | `agent/`, `watchdog/`, `installer/`, `tray/` |
+| **Network filtering** | Windows Filtering Platform, IPv4 and IPv6 | `agent/src/wfp/` |
+| **Encrypted DNS** | Known servers blocked by name (Proxy list) and by address (11 providers), DNS over TLS by port, and turned off in browsers by policy | `agent/src/wfp/rules.rs`, `agent/src/registry/` |
+| **VPN and proxy ports** | OpenVPN, WireGuard, L2TP, PPTP, IKEv2, SSH, SOCKS, WARP, Tor. `allow_work_tools` opens SSH, L2TP and IKEv2 | `agent/src/wfp/rules.rs` |
+| **Repair** | Agent and watchdog restart each other. Firewall rules, DNS settings, browser policies and the hosts file are put back | `watchdog/`, `agent/src/wfp/manager.rs`, `agent/src/registry/` |
+| **Agent program** | The watchdog compares its SHA-256 every 30 seconds and writes a change to its own log. It does not undo it; the locked folder is what prevents it | `watchdog/src/file_integrity.rs` |
+| **Settings file** | In a folder only SYSTEM can open, and encrypted by Windows | `agent/src/secret.rs`, `agent/src/lockdown.rs` |
+| **Block page** | On the PC itself, with dark mode and pausing by PIN | `agent/src/blockpage/` |
+| **Server** | Cloudflare Workers and D1. The source is in this repository | `workers/` |
+| **Size** | Agent 11.3 MB, watchdog 0.6 MB, tray 0.3 MB, setup 5.5 MB (build of 2026-12-23) | |
+
+Memory use has not been measured.
