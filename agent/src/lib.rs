@@ -5,6 +5,7 @@ pub mod wfp;
 pub mod process;
 pub mod registry;
 pub mod report;
+pub mod secret;
 pub mod logging;
 pub mod heartbeat;
 pub mod inspect;

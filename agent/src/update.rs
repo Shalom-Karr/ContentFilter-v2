@@ -136,6 +136,7 @@ async fn follow(shared: &SharedConfig) {
     // Setup is still watching this version, and writes its result within two minutes.
     tokio::time::sleep(Duration::from_secs(150)).await;
     report_last_outcome();
+    crate::config::FilterConfig::remove_old_file();
     loop {
         let asked = tokio::select! {
             _ = tokio::time::sleep_until(next) => false,

@@ -29,7 +29,7 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
 - **Rate limiting** — 5 attempts per 15-min window, 30-min lockout (per IP+email)
 - **Row-level security** — users see only their own devices/logs; admins see all
 - **PBKDF2-SHA256** — 100K iterations for password hashing
-- **Encrypted config** — AES-256-GCM with hardware-fingerprint-derived key on device
+- **Encrypted config** — by Windows (DPAPI), for the SYSTEM account
 - **Email notifications** — account approval/denial, device enrollment, password reset via Resend
 - **Service ACL hardening** — only SYSTEM can stop, change or delete the services
 
@@ -490,7 +490,7 @@ The agent and the watchdog each revert changes to the hosts file. DNS and proxy 
 
 ### Config file
 
-Stored at `C:\ProgramData\ContentFilter\config.enc`.
+Stored at `C:\ProgramData\ContentFilter\config.dat`.
 
 **Contents (before encryption):**
 
@@ -511,20 +511,19 @@ Stored at `C:\ProgramData\ContentFilter\config.enc`.
 }
 ```
 
-### Encryption scheme
+### Who can read it
 
-1. **Hardware fingerprint** = SHA-256 of (CPU ProcessorId + disk SerialNumber + motherboard SerialNumber), collected via WMI
-2. **Key derivation** = PBKDF2-SHA256(fingerprint, SHA-256(app-salt + fingerprint), 600,000 iterations) → 256-bit key
-3. **Encryption** = AES-256-GCM (authenticated encryption)
-4. **File format** = `[12-byte nonce][ciphertext + 16-byte auth tag]`
+What protects the file is the folder: only SYSTEM may open it (see Service hardening). An administrator who takes ownership, or runs a program as SYSTEM, can read everything in it.
 
-This means the config can only be decrypted on the same hardware. Copying the file to another machine won't work.
+The file is also encrypted by Windows (DPAPI) for the SYSTEM account of this PC (`agent/src/secret.rs`). That helps only when the file leaves the folder, for example in a backup. It is no protection against someone who has the whole disk, because Windows keeps its keys there too, unless the disk is encrypted with BitLocker.
+
+Versions before 0.5.0 wrote `config.enc`, encrypted with a key made from the serial numbers of the processor, disk and mainboard. Any program can read those, so that added nothing once the file was out of the folder. The agent still reads such a file and writes the new one at once. It removes the old file 150 seconds after a start, when setup can no longer go back to the previous version, which knows only the old file.
 
 ### Plaintext fallback
 
 The installer writes `config.json` (plaintext) to the install directory. On first boot, the agent:
-1. Tries to load `config.enc` (encrypted config)
-2. If missing, tries `config.json` (plaintext from installer)
+1. Tries to load `config.enc`, then `config.dat` (encrypted config)
+2. If both are missing, tries `config.json` (plaintext from installer)
 3. Parses the JSON, encrypts it via `save()`, and deletes the plaintext file
 
 This bridges the gap between installer (writes plaintext) and agent (reads encrypted).
@@ -947,7 +946,7 @@ The installer disables Windows features that provide isolated network stacks cap
 | **VPN blocking** | Varies | Blocks OpenVPN, WireGuard, L2TP, PPTP, IKEv2, SSH, SOCKS, WARP, Tor |
 | **Self-healing** | Basic watchdog | Dual-service mutual monitoring + WFP auto-repair + registry revert |
 | **File integrity** | Rare | SHA-256 binary verification every 30 seconds |
-| **Config encryption** | Varies | AES-256-GCM with hardware-bound key (PBKDF2, 600K rounds on device) |
+| **Config encryption** | Varies | Folder only SYSTEM can open, and encrypted by Windows (DPAPI) |
 | **Block page** | Basic | Branded (filter.shalomkarr.com) with dark mode + PIN API |
 | **Backend** | Proprietary | Open source Cloudflare Workers API with D1 database |
 | **Source code** | Closed source | Open source (MIT license) |

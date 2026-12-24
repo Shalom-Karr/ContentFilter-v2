@@ -20,7 +20,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **TLS Block Page** — Self-signed CA with per-domain certificate generation; HTTPS-only blocked sites show a block page on 127.0.0.1:443 instead of "connection refused"
 - **PIN System** — Admin-set device PIN for temporary pause (DNS only — WFP security rules stay active); configurable max duration and permissions
 - **Tamper-Resistant Watchdog** — Separate binary that monitors the agent; mutual heartbeat restarts either if killed
-- **Encrypted Config** — AES-256-GCM encryption with hardware-fingerprint-derived key (PBKDF2, 600K rounds)
+- **Protected Config** — in a folder only SYSTEM can open, and encrypted by Windows (DPAPI)
 - **Config Hot-Reload** — Config changes from dashboard usually take effect within 30 seconds without service restart; watch-channel broadcasts to all subsystems
 - **Allowed Sites Only** — Optional mode that blocks all sites except those on the whitelist
 - **Watch-Only Mode** — Off by default. One switch per PC in the dashboard, for the manager only. Blocks nothing and lists what would have been blocked; the dashboard, status page and tray say the PC is not protected. Ends by itself after 10 minutes without our server
@@ -122,7 +122,8 @@ ContentFilter-v2/
 │       ├── main.rs                     # Windows service entry point
 │       ├── lib.rs                      # Module declarations
 │       ├── config/
-│       │   └── mod.rs                  # FilterConfig, encryption, hardware fingerprint
+│       │   └── mod.rs                  # FilterConfig, hardware fingerprint
+│       ├── secret.rs                   # Files encrypted by Windows for SYSTEM
 │       ├── shared_config.rs            # watch::channel-based config broadcaster
 │       ├── dns/
 │       │   ├── mod.rs                  # DNS subsystem entry point
