@@ -29,8 +29,7 @@ Fresh Windows 11 Enterprise Evaluation (build 26100) in VirtualBox, restored fro
 Changes were sent through the API the dashboard uses, not by clicking. Not run: PIN changes.
 
 ### Run B: attacks, reboot, uninstall (build: the commit that adds this section)
-- An **administrator** could not stop, disable, delete or rewrite the rights of either service (`tests/vm/admin.ps1`, every `sc.exe` call returned "Access is denied"), nor open the data folder, read the config, grant itself access, delete the agent program or rename the program folder. Killing a process with `taskkill /F` succeeded but both services were Running again within seconds (service recovery plus the watchdog). Verdict PROTECTED, exit 0. Saved output: private repo `tests/vm/results/2026-12-23-0.4.0/admin-tamper.txt`.
-  - One admin capability remains: `takeown` can take ownership of the data folder (Windows lets an administrator do this), after which its permissions could be changed. The filtered person must therefore have a standard Windows account, not an administrator one. This does not stop, disable or delete a service.
+- An **administrator** could not stop, disable, delete or rewrite the rights of either service (every `sc.exe` call returned "Access is denied"). See the strict run below for the full result and its open gaps.
 - A standard account failed every attempt to stop, change, delete, rename or switch off the filter (`tests/vm/kid.ps1`, one check per line). All 13 encrypted DNS services tested were blocked.
 - After a reboot both services ran and sites were still blocked.
 - Uninstall from the Start Menu entry: a wrong code was refused and the filter kept running; the dashboard code removed it.
@@ -67,6 +66,25 @@ A standard user opened a site about every second during both updates (`tests/vm/
 - **Not tested:** a release with a changed file. The script asked for it too early and the PC never looked at it.
 - **Found:** a second request during an update tried to delete the files being installed. Changed in 8552b7c, not yet re-run.
 - Uninstall afterwards removed everything.
+
+### Run F: strict admin tamper (Windows 11, build 0.4.0, 2026-12-23) — IN PROGRESS, not yet PROTECTED
+`tests/vm/admin.ps1`, as the built-in Administrator. Saved output: private repo `tests/vm/results/2026-12-23-0.4.0/admin-tamper.txt`.
+
+What held:
+- Every `sc.exe stop / config disabled / delete / sdset` on both services returned "Access is denied".
+- Opening the data folder, reading the config, `icacls` grant, deleting the agent program and renaming the program folder were all denied.
+- `reg add Start=4` on the agent service key was denied.
+- `taskkill /F` on the agent and on the watchdog each succeeded, and both services were Running again when checked afterwards.
+
+Known gaps, not yet closed (so the verdict is **not** PROTECTED):
+- `takeown` on the data folder **succeeded**. The follow-through (grant access after the takeover, then read `config.dat` / `ca-key.dat`, then delete) was not tried. The config and CA key are being moved to DPAPI bound to SYSTEM, so a read returns ciphertext an admin cannot decrypt (cleanup branch, pending merge); this must be re-run on that build to confirm.
+- `takeown` was not tried on the program folder or the two service registry keys.
+- The "kill both together" command ran after both processes were already dead, so it proved nothing. Simultaneous kill, and repeated kills past Windows' 3-restart limit, are untested.
+- Seconds-to-Running after a kill is not measured.
+- Filtering after recovery (resolving a blocked site at the end) is not checked.
+- The output carries no build hash or timestamp.
+
+This run is being re-done to the harder spec; A1 in Issues.md stays DOING until it passes without reusing the word to force green.
 
 ## Gap list (2026-12-23, updated for 0.4.0)
 

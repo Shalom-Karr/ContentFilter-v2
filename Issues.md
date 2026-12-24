@@ -38,7 +38,7 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 
 | # | Issue | Status |
 |---|---|---|
-| A1 | Admin could stop/disable/delete the services | DONE (pending commit) tests/vm/admin.ps1 verdict PROTECTED on the VM: every sc stop/disable/delete/sdset denied, killed processes recover. Limit: admin can `takeown` files, so the filtered user must be a standard account (documented) |
+| A1 | Admin could stop/disable/delete the services | DOING. sc stop/disable/delete/sdset all denied and killed processes recover (PROOF Run F). NOT yet PROTECTED: `takeown` on the data folder succeeded and the follow-through (grant+read+delete, program folder, registry keys, simultaneous/repeated kills, recovery timing, filtering-after-recovery) is untested. Real fix is DPAPI-SYSTEM config/key encryption (cleanup branch, merging) plus deny PROCESS_TERMINATE to Administrators; then rerun the hard admin.ps1 |
 | A2 | Integrity check only logged a changed binary | DOING (commit 5c13482 in worktree ae79abd9, not yet merged/pushed) |
 | A3 | Heartbeat manual-reset events never reset | DOING (commit 5c13482 in worktree ae79abd9, not yet merged/pushed) |
 | A4 | No rollback if power is lost mid-update | DOING (agent ae79abd9) |
