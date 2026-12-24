@@ -290,6 +290,26 @@ All WFP API calls (`FwpmEngineOpen0`, `FwpmFilterAdd0`, etc.) are wrapped in saf
 
 ---
 
+## Windows commands that are still used
+
+Most work goes through the Windows API. These places still start a Windows program, on purpose:
+
+| Program | Where | Why it stays |
+|---|---|---|
+| `netsh` | `agent/src/dns/netcfg.rs`: DNS servers of an adapter | The API for this (`SetInterfaceDnsSettings`) needs Windows 10 version 2004 or newer. This way is tested in the VM, and a mistake cuts the PC's internet |
+| `ipconfig /flushdns` | `agent/src/dns/netcfg.rs` | Windows has no documented API for it |
+| `ipconfig` | `agent/src/console.rs` | Its text is what the manager wants to read |
+| `shutdown` | `agent/src/console.rs`: restart from the dashboard | It shows the notice and counts down. Only testable by restarting a PC |
+| `sc` | Setup: create, start, stop, delete and query services, and set recovery | Updates and going back to the old version depend on it. Tested in the VM |
+| `icacls` | Setup: permissions of the data folder | It resets a whole folder that another user may have prepared. The agent's own lock (`agent/src/lockdown.rs`) uses the API |
+| `reg` | Setup: uninstall entry, tray start, browser policies | Can only be tested by changing a PC's registry, and would gain nothing |
+| `dism` | Setup: Windows features | The API is a separate library that is loaded at run time, for no gain |
+| `taskkill` | Setup: the tray, and a service that does not stop by itself | Only used after a normal stop failed, or for the tray |
+| `cmd` | Setup: deletes the install folder after setup has closed. Tray: opens a web page | A program cannot delete itself. Opening a page has no risk |
+| `icacls` | `release-sign`: the private key file | Runs only on the PC where releases are signed |
+
+---
+
 ## Layer 3: Process Monitoring
 
 Detects and kills applications that could be used to bypass the filter.
