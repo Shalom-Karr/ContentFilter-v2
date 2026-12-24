@@ -29,8 +29,6 @@ Fresh Windows 11 Enterprise Evaluation (build 26100) in VirtualBox, restored fro
 Changes were sent through the API the dashboard uses, not by clicking. Not run: PIN changes.
 
 ### Run B: attacks, reboot, uninstall (build: the commit that adds this section)
-- An **administrator** could not stop, disable, delete or rewrite the rights of either service (`tests/vm/admin.ps1`, every `sc.exe` call returned "Access is denied"), nor open the data folder, read the config, grant itself access, delete the agent program or rename the program folder. Killing a process with `taskkill /F` succeeded but both services were Running again within seconds (service recovery plus the watchdog). Verdict PROTECTED, exit 0. Saved output: private repo `tests/vm/results/2026-12-23-0.4.0/admin-tamper.txt`.
-  - One admin capability remains: `takeown` can take ownership of the data folder (Windows lets an administrator do this), after which its permissions could be changed. The filtered person must therefore have a standard Windows account, not an administrator one. This does not stop, disable or delete a service.
 - A standard account failed every attempt to stop, change, delete, rename or switch off the filter (`tests/vm/kid.ps1`, one check per line). All 13 encrypted DNS services tested were blocked.
 - After a reboot both services ran and sites were still blocked.
 - Uninstall from the Start Menu entry: a wrong code was refused and the filter kept running; the dashboard code removed it.
@@ -68,6 +66,24 @@ A standard user opened a site about every second during both updates (`tests/vm/
 - **Found:** a second request during an update tried to delete the files being installed. Changed in 8552b7c, not yet re-run.
 - Uninstall afterwards removed everything.
 
+### Run F: administrator attempts on 0.4.0 (Windows 11, 2026-12-23)
+Saved output: private repo, `tests/vm/results/2026-12-23-0.4.0/admin-tamper.txt`. The output does not say which build was installed.
+- **Refused** with "Access is denied": opening the data folder, reading `config.enc`, granting access to the data folder, deleting the agent program, renaming the program folder, disabling the agent in the registry, and stop, disable, delete and rewrite-rights for each of the two services.
+- **Not refused: taking ownership of the data folder** (`takeown` answered SUCCESS). The run did not go on to grant access and read the files, so it is not known whether an administrator can then read the config and the certificate key. Until that is run, this is an open gap. The script printed PROTECTED because that version judged only whether the services ran and the files existed.
+- **Killing:** the agent and then the watchdog were ended. The third command, meant to end both at once, found nothing to end because both were already gone. Both services were Running when checked afterwards. The script waited up to 48 seconds and did not record how long it took.
+- **Not run:** ending both while both run, ending them many times in a row, whether sites were still blocked afterwards, and taking ownership of the program folder or the services' registry keys.
+- `tests/vm/admin.ps1` now covers all of these except the registry keys, prints the build and the agent's hash, and counts every attempt that works as a gap. That version has not been run yet.
+
+### Run G: updates on 0.4.0 (Windows 11, 2026-12-23, test key, local test server)
+Saved output: private repo, `tests/vm/results/2026-12-23-0.4.0/update-and-rollback.log`. The output does not say which build was installed. Lookups of new names were made several times a second by a standard user (`smooth.ps1`).
+- **Nothing happening, 60 s:** 234 lookups answered, none failed.
+- **Good update, 0.4.0 to 0.4.1:** 399 lookups answered, 7 failed, all between 8 and 11 seconds after the request. The dashboard showed "updating", then "Now on version 0.4.1". A running download was not cut.
+- **Wrong key:** refused, "The release is not signed by ShalomKarr Filter". **Older release:** ignored, "Version 0.4.1 is the newest".
+- **Broken update to 0.4.2:** 154 lookups answered and 711 failed, from second 23 to second 211 after the request, so about three minutes without new lookups. The two dashboard lines saved afterwards both say "updating From version 0.4.1 to 0.4.2". The output shows no "update failed" line, so it does not show the old version coming back.
+- The blocked site never opened in any part.
+- **Did not run:** the proxy, holds and console parts. Their script files were missing, and the log holds only PowerShell's usage text for them. So this run has nothing on Psiphon, renamed Tor, a user's proxy, ten minutes unplugged or the remote console. Safe Mode, a network switch, signed lists and uninstall are not in this output either.
+- The broken-update part was asked for at 00:41 UTC on 2026-12-24. Release v0.4.0 had been published at 00:30 UTC.
+
 ## Gap list (2026-12-23, updated for 0.4.0)
 
 ### 1. Install
@@ -86,6 +102,7 @@ A standard user opened a site about every second during both updates (`tests/vm/
 
 ### 5. Self-update
 - A release with a changed file has not been proven to be refused on a PC.
+- A version that does not work stops new lookups for about three minutes (run G), and no saved output shows the old version coming back.
 - Signed category lists are published: the v0.4.0 release carries `lists.json`, its signature and 13 list files. A PC checks the signature before using them.
 
 ### 6. Product

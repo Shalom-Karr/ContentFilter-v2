@@ -57,8 +57,13 @@ export async function setPin(request: Request, env: Env, deviceId: string): Prom
   }
 
   if (body.pin_permissions !== undefined) {
+    let asked: unknown = body.pin_permissions;
+    if (typeof asked === 'string') {
+      // Older pages send the list as text. Text that is not a list is the caller's mistake, not a server error.
+      try { asked = JSON.parse(asked); } catch { return jsonResponse({ error: 'pin_permissions must be a list' }, 400); }
+    }
     updates.push('pin_permissions = ?');
-    params.push(JSON.stringify(pinPermissions(typeof body.pin_permissions === 'string' ? JSON.parse(body.pin_permissions) : body.pin_permissions)));
+    params.push(JSON.stringify(pinPermissions(asked)));
   }
 
   if (updates.length === 0) {

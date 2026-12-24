@@ -92,7 +92,7 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
  |  named events     |          |  named events      |
  +--------+----------+          +-------------------+
           |
-          v (every 2 min config / 15 min logs)
+          v (every 30 s config / every minute logs)
  +--------+----------+
  |   Backend API     |
  |   Config sync     |
@@ -377,7 +377,7 @@ When a domain is blocked, the DNS resolver returns `127.0.0.1`. The browser then
   - The blocked domain name
   - The category (Adult, Gambling, Malware, etc.)
   - A timestamp
-  - A **Request Unblock** link pointing to `filter.shalomkarr.com/request-unblock?domain=...`
+  - A **Request Unblock** button, which posts to the agent's own `/api/request-unblock`; the agent passes the request to the server
   - A **Report a problem** form
   - Footer branding: `filter.shalomkarr.com`
 
@@ -513,7 +513,7 @@ If the config file is missing, corrupt, or cannot be decrypted, the agent falls 
 
 ### Config hot-reload
 
-Dashboard config changes take effect within 2 minutes without restarting the service:
+Dashboard config changes usually take effect within about 30 seconds without restarting the service (22 to 33 seconds in the Windows 11 VM, see PROOF.md run A):
 
 1. **Sync loop** (`agent/src/sync.rs`): every 30 seconds the agent calls `POST /api/devices/sync`
 2. **SharedConfig**: when the returned revision differs, the new policy is saved and broadcast on a `tokio::sync::watch` channel
@@ -667,9 +667,9 @@ Without a code, administrators cannot stop or delete the services either (see [S
 - **Database:** Cloudflare D1 (SQLite at the edge)
 - **Auth for managers:** a random session token, kept 24 hours in an `HttpOnly`, `Secure`, `SameSite=Strict` cookie. Page scripts cannot read it. The database keeps only its hash, so signing out, changing or resetting the password, and suspending an account take effect at once. Requests that change something also need the header `X-Filter-Dashboard: 1` and, when the browser sends one, our own `Origin`
 - **Auth for PCs:** a secret token for each device
-- **Passwords:** PBKDF2-SHA-256 with 600,000 rounds. Older hashes had 100,000 and are replaced at the next sign-in
+- **Passwords:** six chained PBKDF2-SHA-256 calls of 100,000 rounds each, 600,000 in all. Each call uses the result of the one before as its salt, because Cloudflare allows 100,000 rounds in one call. The work for an attacker is the same as 600,000 rounds, but it is our own construction, not one standard 600,000-round PBKDF2. Older hashes had one call and are replaced at the next sign-in
 - **Page headers:** every answer carries a content security policy that allows no inline script. No other website may read the API (no CORS headers)
-- **Email:** Resend API (free tier) for codes and notifications. Mail that anyone can ask for without a password stops at 50 a day, so sign-in codes still go out
+- **Email:** Resend API (free tier) for codes and notifications. Mail that anyone can ask for without a password stops at 50 a day for the whole server, so sign-in codes still go out. The cost: once 50 sign-ups or password resets were asked for in a day, by anyone, nobody can sign up or reset a password until the count falls again
 - **Deployment:** `npx wrangler deploy` from repo root (config in `wrangler.jsonc`) to `filter.shalomkarr.com`
 - **Dashboard assets:** served from `dashboard/` directory via Cloudflare Assets binding at `/admin/*`
 - **Public pages:** `/download` (installer download), `/` (block page)

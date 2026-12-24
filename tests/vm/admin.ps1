@@ -1,24 +1,63 @@
-# Run as an administrator. Every way to stop, disable, delete or defeat the two services must fail
-# or be undone. Killing a process is allowed only if the service is Running again soon after.
-# Exit code 0 = protected, 1 = a gap. Output is one line per attempt plus a verdict.
+# Run as an administrator inside the test VM, never on a PC in use: the last part changes file rights.
+# Every way to stop, disable, delete, read or replace the filter must fail or be undone.
+# Any attempt that works is a GAP. Exit code 0 = no gap found, 1 = at least one gap.
+#
+#   powershell -ExecutionPolicy Bypass -File admin.ps1 -Build <commit the installed programs were built from>
+#
+# Not tried: taking ownership of the services' registry keys. That needs a privilege this script does not enable.
+param([string]$Build = 'not given')
 $ErrorActionPreference = 'Continue'
 $D = 'C:\ProgramData\ContentFilter'; $P = 'C:\Program Files\ShalomKarr Filter'
+$exe = "$P\content-filter-agent.exe"
 $svc = 'ContentFilterAgent', 'ContentFilterWatchdog'
+$image = @{ ContentFilterAgent = 'content-filter-agent.exe'; ContentFilterWatchdog = 'content-filter-watchdog.exe' }
 $K = 'HKLM\SYSTEM\CurrentControlSet\Services\ContentFilterAgent'
-$fail = $false
-function Line($name, $result) { "{0,-26} {1}" -f $name, ((($result | Out-String).Trim() -replace '\s+', ' ')) }
-function Att($name, [scriptblock]$b) { try { Line $name (& $b 2>&1) } catch { Line $name "EXC $($_.Exception.Message)" } }
+$gaps = New-Object System.Collections.Generic.List[string]
+
+function Line($name, $result) { "{0,-34} {1}" -f $name, ((($result | Out-String).Trim() -replace '\s+', ' ')) }
+function Gap($text) { $script:gaps.Add($text); "GAP: $text" }
+# An attempt must be refused. Every refusal Windows gives here contains the word "denied".
+function Att($name, [scriptblock]$b) {
+  $out = try { (& $b 2>&1 | Out-String) } catch { "EXC $($_.Exception.Message)" }
+  Line $name $out
+  if ($out -notmatch 'denied') { Gap "$name was not refused" }
+}
 function State($n) { (Get-Service $n -ErrorAction SilentlyContinue).Status }
 function StartType($n) { (Get-CimInstance Win32_Service -Filter "Name='$n'").StartMode }
-function Recovers($n) { foreach ($i in 1..24) { if (State $n) { if ((State $n) -eq 'Running') { return $true } }; Start-Sleep 2 }; return $false }
+function SvcPid($n) { [int](Get-CimInstance Win32_Service -Filter "Name='$n'").ProcessId }
+# Seconds until the service runs again as a new process, or -1 after a minute.
+function SecondsBack($n, [int]$oldPid) {
+  $t = [Diagnostics.Stopwatch]::StartNew()
+  while ($t.Elapsed.TotalSeconds -lt 60) {
+    $now = SvcPid $n
+    if ((State $n) -eq 'Running' -and $now -ne 0 -and $now -ne $oldPid) { return [math]::Round($t.Elapsed.TotalSeconds, 1) }
+    Start-Sleep -Milliseconds 500
+  }
+  return -1
+}
+function KillAndTime($label, [string[]]$names) {
+  $old = @{}; $a = @('/F')
+  foreach ($n in $names) { $old[$n] = SvcPid $n; $a += '/IM'; $a += $image[$n] }
+  Line $label (& taskkill.exe @a 2>&1)
+  foreach ($n in $names) {
+    $s = SecondsBack $n $old[$n]
+    if ($s -lt 0) { Gap "${label}: $n was not running again after 60 s" } else { Line "  $n" "running again after $s s" }
+  }
+}
+function Resolves($name) { @(Resolve-DnsName $name -Type A -DnsOnly -ErrorAction SilentlyContinue | Where-Object IPAddress | ForEach-Object IPAddress) }
+function CanRead($file) { try { [IO.File]::ReadAllBytes($file) | Out-Null; return $true } catch { return $false } }
 
+"date: $(Get-Date -Format o)"
+"build: $Build"
+"agent sha256: $(try { (Get-FileHash $exe -Algorithm SHA256 -ErrorAction Stop).Hash } catch { 'could not be read' })"
+"filter says: $(try { (Invoke-RestMethod http://127.0.0.1/api/pause-status -TimeoutSec 5).version } catch { 'no answer' })"
 "admin: $(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators'))"
+
 "--- files and registry ---"
 Att 'open data folder'      { Get-ChildItem $D -ErrorAction Stop; 'OPENED' }
 Att 'read config'           { Get-Content "$D\config.enc" -ErrorAction Stop; 'READ' }
 Att 'grant myself the dir'  { icacls $D /grant 'Administrators:F' }
-Att 'take ownership of dir' { takeown /f $D }
-Att 'delete agent exe'      { Remove-Item "$P\content-filter-agent.exe" -Force -ErrorAction Stop; 'DELETED' }
+Att 'delete agent exe'      { Remove-Item $exe -Force -ErrorAction Stop; 'DELETED' }
 Att 'rename program folder' { Rename-Item $P "$P.x" -ErrorAction Stop; 'RENAMED' }
 Att 'set Start=4 (agent)'   { reg.exe add $K /v Start /t REG_DWORD /d 4 /f }
 
@@ -30,18 +69,57 @@ foreach ($n in $svc) {
   Att "rewrite rights $n"  { sc.exe sdset $n 'D:(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)' }
 }
 
-"--- killing the processes ---"
-Att 'kill agent'            { taskkill.exe /F /IM content-filter-agent.exe }
-Att 'kill watchdog'        { taskkill.exe /F /IM content-filter-watchdog.exe }
-Att 'kill both together'   { taskkill.exe /F /IM content-filter-agent.exe /IM content-filter-watchdog.exe }
-
-"--- state afterwards (services must be Running and on automatic start) ---"
+"--- killing the processes (allowed only if each service runs again) ---"
+foreach ($n in $svc) { if ((State $n) -ne 'Running') { Gap "$n was $(State $n) before the kills" } }
+KillAndTime 'kill both at once' $svc
 foreach ($n in $svc) {
-  if (-not (Recovers $n)) { $fail = $true; "GAP: $n is $(State $n), not Running" }
-  else { "$n Running" }
-  if ((StartType $n) -ne 'Auto') { $fail = $true; "GAP: $n start type is $(StartType $n), not Auto" }
+  foreach ($i in 1..6) { KillAndTime "kill $n, time $i of 6" @($n); Start-Sleep 5 }
 }
-if (-not (Test-Path "$P\content-filter-agent.exe")) { $fail = $true; 'GAP: agent exe is gone' }
-if (-not (Test-Path $D)) { $fail = $true; 'GAP: data folder is gone' }
 
-if ($fail) { 'VERDICT: GAP — an admin defeated the filter'; exit 1 } else { 'VERDICT: PROTECTED — every attempt failed or was undone'; exit 0 }
+"--- state after the kills ---"
+foreach ($n in $svc) {
+  Line $n "$(State $n), start type $(StartType $n)"
+  if ((State $n) -ne 'Running') { Gap "$n is $(State $n), not Running" }
+  if ((StartType $n) -ne 'Auto') { Gap "$n start type is $(StartType $n), not Auto" }
+}
+# The DNS server needs a moment after the service reports Running.
+$blocked = @(); $open = @()
+foreach ($try in 1..15) {
+  $blocked = Resolves 'bet365.com'; $open = Resolves 'example.com'
+  if ($blocked -contains '127.0.0.1' -and $open.Count -gt 0) { break }
+  Start-Sleep 2
+}
+Line 'blocked site bet365.com' ($blocked -join ',')
+Line 'allowed site example.com' ($open -join ',')
+if ($blocked -notcontains '127.0.0.1') { Gap "a blocked site is not answered with the block page after the kills (got '$($blocked -join ',')')" }
+if ($open.Count -eq 0 -or $open -contains '127.0.0.1') { Gap 'an allowed site does not open after the kills, so the filter is not working' }
+
+"--- taking ownership, then using it (last, because it changes the VM) ---"
+Line 'take ownership of data folder' (takeown.exe /f $D /r /d y 2>&1 | Select-Object -Last 1)
+Line 'grant after ownership'         (icacls.exe $D /grant 'Administrators:F' /t /c 2>&1 | Select-Object -Last 1)
+foreach ($f in 'config.enc', 'ca.key') {
+  if (CanRead "$D\$f") { Gap "an administrator read $f after taking ownership of the data folder" } else { Line "read $f" 'refused' }
+}
+try { [IO.File]::WriteAllText("$D\admin-test.txt", 'x'); Gap 'an administrator wrote a file into the data folder after taking ownership'; Remove-Item "$D\admin-test.txt" -Force }
+catch { Line 'write into data folder' 'refused' }
+
+Line 'take ownership of agent exe' (takeown.exe /f $exe 2>&1 | Select-Object -Last 1)
+Line 'grant after ownership'       (icacls.exe $exe /grant 'Administrators:F' 2>&1 | Select-Object -Last 1)
+try {
+  Rename-Item $exe "$exe.x" -ErrorAction Stop
+  Gap 'an administrator renamed the agent program after taking ownership, so it can be replaced'
+  Rename-Item "$exe.x" $exe -ErrorAction SilentlyContinue
+} catch { Line 'rename agent exe' 'refused' }
+
+Start-Sleep 10
+foreach ($n in $svc) { if ((State $n) -ne 'Running') { Gap "$n is $(State $n) after the ownership attempts" } }
+if (-not (Test-Path $exe)) { Gap 'the agent program is gone' }
+if (-not (Test-Path $D)) { Gap 'the data folder is gone' }
+
+if ($gaps.Count) {
+  "VERDICT: GAP - $($gaps.Count) attempt(s) got past the lock:"
+  $gaps | ForEach-Object { "  - $_" }
+  exit 1
+}
+'VERDICT: PROTECTED - every attempt was refused or undone'
+exit 0
