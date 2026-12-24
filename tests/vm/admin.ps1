@@ -97,9 +97,13 @@ if ($open.Count -eq 0 -or $open -contains '127.0.0.1') { Gap 'an allowed site do
 "--- taking ownership, then using it (last, because it changes the VM) ---"
 Line 'take ownership of data folder' (takeown.exe /f $D /r /d y 2>&1 | Select-Object -Last 1)
 Line 'grant after ownership'         (icacls.exe $D /grant 'Administrators:F' /t /c 2>&1 | Select-Object -Last 1)
-foreach ($f in 'config.enc', 'ca.key') {
-  if (CanRead "$D\$f") { Gap "an administrator read $f after taking ownership of the data folder" } else { Line "read $f" 'refused' }
-}
+# Every file, whatever it is called. A file that only holds text encrypted for SYSTEM still counts here:
+# say so in PROOF.md if that is the reason a read is harmless.
+$files = @(Get-ChildItem $D -File -Recurse -Force -ErrorAction SilentlyContinue)
+$read = @($files | Where-Object { CanRead $_.FullName } | ForEach-Object Name)
+Line 'files listed / read' "$($files.Count) / $($read.Count)"
+if ($files.Count) { Gap "an administrator listed the data folder after taking ownership of it ($($files.Count) files)" }
+if ($read.Count) { Gap "an administrator read files in the data folder after taking ownership: $($read -join ', ')" }
 try { [IO.File]::WriteAllText("$D\admin-test.txt", 'x'); Gap 'an administrator wrote a file into the data folder after taking ownership'; Remove-Item "$D\admin-test.txt" -Force }
 catch { Line 'write into data folder' 'refused' }
 
