@@ -1,16 +1,43 @@
 // Starting points for a PC, and the form that shows every setting before it is saved.
-const CATEGORIES = {
-  Adult: 'Adult', Gambling: 'Gambling', Malware: 'Malware', Drugs: 'Drugs', Proxy: 'VPNs and proxies', SocialMedia: 'Social media',
-  Streaming: 'Video and music', Gaming: 'Games', Dating: 'Dating', Chat: 'Chat', Violence: 'Violence',
+const CATEGORY_GROUPS = {
+  Safety: {
+    Adult: 'Adult', Malware: 'Malware', Gambling: 'Gambling', Drugs: 'Drugs', AlcoholTobacco: 'Alcohol and tobacco', Violence: 'Violence',
+    Weapons: 'Weapons', Dating: 'Dating', Proxy: 'VPNs and proxies', RemoteControl: 'Remote control programs', Piracy: 'Illegal downloads',
+  },
+  'Social and fun': {
+    SocialMedia: 'Social media', Chat: 'Chat', Forums: 'Forums and blogs', Ai: 'AI chat and pictures', Videos: 'Videos', Music: 'Music',
+    Gaming: 'Games', Comics: 'Comics and manga', Sports: 'Sports', Gossip: 'Celebrities', Astrology: 'Astrology',
+  },
+  'Shopping and money': {
+    Shopping: 'Shopping', Money: 'Banking and money', Crypto: 'Crypto', Jobs: 'Jobs', Travel: 'Travel', Food: 'Food',
+  },
+  'News and knowledge': { News: 'News', Education: 'Education', Health: 'Health', Religion: 'Religion' },
+  Technical: { Webmail: 'Web mail', FileSharing: 'File sharing', ShortLinks: 'Short links', Ads: 'Ads and trackers' },
+};
+const CATEGORIES = Object.assign({}, ...Object.values(CATEGORY_GROUPS));
+/** Only where the name does not say it. */
+const CATEGORY_NOTES = {
+  Malware: 'Viruses and fake sites.', RemoteControl: 'Lets someone else use this PC.', Piracy: 'Films, games and books copied without permission.',
+  Videos: 'Also closes YouTube Music, which is part of YouTube.', Music: 'YouTube itself stays open.',
+  Money: 'Also closes PayPal.', Food: 'Recipes, restaurants and delivery.', Education: 'Also closes learning sites and most universities.',
+  Religion: 'Sites of many religions.', Webmail: 'Email in the browser, such as Gmail.', ShortLinks: 'Addresses such as bit.ly that hide where they go.',
 };
 const ALWAYS = ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence'];
 const LOCKED = 'Locked. Only the owner can turn this off.';
 
 /** One category and its switch. The server says which ones are locked, and refuses to turn those off. */
 function categorySwitch(id, on, locked, attributes) {
-  return `<div class="cat-item"><span>${CATEGORIES[id]}${locked ? `<small class="locked">${Icons.lock} ${LOCKED}</small>` : ''}</span>
+  const note = CATEGORY_NOTES[id] ? `<small class="note">${CATEGORY_NOTES[id]}</small>` : '';
+  return `<div class="cat-item"><span>${CATEGORIES[id]}${note}${locked ? `<small class="locked">${Icons.lock} ${LOCKED}</small>` : ''}</span>
     <label class="toggle"><input type="checkbox" ${attributes} ${on ? 'checked' : ''} ${locked ? 'disabled' : ''} aria-label="Block ${CATEGORIES[id]}${locked ? `. ${LOCKED}` : ''}"><span class="toggle-track"></span></label></div>`;
 }
+
+/** Every category under the heading of its group, for inside a `.cat-grid`. */
+function categoryGroups(draw) {
+  return `<p class="hint cat-wide">Demo lists: they miss sites and can block wrong ones.</p>${Object.entries(CATEGORY_GROUPS).map(([title, group]) =>
+    `<h5 class="cat-wide">${title}</h5>${Object.keys(group).map(draw).join('')}`).join('')}`;
+}
+
 /** Learning sites, and the addresses they load their own pictures and scripts from. */
 const LEARNING_SITES = [
   'khanacademy.org', 'kastatic.org', 'kasandbox.org', 'pbskids.org', 'pbs.org', 'wikipedia.org', 'wikimedia.org', 'britannica.com',
@@ -24,7 +51,7 @@ const PRESETS = {
   child: {
     name: 'Child', about: 'Only learning sites, and sites you allowed yourself, open. Shopping, games, videos and everything else are blocked. No internet 8 PM to 7 AM.',
     settings: {
-      categories: [...ALWAYS, 'SocialMedia', 'Streaming', 'Gaming', 'Chat'],
+      categories: [...ALWAYS, 'SocialMedia', 'Videos', 'Music', 'Gaming', 'Chat'],
       safe_search: true, whitelist_only: true, schedules: [{ days: EVERY_DAY, start: 20 * 60, end: 7 * 60 }],
     },
   },
@@ -37,8 +64,8 @@ const PRESETS = {
     settings: { categories: ALWAYS, safe_search: true, schedules: [] },
   },
   work: {
-    name: 'Work', about: 'The basic protection, plus social media, videos and games, all day.',
-    settings: { categories: [...ALWAYS, 'SocialMedia', 'Streaming', 'Gaming'], safe_search: true, schedules: [] },
+    name: 'Work', about: 'The basic protection, plus social media, videos, music and games, all day.',
+    settings: { categories: [...ALWAYS, 'SocialMedia', 'Videos', 'Music', 'Gaming'], safe_search: true, schedules: [] },
   },
 };
 const PRESET_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -53,7 +80,7 @@ function presetForm(box, current, locked = []) {
       <button type="button" class="preset" data-preset="${id}" aria-pressed="false">${Icons.users}<span><strong>${p.name}</strong><small>${p.about}</small></span></button>`).join('')}
     </div>
     <h4>Blocked categories</h4>
-    <div class="cat-grid">${Object.keys(CATEGORIES).map(id => categorySwitch(id, false, locked.includes(id), `data-category="${id}"`)).join('')}
+    <div class="cat-grid">${categoryGroups(id => categorySwitch(id, false, locked.includes(id), `data-category="${id}"`))}
     </div>
     <h4>Browsing</h4>
     <label class="toggle rule"><input type="checkbox" data-safe-search><span class="toggle-track"></span>

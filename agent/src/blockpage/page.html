@@ -180,7 +180,11 @@
   var domain = params.get('domain') || host;
   var category = params.get('category') || 'Restricted';
   document.getElementById('blocked-domain').textContent = domain;
-  var plainNames = { SocialMedia: 'Social media', OffHours: 'No-internet hours', NotListed: 'Not on the allowed list', BlockedByManager: 'Blocked by the manager' };
+  // The same words as in dashboard/presets.js. The other names already read well.
+  var plainNames = { SocialMedia: 'Social media', AlcoholTobacco: 'Alcohol and tobacco', Proxy: 'VPNs and proxies', RemoteControl: 'Remote control programs', Piracy: 'Illegal downloads',
+    Forums: 'Forums and blogs', Ai: 'AI chat and pictures', Gaming: 'Games', Comics: 'Comics and manga', Gossip: 'Celebrities', Money: 'Banking and money',
+    Webmail: 'Web mail', FileSharing: 'File sharing', ShortLinks: 'Short links', Ads: 'Ads and trackers',
+    OffHours: 'No-internet hours', NotListed: 'Not on the allowed list', BlockedByManager: 'Blocked by the manager' };
   document.getElementById('blocked-category').textContent = plainNames[category] || category;
   document.getElementById('blocked-time').textContent = new Date().toLocaleString();
   var btn = document.getElementById('unblock-btn');

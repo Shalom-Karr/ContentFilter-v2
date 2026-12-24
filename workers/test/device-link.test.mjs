@@ -31,7 +31,7 @@ async function newDevice(name) {
 // The page's script has no exports: it is loaded with a plain <script> tag.
 async function loadPresets() {
   const code = readFileSync(new URL('../dashboard/presets.js', root), 'utf8');
-  return new Function(`${code}; return { PRESETS };`)();
+  return new Function(`${code}; return { PRESETS, CATEGORIES };`)();
 }
 
 const LOCKED = ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence'];
@@ -562,6 +562,27 @@ test('a problem report is stored once and only its manager sees it', async () =>
 
   for (let i = 1; i < 20; i++) assert.equal((await send({ ...report, id: String(i).padStart(32, '0') })).status, 201);
   assert.equal((await send({ ...report, id: 'f'.repeat(32) })).status, 429);
+});
+
+test('the server, the dashboard and the agent know the same categories', async () => {
+  const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+  const { CATEGORIES } = await loadPresets();
+  const names = Object.keys(CATEGORIES);
+  const enumText = read('../../agent/src/config/mod.rs').match(/pub enum FilterCategory \{([^}]*)\}/)[1].replace(/\/\/.*/g, '');
+  const reasons = ['OffHours', 'NotListed', 'BlockedByManager'];
+  assert.deepEqual([...names].sort(), enumText.match(/\w+/g).filter(name => !reasons.includes(name)).sort());
+  const d = await newDevice('every category');
+  await save(d.id, { settings: { categories: names } });
+  assert.deepEqual((await sync(d.token)).body.policy.categories, names);
+});
+
+test('settings with the old category for video and music block both, also after saving again', async () => {
+  const d = await newDevice('video and music');
+  await save(d.id, { settings: { categories: ['Streaming', 'Adult', 'Music'] } });
+  assert.deepEqual((await sync(d.token)).body.policy.categories, ['Videos', 'Music', 'Adult']);
+  const { settings } = (await call('GET', `/devices/${d.id}`, as('owner'))).body;
+  await save(d.id, { settings });
+  assert.deepEqual((await sync(d.token)).body.policy.categories, ['Videos', 'Music', 'Adult']);
 });
 
 test('presets use only categories and hours the PC understands', async () => {

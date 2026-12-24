@@ -295,7 +295,32 @@ pub fn category_filename(cat: FilterCategory) -> &'static str {
         FilterCategory::Gambling => "gambling.txt",
         FilterCategory::Malware => "malware.txt",
         FilterCategory::SocialMedia => "socialmedia.txt",
-        FilterCategory::Streaming => "streaming.txt",
+        FilterCategory::Weapons => "weapons.txt",
+        FilterCategory::AlcoholTobacco => "alcoholtobacco.txt",
+        FilterCategory::RemoteControl => "remotecontrol.txt",
+        FilterCategory::Piracy => "piracy.txt",
+        FilterCategory::Ai => "ai.txt",
+        FilterCategory::Videos => "videos.txt",
+        FilterCategory::Music => "music.txt",
+        FilterCategory::Comics => "comics.txt",
+        FilterCategory::Astrology => "astrology.txt",
+        FilterCategory::Gossip => "gossip.txt",
+        FilterCategory::Sports => "sports.txt",
+        FilterCategory::Forums => "forums.txt",
+        FilterCategory::Webmail => "webmail.txt",
+        FilterCategory::FileSharing => "filesharing.txt",
+        FilterCategory::Crypto => "crypto.txt",
+        FilterCategory::Money => "money.txt",
+        FilterCategory::Jobs => "jobs.txt",
+        FilterCategory::Travel => "travel.txt",
+        FilterCategory::Food => "food.txt",
+        FilterCategory::Shopping => "shopping.txt",
+        FilterCategory::News => "news.txt",
+        FilterCategory::Health => "health.txt",
+        FilterCategory::Education => "education.txt",
+        FilterCategory::Religion => "religion.txt",
+        FilterCategory::ShortLinks => "shortlinks.txt",
+        FilterCategory::Ads => "ads.txt",
         FilterCategory::Gaming => "gaming.txt",
         FilterCategory::Drugs => "drugs.txt",
         FilterCategory::Violence => "violence.txt",
@@ -326,7 +351,29 @@ fn public_blocklist_urls(cat: FilterCategory) -> Vec<&'static str> {
         FilterCategory::Drugs => vec![
             "https://raw.githubusercontent.com/blocklistproject/Lists/master/drugs.txt",
         ],
-        FilterCategory::Streaming => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/audio-video/domains"],
+        FilterCategory::RemoteControl => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/remote-control/domains"],
+        FilterCategory::Piracy => vec!["https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/anti.piracy-onlydomains.txt"],
+        FilterCategory::Videos => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/audio-video/domains"],
+        FilterCategory::Music => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/radio/domains"],
+        FilterCategory::Comics => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/manga/domains"],
+        FilterCategory::Gossip => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/celebrity/domains"],
+        FilterCategory::Sports => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/sports/domains"],
+        FilterCategory::Forums => vec![
+            "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/forums/domains",
+            "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/blog/domains",
+        ],
+        FilterCategory::Webmail => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/webmail/domains"],
+        FilterCategory::FileSharing => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/filehosting/domains"],
+        FilterCategory::Crypto => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/bitcoin/domains"],
+        FilterCategory::Money => vec![
+            "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/bank/domains",
+            "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/financial/domains",
+        ],
+        FilterCategory::Jobs => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/jobsearch/domains"],
+        FilterCategory::Shopping => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/shopping/domains"],
+        FilterCategory::News => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/press/domains"],
+        FilterCategory::ShortLinks => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/shortener/domains"],
+        FilterCategory::Ads => vec!["https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt"],
         FilterCategory::Gaming => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/games/domains"],
         FilterCategory::Violence => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/agressif/domains"],
         FilterCategory::Proxy => vec![
@@ -334,8 +381,35 @@ fn public_blocklist_urls(cat: FilterCategory) -> Vec<&'static str> {
         ],
         FilterCategory::Dating => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/dating/domains"],
         FilterCategory::Chat => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/chat/domains"],
+        // Only our own short list in blocklists/.
+        FilterCategory::Weapons | FilterCategory::AlcoholTobacco | FilterCategory::Ai | FilterCategory::Astrology | FilterCategory::Travel | FilterCategory::Food | FilterCategory::Health | FilterCategory::Education | FilterCategory::Religion => vec![],
         FilterCategory::OffHours | FilterCategory::NotListed | FilterCategory::BlockedByManager => vec![],
     }
+}
+
+/// Well-known sites the public list of a category has although they are something else.
+fn misfiled(cat: FilterCategory) -> HashSet<&'static str> {
+    let sites = match cat {
+        // Music is a choice of its own.
+        FilterCategory::Videos => include_str!("../../../blocklists/music.txt"),
+        FilterCategory::Music => "programme-tv.net programme.tv rtve.es rtl.de rtl.fr rtbf.be francetvinfo.fr cwtv.com wgntv.com wbaltv.com \
+            woodtv.com ketv.com cesoirtv.com",
+        FilterCategory::Forums => "facebook.com facebook.net twitter.com gravatar.com badoo.com mlb.com vox.com imo.im",
+        FilterCategory::Webmail => "imo.im office365.com orkut.com",
+        FilterCategory::FileSharing => "behance.net imgur.com freepik.com istockphoto.com alamy.com sandisk.com snap.com slack-files.com \
+            filesusr.com 1und1.de 123-reg.co.uk",
+        FilterCategory::Gossip => "macrumors.com appleinsider.com nikonrumors.com canonrumors.com mlbtraderumors.com myheritage.com \
+            stripes.com freepeople.com healthypeople.gov scotlandspeople.gov.uk english.gov.cn",
+        FilterCategory::Comics => "angelfire.com kulichki.com galeon.com filestube.com",
+        FilterCategory::Money => "stripe.com trustarc.com truste.com lowes.com macys.com tesco.com walmart.ca mcdonalds.com delta.com \
+            jal.co.jp purdue.edu energystar.gov laposte.fr poste.it",
+        FilterCategory::Jobs => "bet365.com betfair.com betway.com football.com christianpost.com graph.org clickbank.net erodate.pl",
+        FilterCategory::Shopping => "booking.com trustpilot.com klarna.com",
+        FilterCategory::RemoteControl => "webex.com goto.com gotomeeting.com copilot.com azure-devices.net jumpcloud.com",
+        FilterCategory::ShortLinks => "t.co lnkd.in forms.gle app.link page.link wp.me we.tl flic.kr digg.com hover.com eepurl.com",
+        _ => "",
+    };
+    sites.split_whitespace().collect()
 }
 
 /// Refreshes stale lists on disk. Returns true if any file changed.
@@ -398,6 +472,8 @@ pub async fn download_public_blocklists(dir: &Path, categories: &[FilterCategory
             }
         }
 
+        let misfiled = misfiled(cat);
+        all_domains.retain(|domain| !matcher::matches_any(domain, |d| misfiled.contains(d)));
         if !all_domains.is_empty() {
             // Merge with existing curated entries instead of overwriting
             let mut merged: std::collections::HashSet<String> = all_domains.into_iter().collect();
@@ -469,23 +545,73 @@ pub const MUST_OPEN: [&str; 24] = [
     "zoom.us", "paypal.com", "chase.com",
 ];
 
-/// The sites of `MUST_OPEN` that a list file would block.
-pub fn wrongly_blocked(list: &Path) -> io::Result<Vec<&'static str>> {
+/// Sites of `MUST_OPEN` that a category is about. None of these categories is on unless someone chooses it.
+const BELONGS: [(&str, FilterCategory); 5] = [
+    ("khanacademy.org", FilterCategory::Education),
+    ("paypal.com", FilterCategory::Money),
+    ("chase.com", FilterCategory::Money),
+    ("google-analytics.com", FilterCategory::Ads),
+    ("doubleclick.net", FilterCategory::Ads),
+];
+
+/// The sites of `MUST_OPEN` that the list file of this category would block by mistake.
+pub fn wrongly_blocked(category: FilterCategory, list: &Path) -> io::Result<Vec<&'static str>> {
     let listed: HashSet<String> = parse_domain_file(list)?.into_iter().collect();
-    Ok(MUST_OPEN.into_iter().filter(|site| matcher::matches_any(site, |d| listed.contains(d))).collect())
+    Ok(MUST_OPEN.into_iter()
+        .filter(|site| !BELONGS.contains(&(*site, category)) && matcher::matches_any(site, |d| listed.contains(d)))
+        .collect())
+}
+
+/// Whether a category has a public list, which can fail to download.
+pub fn has_public_list(category: FilterCategory) -> bool {
+    !public_blocklist_urls(category).is_empty()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::FilterConfig;
+
+    /// Our own lists only: the public ones are checked when they are collected.
+    #[test]
+    fn our_own_lists_hold_what_their_category_says_and_no_everyday_site() {
+        use FilterCategory::*;
+        let ours = Path::new(env!("CARGO_MANIFEST_DIR")).join("../blocklists");
+        let blocks = |category, site: &str| {
+            let lists = BlocklistManager::new();
+            assert!(lists.load_directory(&ours, &[category]), "{category:?} has no list");
+            lists.is_blocked(site).is_some()
+        };
+        for (category, site) in [
+            (Religion, "www.chabad.org"), (Religion, "vatican.va"), (Religion, "quran.com"), (Education, "www.harvard.edu"),
+            (Education, "khanacademy.org"), (Travel, "booking.com"), (Food, "allrecipes.com"), (Health, "webmd.com"),
+            (Astrology, "horoscope.com"), (Weapons, "glock.com"), (AlcoholTobacco, "marlboro.com"), (Shopping, "etsy.com"),
+            (News, "nytimes.com"), (Sports, "espn.com"), (Money, "capitalone.com"), (Ai, "character.ai"), (Videos, "www.youtube.com"),
+            (Music, "open.spotify.com"), (Music, "music.youtube.com"),
+        ] {
+            assert!(blocks(category, site), "{category:?} {site}");
+            assert_eq!(wrongly_blocked(category, &ours.join(category_filename(category))).unwrap(), [""; 0], "{category:?}");
+        }
+        assert!(!blocks(Music, "www.youtube.com"), "blocking music must not close YouTube");
+        assert!(!blocks(Videos, "open.spotify.com"));
+    }
+
+    #[test]
+    fn a_music_site_on_the_public_video_list_stays_out_of_videos() {
+        assert!(misfiled(FilterCategory::Videos).contains("spotify.com"));
+        assert!(!misfiled(FilterCategory::Videos).contains("youtube.com"));
+    }
 
     #[test]
     fn a_list_that_blocks_an_everyday_site_is_noticed() {
         let file = std::env::temp_dir().join(format!("filter-must-open-{}.txt", std::process::id()));
         std::fs::write(&file, "0.0.0.0 bet.example\n0.0.0.0 www.googletagmanager.com\n").unwrap();
-        assert!(wrongly_blocked(&file).unwrap().is_empty(), "only a name under it");
+        assert!(wrongly_blocked(FilterCategory::Gambling, &file).unwrap().is_empty(), "only a name under it");
         std::fs::write(&file, "0.0.0.0 googletagmanager.com\n*.khanacademy.org\n").unwrap();
-        assert_eq!(wrongly_blocked(&file).unwrap(), ["googletagmanager.com", "khanacademy.org"]);
+        for category in FilterConfig::safe_defaults().categories {
+            assert_eq!(wrongly_blocked(category, &file).unwrap(), ["googletagmanager.com", "khanacademy.org"], "{category:?}");
+        }
+        assert_eq!(wrongly_blocked(FilterCategory::Education, &file).unwrap(), ["googletagmanager.com"], "a learning site belongs there");
         std::fs::remove_file(&file).unwrap();
     }
 
@@ -564,7 +690,7 @@ mod tests {
         use FilterCategory::*;
         for _ in 0..20 {
             let lists = BlocklistManager::new();
-            for category in [Streaming, Chat, Gambling, Adult, Malware, Proxy] {
+            for category in [Videos, Chat, Gambling, Adult, Malware, Proxy] {
                 lists.replace_category(category, ["both.example".to_string()].into());
             }
             assert_eq!(lists.is_blocked("www.both.example"), Some(Malware));

@@ -177,7 +177,9 @@ textarea.form-input{resize:vertical;min-height:80px}
 .cat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:.5rem}
 .cat-item{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.5rem .75rem;background:var(--bg);border-radius:var(--radius);font-size:.875rem}
 
-.cat-item .locked{display:block;color:var(--text-muted);font-size:.8125rem}
+.cat-wide{grid-column:1/-1;margin:0}
+h5.cat-wide{margin-top:.5rem;font-size:.875rem;font-weight:600}
+.cat-item .note,.cat-item .locked{display:block;color:var(--text-muted);font-size:.8125rem}
 .locked svg{width:12px;height:12px;vertical-align:-1px}
 .toggle:has(input:disabled){cursor:not-allowed}
 .toggle input:disabled+.toggle-track{opacity:.5}

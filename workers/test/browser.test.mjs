@@ -398,7 +398,7 @@ test('a super admin has no locks, and chooses with the keyboard what a partner c
   const d = await pc('Owner PC');
   await page.goto(`${base}/admin/devices.html`);
   await open(d);
-  assert.deepEqual([await page.locator('#cat-grid input').count(), await page.locator('#cat-grid .locked').count()], [11, 0]);
+  assert.deepEqual([await page.locator('#cat-grid input').count(), await page.locator('#cat-grid .locked').count()], [36, 0]);
   await page.locator('#cat-grid input[data-arg=Dating]').evaluate(input => input.click());
   await quiet();
   assert.equal((await stored(d.id)).categories.includes('Dating'), false);

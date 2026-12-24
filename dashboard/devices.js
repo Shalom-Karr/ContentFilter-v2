@@ -304,8 +304,8 @@ async function selectDevice(id) {
 function renderSettings() {
   const settings = parseSettings(currentDevice);
   const enabled = settings.categories || [], locked = currentDevice.locked_categories || [];
-  document.getElementById('cat-grid').innerHTML = Object.keys(CATEGORIES)
-    .map(id => categorySwitch(id, enabled.includes(id), locked.includes(id), `data-action="toggleCategory" data-arg="${id}"`)).join('');
+  document.getElementById('cat-grid').innerHTML = categoryGroups(id =>
+    categorySwitch(id, enabled.includes(id), locked.includes(id), `data-action="toggleCategory" data-arg="${id}"`));
   document.getElementById('safe-search').checked = settings.safe_search !== false;
   document.getElementById('whitelist-only').checked = settings.whitelist_only === true;
   document.getElementById('allow-work-tools').checked = settings.allow_work_tools === true;

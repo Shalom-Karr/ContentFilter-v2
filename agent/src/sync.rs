@@ -5,7 +5,7 @@ use serde::Deserialize;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 
-use crate::config::{recovery, ConfigError, FilterCategory, FilterConfig, Schedule};
+use crate::config::{known_categories, recovery, ConfigError, FilterCategory, FilterConfig, Schedule};
 use crate::console::{self, RemoteCommand};
 use crate::dns::BlockedDomainCache;
 use crate::logging::{self, ActivityLogger};
@@ -36,6 +36,7 @@ struct SyncResponse {
 
 #[derive(Debug, Deserialize)]
 struct Policy {
+    #[serde(deserialize_with = "known_categories")]
     categories: Vec<FilterCategory>,
     whitelisted_domains: Vec<String>,
     blacklisted_domains: Vec<String>,
@@ -473,6 +474,9 @@ mod tests {
         assert_eq!(merged.max_pause_minutes, 30);
         assert!(!merged.watch_only, "a server that does not know watch-only must not turn it on");
         assert!(!merged.strict_udp && !merged.allow_work_tools);
+        let newer = RESPONSE.replacen("\"SocialMedia\"", "\"FromTheFuture\", \"Streaming\"", 1);
+        let resp: SyncResponse = serde_json::from_str(&newer).expect("one unknown name must not stop every other change");
+        assert_eq!(resp.policy.categories, [FilterCategory::Adult, FilterCategory::Videos, FilterCategory::Music]);
         let strict = RESPONSE.replacen("\"policy\": {", "\"policy\": { \"strict_udp\": true, \"allow_work_tools\": true,", 1);
         let resp: SyncResponse = serde_json::from_str(&strict).unwrap();
         let merged = merge(&current, resp.revision, resp.policy);

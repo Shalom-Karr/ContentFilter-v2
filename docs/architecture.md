@@ -130,7 +130,7 @@ DNS messages follow RFC 1035. Our parser handles:
 
 ### Blocklist manager
 
-Domains are stored in `HashSet<String>` collections, one per category. A site on several lists is always reported under the first of these: Malware, Adult, Gambling, Drugs, Violence, Proxy, Dating, Chat, SocialMedia, Gaming, Streaming. Malware leads because the public adult, gambling and social media lists repeat the whole malware list. The order is that of `FilterCategory` in `agent/src/config/mod.rs`.
+Domains are stored in `HashSet<String>` collections, one per category. A site on several lists is always reported under the first of these: Malware, Adult, Gambling, Drugs, Violence, Weapons, AlcoholTobacco, Proxy, RemoteControl, Piracy, Dating, Chat, Ai, SocialMedia, Gaming, Videos, Music, Comics, Astrology, Gossip, Sports, Forums, Webmail, FileSharing, Crypto, Money, Jobs, Travel, Food, Shopping, News, Health, Education, Religion, ShortLinks, Ads. Malware leads because the public adult, gambling and social media lists repeat the whole malware list. The order is that of `FilterCategory` in `agent/src/config/mod.rs`. A category name the agent does not know is left out, so one added later cannot make the settings unreadable. Agents before 0.5.0 stop taking changes when they meet a name they do not know.
 
 Three more reasons are not lists: `BlockedByManager` (the manager's own blocked sites), `OffHours` (no-internet hours) and `NotListed` ("Allowed sites only").
 
@@ -231,9 +231,11 @@ To publish new lists:
 | Malware | HaGeZi threat intelligence feeds, medium |
 | Drugs | The Block List Project |
 | VPNs and proxies | HaGeZi |
-| Video and music, Games, Dating, Chat, Violence | UT1 blacklists, Université Toulouse Capitole, CC BY-SA 4.0 |
+| Videos, Music, Games, Dating, Chat, Violence, Shopping, News, Sports, Banking and money, Crypto, Jobs, Forums and blogs, Web mail, File sharing, Celebrities, Comics, Remote control, Short links | UT1 blacklists, Université Toulouse Capitole, CC BY-SA 4.0 |
+| Illegal downloads, Ads and trackers | HaGeZi, GPL-3.0 |
+| Religion, Education, Travel, Food, Health, Astrology, Weapons, Alcohol and tobacco, AI | Only our own short lists in `blocklists/` (67 to 206 names each) |
 
-The Chat (268 sites) and Violence (360 sites) lists are small.
+All lists are a demo. The Chat (268 sites) and Violence (360 sites) lists are small, and the UT1 lists hold wrong entries: `misfiled` in `blocklist.rs` takes out the well-known ones, not all of them. Videos also closes YouTube Music, which is part of YouTube.
 
 ---
 

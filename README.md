@@ -39,6 +39,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Browser Extension** — Shows whether the filter on this PC is on or paused, and asks for a blocked site to be opened. **It does not install by itself on a home PC yet:** Chrome, Edge and Firefox refuse it until it is in their stores or signed by Mozilla. The filter works without it. See [Browser Extension](docs/architecture.md#browser-extension)
 - **Admin Dashboard** — Web UI at filter.shalomkarr.com/admin with device management, PIN config, activity logs, unblock request review. It shows what each PC itself reported: settings applied, paused, or a problem. A removed PC keeps its history and can still be uninstalled with a code
 - **Role-Based Access** — Super Admin + IT Partners (manually approved sub-admins who manage their own devices)
+- **Categories** — 36 kinds of sites in five groups, from shopping, news, education and religion to videos and music. The seven basic ones are on by default. The lists are a demo
 - **Locked Categories** — The basic categories stay on for partners; only the owner can turn them off, or allow a partner to
 - **Remote Console** — Run a fixed set of commands on a PC from the dashboard: check the filter, test the internet, see events and open programs, check a site, restart the filter or the PC
 - **Uninstall Protection** — One-time codes issued from the dashboard (8 digits, 1-hour expiry); PIN allows temporary pause but cannot uninstall. A recovery code per PC works without internet and when the filter does not start

@@ -40,6 +40,7 @@ pub struct FilterConfig {
     pub account_id: String,
     pub api_endpoint: String,
     pub dns_upstream: String,
+    #[serde(deserialize_with = "known_categories")]
     pub categories: Vec<FilterCategory>,
     pub whitelisted_domains: Vec<String>,
     pub blacklisted_domains: Vec<String>,
@@ -122,18 +123,60 @@ pub enum FilterCategory {
     Gambling,
     Drugs,
     Violence,
+    Weapons,
+    AlcoholTobacco,
     Proxy,
+    RemoteControl,
+    Piracy,
     Dating,
     Chat,
+    Ai,
     SocialMedia,
     Gaming,
-    Streaming,
+    Videos,
+    Music,
+    Comics,
+    Astrology,
+    Gossip,
+    Sports,
+    Forums,
+    Webmail,
+    FileSharing,
+    Crypto,
+    Money,
+    Jobs,
+    Travel,
+    Food,
+    Shopping,
+    News,
+    Health,
+    Education,
+    Religion,
+    ShortLinks,
+    Ads,
     /// Blocked because it is a no-internet hour, not because of a list.
     OffHours,
     /// Blocked because only listed sites are allowed.
     NotListed,
     /// On the manager's own list of blocked sites.
     BlockedByManager,
+}
+
+/// Leaves out names this version does not know, so a category added later cannot make the settings unreadable.
+pub fn known_categories<'de, D: serde::Deserializer<'de>>(names: D) -> Result<Vec<FilterCategory>, D::Error> {
+    let mut known = Vec::new();
+    for name in Vec::<String>::deserialize(names)? {
+        // Videos and music were one category before 0.5.0.
+        let names = if name == "Streaming" { vec!["Videos", "Music"] } else { vec![name.as_str()] };
+        for name in names {
+            match serde_json::from_value(name.into()) {
+                Ok(category) if !known.contains(&category) => known.push(category),
+                Ok(_) => {}
+                Err(_) => warn!("This version does not know the category {name}"),
+            }
+        }
+    }
+    Ok(known)
 }
 
 fn on() -> bool {
@@ -670,6 +713,19 @@ mod tests {
         assert_eq!((start().device_token.as_str(), start().device_token.as_str()), ("new-token", "new-token"));
         assert!(!dir.join(PLAINTEXT_FILE).exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unknown_categories_are_left_out_and_old_settings_keep_theirs() {
+        use FilterCategory::*;
+        let read = |names: &str| {
+            let mut settings = serde_json::to_value(FilterConfig::safe_defaults()).unwrap();
+            settings["categories"] = serde_json::from_str(names).unwrap();
+            serde_json::from_value::<FilterConfig>(settings).unwrap().categories
+        };
+        assert_eq!(read(r#"["Adult","Gambling","Malware","Drugs","Proxy"]"#), [Adult, Gambling, Malware, Drugs, Proxy]);
+        assert_eq!(read(r#"["Adult","FromTheFuture","Religion"]"#), [Adult, Religion]);
+        assert_eq!(read(r#"["Music","Streaming","Chat"]"#), [Music, Videos, Chat]);
     }
 
     #[test]

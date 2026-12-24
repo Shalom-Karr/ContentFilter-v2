@@ -30,6 +30,7 @@
 
 - **Recovery code.** Each PC has a code on its page in the dashboard that takes the filter off without internet, also when the filter does not start. It is replaced after it was shown or used. It does not work in Safe Mode.
 - **Locked categories.** Partners can no longer turn off the seven basic categories. The owner can, and can allow it per partner. Sites on the Whitelist still open.
+- **More categories.** Shopping, news, religion, education, travel, sports and many more, 36 in all, in groups. Video and music are now two. None of the new ones is on unless you choose it. The lists are a demo. Update a PC to 0.5.0 before you choose a new category: version 0.4.0 stops taking changes when it meets a name it does not know.
 - Setup no longer says "filtering is active" for a PC that reports a problem, such as a missing firewall.
 
 ### Rules (unit tests only, not yet in a VM)

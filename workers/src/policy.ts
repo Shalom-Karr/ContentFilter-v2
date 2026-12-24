@@ -2,8 +2,12 @@ import { Env, Account, Device } from './types';
 import { queryAll, queryOne } from './db';
 import { sha256Hex } from './middleware';
 
-// Must match FilterCategory in agent/src/config/mod.rs; an unknown name would fail the agent's parse.
-const CATEGORIES = ['Adult', 'Gambling', 'Malware', 'SocialMedia', 'Streaming', 'Gaming', 'Drugs', 'Violence', 'Proxy', 'Dating', 'Chat'];
+// Must match FilterCategory in agent/src/config/mod.rs. The agent leaves out a name it does not know.
+const CATEGORIES = [
+  'Adult', 'Gambling', 'Malware', 'SocialMedia', 'Videos', 'Music', 'Gaming', 'Drugs', 'Violence', 'Proxy', 'Dating', 'Chat',
+  'Weapons', 'AlcoholTobacco', 'RemoteControl', 'Piracy', 'Ai', 'Comics', 'Astrology', 'Gossip', 'Sports', 'Forums', 'Webmail',
+  'FileSharing', 'Crypto', 'Money', 'Jobs', 'Travel', 'Food', 'Shopping', 'News', 'Health', 'Education', 'Religion', 'ShortLinks', 'Ads',
+];
 const FILE_KINDS = ['video', 'audio', 'images', 'programs'];
 export const DEFAULT_CATEGORIES = ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence'];
 
@@ -90,7 +94,10 @@ export function normalizeDomain(input: string): string {
 
 /** The categories that are really on. A PC without a saved list uses the defaults. */
 export function categoriesOf(settings: Record<string, unknown>): string[] {
-  return settings.categories === undefined ? DEFAULT_CATEGORIES : strings(settings.categories).filter(c => CATEGORIES.includes(c));
+  if (settings.categories === undefined) return DEFAULT_CATEGORIES;
+  // Videos and music were one category before 0.5.0.
+  const names = strings(settings.categories).flatMap(c => c === 'Streaming' ? ['Videos', 'Music'] : [c]);
+  return [...new Set(names)].filter(c => CATEGORIES.includes(c));
 }
 
 /** The categories this account may not turn off. */
