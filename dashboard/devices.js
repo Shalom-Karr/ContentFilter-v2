@@ -679,6 +679,10 @@ async function setFullBlock(box) {
 
 /** The first program on the list is what makes the others close. */
 async function savePrograms(change) {
+  // An earlier choice may still be on its way, and then this one is not the first.
+  const device = currentDevice;
+  await saves;
+  if (!isOpen(device)) return false;
   const before = parseSettings(currentDevice);
   const starts = before.full_block === true && !(before.allowed_programs || []).length;
   const saved = (!starts || confirm('From now on every program that is not on your list is closed on this PC. Unsaved work in it is lost. Go on?'))

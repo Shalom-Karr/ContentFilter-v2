@@ -706,6 +706,24 @@ test('full internet block says what stops, and keeps the list of programs', asyn
   assert.match(page.asked.at(-1), /Every program that is not on your list is closed right away/);
 });
 
+test('a second program chosen while the first is still being saved asks nothing again', async () => {
+  const a = await pc('Study PC', { full_block: true });
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  await part('blocking');
+  const program = name => page.locator(`#program-choices input[data-arg="${name}"]`).evaluate(box => box.click());
+  const questions = page.asked.length;
+  const save = await hold('PUT', `/devices/${a.id}`);
+  await program('Outlook');
+  await save.reached;
+  await program('Word');
+  await page.waitForTimeout(200);
+  await save.free();
+  await until(() => document.getElementById('program-count').textContent === '(2)');
+  assert.equal(page.asked.length - questions, 1);
+  await again(async () => assert.deepEqual((await stored(a.id)).allowed_programs, ['outlook.exe', 'olk.exe', 'winword.exe']));
+});
+
 test('full internet block and watch-only mode cannot both be turned on', async () => {
   const a = await pc('Study PC');
   await page.goto(`${base}/admin/devices.html`);

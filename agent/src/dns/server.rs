@@ -336,6 +336,12 @@ async fn answer_query(
         }
     }
 
+    // These records carry the key with which a browser hides a site's name (ECH), and nothing needs them. Also during
+    // a pause, because browsers would go on using the key after it.
+    if matches!(qtype, DNS_TYPE_SVCB | DNS_TYPE_HTTPS) {
+        return Ok(build_empty_response(packet, id, question_end));
+    }
+
     debug!(domain = %domain, "Forwarding upstream");
     // With only allowed sites or kinds open, or at night, every other name counts as blocked. That is about
     // the name that was asked, which has passed, and not about where it leads.
@@ -1022,6 +1028,20 @@ mod tests {
         assert_eq!(look_up("made-up.example", &lists(), public, &[extra.await]).await, refused, "in the last section");
         let nas = answers_with(&["192.168.1.20"]).await;
         assert_eq!(look_up("WPAD.corp.example", &lists(), public, &[nas]).await, refused, "a proxy for the browser");
+    }
+
+    #[tokio::test]
+    async fn keys_that_hide_site_names_are_not_handed_out() {
+        let public = fake(|a| { add_record(a, DNS_TYPE_HTTPS, &[0, 1, 0, 0, 5, 0, 2, 1, 1]); true }).await;
+        for (pause, kind) in [(false, DNS_TYPE_HTTPS), (true, DNS_TYPE_HTTPS), (false, DNS_TYPE_SVCB)] {
+            let pauses = PauseManager::new();
+            if pause {
+                pauses.activate_pause(5).await.unwrap();
+            }
+            let query = build_query(7, "shop.example", kind);
+            let answer = answer_query(&query, &lists(), &BlockedDomainCache::new(), &pauses, public, public, &Networks::default()).await.unwrap();
+            assert_eq!((answer[3] & 0x0F, &answer[6..8]), (0, &[0, 0][..]), "{kind}");
+        }
     }
 
     #[tokio::test]
