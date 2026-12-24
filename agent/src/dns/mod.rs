@@ -34,6 +34,7 @@ const LIST_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
 fn build_blocklist(config: &FilterConfig) -> BlocklistManager {
     let blocklist = BlocklistManager::new();
     blocklist.set_whitelist_only(config.whitelist_only);
+    blocklist.set_watch_only(config.watch_only);
     blocklist.set_safe_search(config.safe_search);
     blocklist.set_off_hours(config.is_off_hours(chrono::Utc::now()));
 
@@ -42,6 +43,7 @@ fn build_blocklist(config: &FilterConfig) -> BlocklistManager {
         if let Some(host) = config.api_endpoint.strip_prefix("https://").or_else(|| config.api_endpoint.strip_prefix("http://")) {
             let host = host.split('/').next().unwrap_or(host);
             blocklist.add_whitelist(host);
+            blocklist.set_server(host);
         }
     }
 
@@ -108,7 +110,7 @@ pub async fn run(
 
 /// Drops what Windows and the firewall remember from before a policy or pause change.
 async fn forget_old_answers(pause: &PauseManager, blocklist: &BlocklistManager) {
-    if !pause.is_paused().await {
+    if !pause.is_paused().await && !blocklist.is_watching() {
         // Safe answers are recorded under the safe name, so this drops the normal search addresses.
         gate::recheck(|domain| blocklist.is_blocked(domain).is_some() || blocklist.safe_host(domain).is_some());
     }
@@ -166,7 +168,11 @@ async fn keep_policy_current(shared: &SharedConfig, blocklist: &BlocklistManager
     loop {
         let config = config_rx.borrow_and_update().clone();
         let asked = config.update_requested != last_request;
+        let watched = blocklist.is_watching();
         blocklist.replace_with(build_blocklist(&config));
+        if watched && !config.watch_only {
+            gate::forget_all();
+        }
         forget_old_answers(pause, blocklist).await;
         shared.mark_applied(&config.revision);
 

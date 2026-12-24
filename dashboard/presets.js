@@ -1,0 +1,118 @@
+// Starting points for a PC, and the form that shows every setting before it is saved.
+const CATEGORIES = {
+  Adult: 'Adult', Gambling: 'Gambling', Malware: 'Malware', Drugs: 'Drugs', Proxy: 'VPNs and proxies', SocialMedia: 'Social media',
+  Streaming: 'Video and music', Gaming: 'Games', Dating: 'Dating', Chat: 'Chat', Violence: 'Violence',
+};
+const ALWAYS = ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence'];
+/** Learning sites, and the addresses they load their own pictures and scripts from. */
+const LEARNING_SITES = [
+  'khanacademy.org', 'kastatic.org', 'kasandbox.org', 'pbskids.org', 'pbs.org', 'wikipedia.org', 'wikimedia.org', 'britannica.com',
+  'kids.nationalgeographic.com', 'natgeofe.com', 'nasa.gov', 'starfall.com', 'ixl.com', 'code.org', 'getepic.com', 'scholastic.com',
+  'ck12.org', 'mathsisfun.com', 'merriam-webster.com', 'typing.com', 'duolingo.com', 'seesaw.me',
+  'classroom.google.com', 'docs.google.com', 'accounts.google.com', 'apis.google.com', 'fonts.googleapis.com', 'gstatic.com',
+  'msftconnecttest.com',
+];
+const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
+const PRESETS = {
+  child: {
+    name: 'Child', about: 'Only learning sites open. Shopping, games, videos and everything else are blocked. No internet 8 PM to 7 AM.',
+    settings: {
+      categories: [...ALWAYS, 'SocialMedia', 'Streaming', 'Gaming', 'Chat'],
+      safe_search: true, whitelist_only: true, schedules: [{ days: EVERY_DAY, start: 20 * 60, end: 7 * 60 }],
+    },
+  },
+  teen: {
+    name: 'Teen', about: 'The basic protection. No internet 11 PM to 6 AM.',
+    settings: { categories: ALWAYS, safe_search: true, schedules: [{ days: EVERY_DAY, start: 23 * 60, end: 6 * 60 }] },
+  },
+  adult: {
+    name: 'Adult', about: 'The basic protection, all day.',
+    settings: { categories: ALWAYS, safe_search: true, schedules: [] },
+  },
+  work: {
+    name: 'Work', about: 'The basic protection, plus social media, videos and games, all day.',
+    settings: { categories: [...ALWAYS, 'SocialMedia', 'Streaming', 'Gaming'], safe_search: true, schedules: [] },
+  },
+};
+const PRESET_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+const toTime = minutes => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+const toMinutes = time => { const [h, m] = time.split(':').map(Number); return h * 60 + m; };
+
+/** Draws the preset buttons and every setting they fill in. Nothing is saved: read() gives what is on screen. */
+function presetForm(box, current) {
+  box.innerHTML = `
+    <div class="preset-buttons" role="group" aria-label="Presets">${Object.entries(PRESETS).map(([id, p]) => `
+      <button type="button" class="preset" data-preset="${id}" aria-pressed="false">${Icons.users}<span><strong>${p.name}</strong><small>${p.about}</small></span></button>`).join('')}
+    </div>
+    <h4>Blocked categories</h4>
+    <div class="cat-grid">${Object.entries(CATEGORIES).map(([id, name]) => `
+      <div class="cat-item"><span>${name}</span><label class="toggle"><input type="checkbox" data-category="${id}" aria-label="Block ${name}"><span class="toggle-track"></span></label></div>`).join('')}
+    </div>
+    <h4>Browsing</h4>
+    <label class="toggle rule"><input type="checkbox" data-safe-search><span class="toggle-track"></span>
+      <span><strong>Safe search</strong><small>Hides explicit results on Google, Bing, DuckDuckGo and YouTube.</small></span></label>
+    <label class="toggle rule"><input type="checkbox" data-allowed-only><span class="toggle-track"></span>
+      <span><strong>Allowed sites only</strong><small>Blocks every site that is not in the list below.</small></span></label>
+    <label class="preset-sites">Allowed sites, one on each line<textarea class="form-input" data-allowed rows="6" spellcheck="false" autocapitalize="none"></textarea></label>
+    <h4>No-internet hours</h4>
+    <div class="preset-hours"></div>
+    <button type="button" class="btn btn-outline btn-sm" data-add-hours>${Icons.plus} Add hours</button>
+    <p class="hint">Times use your time zone: ${escapeHtml((current.timezone || PRESET_ZONE).replace(/_/g, ' '))}.</p>`;
+
+  const hours = box.querySelector('.preset-hours');
+  function addHours(s) {
+    const row = document.createElement('div');
+    row.className = 'preset-hours-row';
+    row.innerHTML = `
+      <fieldset><legend>Starting on</legend>${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day, i) => `<label><input type="checkbox" value="${i}" ${s.days.includes(i) ? 'checked' : ''}> ${day}</label>`).join('')}</fieldset>
+      <label>From <input type="time" class="form-input" data-start value="${toTime(s.start)}" required></label>
+      <label>Until <input type="time" class="form-input" data-end value="${toTime(s.end)}" required></label>
+      <button type="button" class="btn btn-outline btn-sm">Remove</button>`;
+    row.querySelector('button').onclick = () => row.remove();
+    hours.append(row);
+  }
+  function fill(settings) {
+    box.querySelectorAll('[data-category]').forEach(input => { input.checked = settings.categories.includes(input.dataset.category); });
+    box.querySelector('[data-safe-search]').checked = settings.safe_search !== false;
+    box.querySelector('[data-allowed-only]').checked = settings.whitelist_only === true;
+    box.querySelector('[data-allowed]').value = (settings.whitelisted_domains || []).join('\n');
+    hours.replaceChildren();
+    (settings.schedules || []).forEach(addHours);
+  }
+  function press(id) {
+    box.querySelectorAll('.preset').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.preset === id)));
+  }
+  box.querySelectorAll('.preset').forEach(button => {
+    button.onclick = () => {
+      const { settings } = PRESETS[button.dataset.preset];
+      const own = (current.whitelisted_domains || []).filter(site => !LEARNING_SITES.includes(site));
+      fill({ ...settings, whitelisted_domains: settings.whitelist_only ? [...own, ...LEARNING_SITES] : own });
+      press(button.dataset.preset);
+    };
+  });
+  box.querySelector('[data-add-hours]').onclick = () => addHours({ days: EVERY_DAY, start: 22 * 60, end: 6 * 60 });
+  fill({ categories: ALWAYS, ...current });
+
+  return {
+    /** Throws with a plain message when the hours do not make sense. */
+    read() {
+      const schedules = [...hours.children].map(row => {
+        const days = [...row.querySelectorAll('fieldset input:checked')].map(input => Number(input.value));
+        const [start, end] = ['start', 'end'].map(name => row.querySelector(`[data-${name}]`).value);
+        if (!days.length) throw new Error('Pick at least one day for the no-internet hours.');
+        if (!start || !end || start === end) throw new Error('The no-internet hours need two different times.');
+        return { days, start: toMinutes(start), end: toMinutes(end) };
+      });
+      return {
+        categories: [...box.querySelectorAll('[data-category]:checked')].map(input => input.dataset.category),
+        safe_search: box.querySelector('[data-safe-search]').checked,
+        whitelist_only: box.querySelector('[data-allowed-only]').checked,
+        whitelisted_domains: [...new Set(box.querySelector('[data-allowed]').value.split(/[\s,]+/)
+          .map(site => site.toLowerCase().replace(/^https?:\/\//, '').replace(/[/?#:].*$/, '')).filter(Boolean))],
+        schedules,
+        timezone: current.timezone || PRESET_ZONE,
+      };
+    },
+  };
+}

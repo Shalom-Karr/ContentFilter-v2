@@ -77,6 +77,7 @@ async fn run(command: &RemoteCommand, config: &FilterConfig, pause: &PauseManage
 
 async fn status(config: &FilterConfig, pause: &PauseManager) -> String {
     let filter = match pause.expires_at().await {
+        _ if config.watch_only => "WATCH-ONLY, nothing is blocked".into(),
         Some(until) if until > chrono::Utc::now() => format!("paused until {} UTC", until.format("%H:%M")),
         _ => "on".into(),
     };

@@ -10,8 +10,8 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
     const resp = await fetch(`${FILTER_API}/api/pause-status`);
     if (resp.ok) {
       const data = await resp.json();
-      const badge = data.paused ? 'P' : '';
-      const color = data.paused ? '#f59e0b' : '#10b981';
+      const badge = data.watch_only ? '!' : data.paused ? 'P' : '';
+      const color = data.watch_only ? '#ef4444' : data.paused ? '#f59e0b' : '#10b981';
       chrome.action.setBadgeText({ tabId, text: badge });
       chrome.action.setBadgeBackgroundColor({ tabId, color });
     }

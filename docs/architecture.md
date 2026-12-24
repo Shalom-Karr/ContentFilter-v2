@@ -378,6 +378,7 @@ When a domain is blocked, the DNS resolver returns `127.0.0.1`. The browser then
   - The category (Adult, Gambling, Malware, etc.)
   - A timestamp
   - A **Request Unblock** link pointing to `filter.shalomkarr.com/request-unblock?domain=...`
+  - A **Report a problem** form
   - Footer branding: `filter.shalomkarr.com`
 
 ### Embedding
@@ -530,6 +531,28 @@ An optional per-device mode where **all** domains are blocked by default, and on
 - **Domain check order:** whitelist (allow) → whitelist-only mode (block all non-whitelisted) → blacklist → categories
 - Toggled per-device from the dashboard; synced via config hot-reload
 
+### Watch-only mode
+
+`FilterConfig.watch_only` (default `false`). The checks still run, but their answer is only recorded:
+
+| Part | In watch-only mode |
+|------|--------------------|
+| DNS | Answers every site, records `would_block` with the site and category |
+| Firewall | Our blocking rules are taken out, and the address gate lets every address through. What the rules would have blocked is not recorded |
+| Process monitor | Closes nothing, records `would_block_app` |
+| Web page checking | Lets every page through |
+
+- **Who can turn it on:** the setting comes only from the server, in the policy a PC gets with its own token. The server takes it from the PC's manager or a super admin. The local web server on the PC has no way to set it, and only SYSTEM can write the config file.
+- **Turning it off:** the next sync puts the rules back and withdraws every address that was looked up meanwhile. The PC tells the server when its firewall is open (`devices.unprotected`), and the dashboard shows "Not protected" until the PC says it is closed again.
+- **Never saved:** the config file does not hold it, so a restarted PC blocks until the first sync. It also ends after 10 minutes without an answer from the server, so blocking our server does not keep a PC open.
+- `PUT /api/devices/{id}` takes it as its own `watch_only` field. In `settings` it is ignored, so a page opened earlier cannot turn it back on.
+- The server records each change in `audit_log`, and the PC reports `watch_only_on` or `watch_only_off`.
+- Versions before 0.5.0 ignore the setting and keep blocking, so the dashboard does not offer it for them.
+
+### Presets
+
+`dashboard/presets.js` holds the four presets. They are ordinary settings: categories, safe search, allowed sites and no-internet hours. The server and the PC do not know which preset was used.
+
 ---
 
 ## Installer & Activation Flow
@@ -677,6 +700,9 @@ Without a code, administrators cannot stop or delete the services either (see [S
 | `POST` | `/api/devices/sync` | Device | Send the applied revision, get the current policy, its revision and any pause command. Also marks the device as seen |
 | `POST` | `/api/devices/logs` | Device | Upload activity logs |
 | `POST` | `/api/devices/unblock-request` | Device | Ask the admin to allow a domain |
+| `POST` | `/api/devices/reports` | Device | Send a problem report. The PC picks the id, so sending twice stores it once. 20 per hour per PC |
+| `GET` | `/api/reports` | JWT | Problem reports from the account's PCs |
+| `PUT` | `/api/reports/{id}` | JWT | `{"done": true}` or `false` |
 | `POST` | `/api/devices/{id}/pause` | JWT | Pause filtering for `minutes` (1 to 1440) |
 | `DELETE` | `/api/devices/{id}/pause` | JWT | Resume filtering |
 | `POST` | `/api/devices/{id}/commands` | JWT | Remote console: ask the PC to run one of the fixed commands |
@@ -732,6 +758,7 @@ uninstall_challenges (id TEXT PK, device_id FK, challenge_code, response_code,
 blocklist_entries   (id TEXT PK, category, domain, added_by, created_at)
 unblock_requests    (id TEXT PK, device_id FK, domain, reason, status DEFAULT 'pending',
                      reviewed_by, reviewed_at, created_at)
+problem_reports     (id TEXT PK, device_id FK, kind, domain, message, version, created_at, received_at, done_at)
 email_otps          (id TEXT PK, account_id FK, code, purpose, expires_at, used DEFAULT 0, created_at)
 password_resets     (id TEXT PK, account_id FK, code, expires_at, used DEFAULT 0, created_at)
 rate_limits         (key TEXT PK, attempts, first_attempt, last_attempt, locked_until)
@@ -743,7 +770,7 @@ rate_limits         (key TEXT PK, attempts, first_attempt, last_attempt, locked_
 
 ### Local storage
 
-SQLite database at `C:\ProgramData\ContentFilter\logs.db` with five tables:
+SQLite database at `C:\ProgramData\ContentFilter\logs.db` with six tables:
 
 | Table | Columns | What it logs |
 |-------|---------|-------------|
@@ -752,6 +779,11 @@ SQLite database at `C:\ProgramData\ContentFilter\logs.db` with five tables:
 | `blocked_apps` | timestamp, process_name, process_path, matched_rule, reason | Killed processes |
 | `bypass_attempts` | timestamp, attempt_type, details | Detected tamper attempts |
 | `service_events` | timestamp, event_type, message | Service start/stop/errors |
+| `reports` | id, created_at, kind, domain, message, version | Problem reports that are not sent yet, at most 20 |
+
+### Problem reports
+
+`POST http://127.0.0.1/api/report` takes `kind` (`should_open`, `should_block`, `other`), `domain` and `message`. `agent/src/report.rs` keeps only the site name from an address and removes personal details before anything is stored: email and street addresses, phone numbers, everything after the site name in a web address, the names of accounts and user folders on the PC, and words after "my name is". The page then shows the person the text that was kept. The agent sends waiting reports every minute, together with the logs, and deletes each one once the server has it.
 
 ### Retention
 
@@ -812,7 +844,7 @@ Keep the private key off GitHub and in more than one safe place. Without it, ins
 
 `ShalomKarrFilterTray.exe` is a lightweight Win32 app (no runtime) that sits in the system tray:
 
-- **Context menu:** status, a line when web pages are checked, Status and pause, Open Dashboard, Uninstall, Exit
+- **Context menu:** status, a line when web pages are checked, Status and pause, Report a problem, Open Dashboard, Uninstall, Exit
 - **Status and pause:** Opens `http://127.0.0.1/`. If the agent does not answer, shows whether the two services run
 - **Dashboard shortcut:** Opens `filter.shalomkarr.com/admin` in default browser
 - **Auto-start:** Registered in `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run` by installer

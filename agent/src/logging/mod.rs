@@ -8,10 +8,12 @@ use tokio::sync::watch;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use crate::config::FilterConfig;
+use crate::report::Report;
 
 const DB_PATH: &str = r"C:\ProgramData\ContentFilter\logs.db";
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const RETENTION_DAYS: i64 = 30;
+const MAX_UNSENT_REPORTS: i64 = 20;
 
 pub struct ActivityLogger {
     conn: Mutex<Connection>,
@@ -94,6 +96,14 @@ impl ActivityLogger {
                 event_type TEXT NOT NULL,
                 message TEXT,
                 uploaded INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS reports (
+                id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                message TEXT NOT NULL,
+                version TEXT NOT NULL
             );",
         )?;
         Ok(())
@@ -157,11 +167,57 @@ impl ActivityLogger {
         }
     }
 
+    /// Something watch-only mode let through. `what` is a site or a program.
+    pub fn log_would_block(&self, event_type: &str, what: &str, reason: &str) {
+        let key = if event_type == "would_block_app" { "app" } else { "domain" };
+        self.log_service_event(event_type, &serde_json::json!({ key: what, "reason": reason }).to_string());
+    }
+
+    /// Keeps a problem report until the server has it. False if there are already too many unsent.
+    pub fn save_report(&self, report: &Report) -> bool {
+        let Ok(conn) = self.conn.lock() else { return false };
+        let sql = "INSERT INTO reports (id, created_at, kind, domain, message, version)
+            SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE (SELECT COUNT(*) FROM reports) < ?7";
+        conn.execute(sql, params![report.id, report.created_at, report.kind, report.domain, report.message, report.version, MAX_UNSENT_REPORTS])
+            .inspect_err(|e| warn!("Could not save a problem report: {e}"))
+            .is_ok_and(|saved| saved == 1)
+    }
+
+    pub fn unsent_reports(&self) -> Vec<Report> {
+        let Ok(conn) = self.conn.lock() else { return Vec::new() };
+        conn.prepare("SELECT id, created_at, kind, domain, message, version FROM reports ORDER BY rowid")
+            .and_then(|mut stmt| {
+                stmt.query_map([], |row| {
+                    Ok(Report {
+                        id: row.get(0)?,
+                        created_at: row.get(1)?,
+                        kind: row.get(2)?,
+                        domain: row.get(3)?,
+                        message: row.get(4)?,
+                        version: row.get(5)?,
+                    })
+                })?
+                .collect()
+            })
+            .unwrap_or_else(|e| {
+                warn!("Could not read the problem reports: {e}");
+                Vec::new()
+            })
+    }
+
+    /// The server has it, so the PC need not keep what was written.
+    pub fn mark_report_sent(&self, id: &str) {
+        let Ok(conn) = self.conn.lock() else { return };
+        if let Err(e) = conn.execute("DELETE FROM reports WHERE id = ?1", params![id]) {
+            warn!("Could not remove a sent problem report: {e}");
+        }
+    }
+
     /// Newest first: service events, bypass attempts and closed programs, but no websites.
     pub fn recent_events(&self, limit: usize) -> Vec<String> {
         let Ok(conn) = self.conn.lock() else { return Vec::new() };
         let sql = "SELECT timestamp || ' UTC  ' || kind || '  ' || COALESCE(details, '') FROM (
-                SELECT timestamp, event_type AS kind, message AS details FROM service_events
+                SELECT timestamp, event_type AS kind, message AS details FROM service_events WHERE event_type NOT LIKE 'would_block%'
                 UNION ALL SELECT timestamp, attempt_type, details FROM bypass_attempts
                 UNION ALL SELECT timestamp, 'app_blocked', exe_name FROM blocked_apps
             ) ORDER BY timestamp DESC LIMIT ?1";
@@ -295,5 +351,32 @@ mod tests {
         let rest = logger.pending_uploads(10);
         assert_eq!(rest.len(), 1);
         assert!(rest[0].details.contains("later.example"));
+    }
+
+    #[test]
+    fn a_report_waits_until_it_is_sent() {
+        let conn = Connection::open_in_memory().unwrap();
+        ActivityLogger::create_tables(&conn).unwrap();
+        let logger = ActivityLogger { conn: Mutex::new(conn) };
+        let report = |i: i64| Report { id: format!("r{i}"), kind: "other".into(), ..Default::default() };
+
+        assert!((0..MAX_UNSENT_REPORTS).all(|i| logger.save_report(&report(i))));
+        assert!(!logger.save_report(&report(99)), "too many unsent");
+        assert_eq!(logger.unsent_reports().len() as i64, MAX_UNSENT_REPORTS);
+        logger.mark_report_sent("r0");
+        assert_eq!(logger.unsent_reports()[0].id, "r1");
+        assert!(logger.save_report(&report(99)));
+    }
+
+    #[test]
+    fn remote_events_name_no_sites() {
+        let conn = Connection::open_in_memory().unwrap();
+        ActivityLogger::create_tables(&conn).unwrap();
+        let logger = ActivityLogger { conn: Mutex::new(conn) };
+        logger.log_would_block("would_block", "bet.example", "Gambling");
+        logger.log_service_event("resume", "Filtering resumed");
+        assert_eq!(logger.recent_events(10).len(), 1);
+        let sent = logger.pending_uploads(10);
+        assert_eq!((sent[0].event_type.as_str(), sent[0].details.contains("bet.example")), ("would_block", true));
     }
 }

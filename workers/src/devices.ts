@@ -4,6 +4,7 @@ import { adminAuth, deviceAuth, jsonResponse, sha256Hex } from './middleware';
 import { buildPolicy } from './policy';
 import { takeCommands } from './commands';
 import { UPDATE_EVENTS } from './updates';
+import { getClientIp, logAudit } from './audit';
 
 export async function dashboardStats(request: Request, env: Env): Promise<Response> {
   const auth = await adminAuth(request, env);
@@ -186,7 +187,13 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
     max_pause_minutes?: number;
     pin_permissions?: string[];
     settings?: Record<string, unknown>;
+    watch_only?: boolean;
   }>();
+
+  // Older versions would keep blocking while the dashboard says they do not.
+  if (body.watch_only === true && (device.agent_version ?? '').localeCompare('0.5.0', undefined, { numeric: true }) < 0) {
+    return jsonResponse({ error: 'Needs filter version 0.5.0. Update this PC first.' }, 409);
+  }
 
   const updates: string[] = [];
   const params: unknown[] = [];
@@ -203,11 +210,17 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
     updates.push('pin_permissions = ?');
     params.push(JSON.stringify(body.pin_permissions));
   }
+  let settings = 'settings';
   if (body.settings !== undefined) {
-    // Only requestUpdates changes this one, so a page opened earlier cannot take a request back.
-    updates.push("settings = json_set(?, '$.update_requested', json_extract(settings, '$.update_requested'))");
+    // These two are not changed here, so a page opened earlier cannot take an update request back or end protection.
+    settings = "json_set(?, '$.update_requested', json_extract(settings, '$.update_requested'), '$.watch_only', json(settings -> '$.watch_only'))";
     params.push(JSON.stringify(body.settings));
   }
+  if (typeof body.watch_only === 'boolean') {
+    settings = `json_set(${settings}, '$.watch_only', json(?))`;
+    params.push(String(body.watch_only));
+  }
+  if (settings !== 'settings') updates.push(`settings = ${settings}`);
 
   if (updates.length === 0) {
     return jsonResponse({ error: 'No fields to update' }, 400);
@@ -215,6 +228,13 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
 
   params.push(deviceId);
   await execute(env.DB, `UPDATE devices SET ${updates.join(', ')} WHERE id = ?`, params);
+
+  const watch = body.watch_only;
+  if (typeof watch === 'boolean' && watch !== (JSON.parse(device.settings || '{}').watch_only === true)) {
+    await logAudit(env, watch ? 'watch_only_on' : 'watch_only_off', {
+      accountId: account.id, targetType: 'device', targetId: device.id, details: JSON.stringify({ name: device.name }), ip: getClientIp(request),
+    });
+  }
 
   return jsonResponse({ success: true });
 }
@@ -240,12 +260,16 @@ export async function syncConfig(request: Request, env: Env): Promise<Response> 
   if (auth instanceof Response) return auth;
   const { device } = auth;
 
-  const body = await request.json<{ applied_revision?: string; version?: string; take_commands?: boolean }>();
+  const body = await request.json<{ applied_revision?: string; version?: string; take_commands?: boolean; unprotected?: boolean | null }>();
   const applied = body.applied_revision || null;
   const version = /^\d+\.\d+\.\d+$/.test(body.version ?? '') ? body.version : null;
 
   if (version && version !== device.agent_version) {
     await execute(env.DB, 'UPDATE devices SET agent_version = ? WHERE id = ?', [version, device.id]);
+  }
+
+  if (typeof body.unprotected === 'boolean' && Number(body.unprotected) !== device.unprotected) {
+    await execute(env.DB, 'UPDATE devices SET unprotected = ? WHERE id = ?', [Number(body.unprotected), device.id]);
   }
 
   if (applied && applied !== device.applied_revision) {

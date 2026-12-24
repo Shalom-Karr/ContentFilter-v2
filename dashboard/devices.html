@@ -6,10 +6,6 @@
 <title>Devices - ShalomKarr Filter</title>
 <link rel="stylesheet" href="style.css">
 <style>
-.hint{font-size:.875rem;color:var(--text-muted);margin-bottom:.5rem}
-.rule{display:flex;align-items:flex-start;gap:.75rem;min-height:44px;padding:.375rem 0}
-.rule .toggle-track{position:relative}
-.rule small{display:block;color:var(--text-muted);font-size:.8125rem}
 .detail-section h4{font-size:.875rem;font-weight:600;margin:1rem 0 .5rem}
 .schedule-add{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.75rem;margin-top:.75rem;font-size:.875rem}
 .schedule-add fieldset{border:0;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:.25rem .75rem;width:100%}
@@ -26,6 +22,7 @@
 <div class="layout">
   <script src="app.js"></script>
 <script src="events.js"></script>
+<script src="presets.js"></script>
   <script>document.write(sidebarHTML())</script>
   <div class="main">
     <script>document.write(topbarHTML())</script>
@@ -84,6 +81,17 @@
           <button class="btn btn-primary" id="resume-btn" onclick="resumeFilter()" style="display:none">Resume filter now</button>
         </div>
 
+        <div class="detail-section not-protected" id="not-protected" role="alert" style="display:none">
+          <div><strong>This PC is not protected</strong><p id="not-protected-text"></p></div>
+          <button class="btn btn-primary" id="watch-only-end" onclick="setWatchOnly(false)">Turn blocking back on</button>
+        </div>
+
+        <div class="detail-section">
+          <h3>Presets</h3>
+          <p class="hint">Fill in the categories, safe search, allowed sites and hours for a child, teen, adult or work PC. You see every setting before it is saved.</p>
+          <button class="btn btn-outline btn-sm" onclick="openPresets()">Choose a preset</button>
+        </div>
+
         <div class="detail-section">
           <h3>Blocked categories</h3>
           <div class="cat-grid" id="cat-grid"></div>
@@ -95,6 +103,8 @@
             <span><strong>Safe search</strong><small>Hides explicit results on Google, Bing, DuckDuckGo and YouTube.</small></span></label>
           <label class="toggle rule"><input type="checkbox" id="whitelist-only" onchange="saveSettings({ whitelist_only: this.checked })"><span class="toggle-track"></span>
             <span><strong>Allowed sites only</strong><small>Blocks every site that is not on the Whitelist below.</small></span></label>
+          <label class="toggle rule"><input type="checkbox" id="watch-only" onchange="setWatchOnly(this.checked)"><span class="toggle-track"></span>
+            <span><strong>Watch-only mode</strong><small id="watch-only-hint"></small></span></label>
         </div>
 
         <div class="detail-section">
@@ -219,6 +229,23 @@
   </div>
 </div>
 
+<!-- Presets -->
+<div class="modal-overlay" id="preset-modal">
+  <div class="modal modal-wide">
+    <div class="modal-header">
+      <h3>Choose a preset</h3>
+      <button class="btn btn-ghost btn-sm" data-close-modal>Close</button>
+    </div>
+    <div class="modal-body">
+      <p class="hint">Nothing changes until you save. Saving replaces this PC's categories, safe search, allowed sites and no-internet hours. Everything else stays.</p>
+      <div id="preset-box"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-primary" id="preset-save" onclick="savePreset()">Save these settings</button>
+    </div>
+  </div>
+</div>
+
 <!-- Add Device Modal -->
 <div class="modal-overlay" id="add-device-modal">
   <div class="modal">
@@ -264,10 +291,6 @@
 </div>
 
 <script>
-const CATEGORIES = {
-  Adult: 'Adult', Gambling: 'Gambling', Malware: 'Malware', Drugs: 'Drugs', Proxy: 'VPNs and proxies', SocialMedia: 'Social media',
-  Streaming: 'Video and music', Gaming: 'Games', Dating: 'Dating', Chat: 'Chat', Violence: 'Violence',
-};
 const FILE_KINDS = { video: 'Video', audio: 'Music and audio', images: 'Pictures', programs: 'Programs' };
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MY_TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -295,7 +318,7 @@ async function loadDevices() {
       return `<tr class="clickable" onclick="selectDevice('${d.id}')">
         <td onclick="event.stopPropagation()">${d.agent_version ? `<input type="checkbox" class="pick" aria-label="Choose ${escapeHtml(d.name || 'this PC')}" data-id="${escapeHtml(d.id)}" ${picked.has(d.id) ? 'checked' : ''} onchange="pick(this)">` : ''}</td>
         <td>${escapeHtml(d.name || 'Unnamed')}</td>
-        <td><span class="badge ${online ? 'badge-green' : 'badge-muted'}">${online ? 'Online' : 'Offline'}</span></td>
+        <td><span class="badge ${online ? 'badge-green' : 'badge-muted'}">${online ? 'Online' : 'Offline'}</span>${parseSettings(d).watch_only || d.unprotected ? ' <span class="badge badge-red">Not protected</span>' : ''}</td>
         <td>${escapeHtml(d.agent_version || 'Not installed')}<br><small style="color:var(--text-muted)" title="${escapeHtml(d.update_state?.details)}">${escapeHtml(updateStatus(d))}</small></td>
         <td style="font-family:monospace;font-size:.8125rem">${escapeHtml(truncate(d.device_id || d.id, 16))}</td>
         <td data-role="super_admin">${escapeHtml(d.managed_by || '--')}</td>
@@ -375,8 +398,10 @@ function isOnline(d) {
 function renderDeviceState(d) {
   const paused = d.paused_until && parseDate(d.paused_until) > new Date();
   const badge = document.getElementById('filter-state');
-  badge.className = `badge ${paused ? 'badge-yellow' : 'badge-green'}`;
-  badge.textContent = paused
+  const wanted = parseSettings(d).watch_only === true;
+  const watching = wanted || !!d.unprotected;
+  badge.className = `badge ${watching ? 'badge-red' : paused ? 'badge-yellow' : 'badge-green'}`;
+  badge.textContent = watching ? 'Not protected: watch-only' : paused
     ? `Paused until ${parseDate(d.paused_until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
     : 'Filter on';
   document.getElementById('policy-state').textContent =
@@ -384,9 +409,23 @@ function renderDeviceState(d) {
     : d.policy_applied ? 'This PC has your latest changes.'
     : isOnline(d) ? 'Sending your changes to this PC…'
     : 'This PC is offline. It gets your changes when it reconnects.';
+  document.getElementById('not-protected').style.display = watching ? '' : 'none';
+  document.getElementById('not-protected-text').textContent =
+    !wanted ? 'Watch-only mode was turned off. This PC has not confirmed yet that it blocks again.'
+    : d.unprotected ? 'Watch-only mode is on. Nothing is blocked. Sites and programs that would have been blocked are listed under Device Activity.'
+    : 'Watch-only mode is turned on, but this PC has not confirmed it yet.';
+  document.getElementById('watch-only-end').style.display = wanted ? '' : 'none';
+  // Older versions do not know this mode and would keep blocking while this page says otherwise.
+  const tooOld = (d.agent_version || '').localeCompare('0.5.0', undefined, { numeric: true }) < 0;
+  const box = document.getElementById('watch-only');
+  box.checked = wanted;
+  box.disabled = tooOld && !wanted;
+  document.getElementById('watch-only-hint').textContent = tooOld
+    ? 'Needs filter version 0.5.0 on this PC.'
+    : 'Blocks nothing, and lists the sites and programs that would have been blocked. For finding wrong blocks on a new PC.';
   document.getElementById('version-row').style.display = d.agent_version ? '' : 'none';
   document.getElementById('agent-version').textContent = `Filter version ${d.agent_version}`;
-  document.getElementById('pause-controls').style.display = paused ? 'none' : 'flex';
+  document.getElementById('pause-controls').style.display = paused || watching ? 'none' : 'flex';
   document.getElementById('resume-btn').style.display = paused ? '' : 'none';
 }
 
@@ -399,7 +438,8 @@ async function refreshDeviceState() {
   const id = currentDevice.id;
   try {
     const d = await API.get(`/devices/${id}`);
-    if (currentDevice && currentDevice.id === id) renderDeviceState(d);
+    if (!currentDevice || currentDevice.id !== id) return;
+    renderDeviceState(d);
   } catch { /* the next refresh retries */ }
 }
 setInterval(refreshDeviceState, 5000);
@@ -501,6 +541,42 @@ async function saveSettings(changes) {
     if (currentDevice === device) selectDevice(device.id);
     return false;
   }
+}
+
+async function setWatchOnly(on) {
+  const name = currentDevice.name || 'this PC';
+  if (on && !confirm(`Turn on watch-only mode? ${name} will not be protected: nothing is blocked until you turn it off.`)) {
+    document.getElementById('watch-only').checked = false;
+    return;
+  }
+  const id = currentDevice.id;
+  try {
+    await API.put(`/devices/${id}`, { watch_only: on });
+  } catch (e) {
+    ToastManager.error(e.message);
+  }
+  if (currentDevice && currentDevice.id === id) await refreshDeviceState();
+  loadDevices();
+}
+
+let presets = null;
+
+function openPresets() {
+  presets = presetForm(document.getElementById('preset-box'), parseSettings(currentDevice));
+  openModal('preset-modal');
+}
+
+async function savePreset() {
+  let settings;
+  try { settings = presets.read(); } catch (e) { return ToastManager.error(e.message); }
+  const button = document.getElementById('preset-save');
+  setLoading(button, true);
+  if (await saveSettings(settings)) {
+    closeModal('preset-modal');
+    ToastManager.success('Settings saved');
+    selectDevice(currentDevice.id);
+  }
+  setLoading(button, false);
 }
 
 function clock(minutes) {

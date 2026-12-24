@@ -23,8 +23,11 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 - **Encrypted Config** — AES-256-GCM encryption with hardware-fingerprint-derived key (PBKDF2, 600K rounds)
 - **Config Hot-Reload** — Config changes from dashboard usually take effect within 30 seconds without service restart; watch-channel broadcasts to all subsystems
 - **Allowed Sites Only** — Optional mode that blocks all sites except those on the whitelist
+- **Watch-Only Mode** — Off by default. One switch per PC in the dashboard, for the manager only. Blocks nothing and lists what would have been blocked; the dashboard, status page and tray say the PC is not protected. Ends by itself after 10 minutes without our server
+- **Report a Problem** — On the block page, status page and tray. Kept on the PC until the internet is back. Email and street addresses, phone numbers and names used on the PC are removed before sending; other names the person types are not recognised
+- **Presets** — Child, Teen, Adult and Work fill in the categories, safe search, allowed sites and no-internet hours. Child opens only learning sites. Every setting is shown before it is saved
 - **Safe Search** — On by default for Google, Bing, DuckDuckGo and YouTube (moderate), enforced through DNS
-- **No-Internet Hours** — Days and times without internet; whitelisted sites still open. Uses the manager's time zone, not the PC's
+- **No-Internet Hours** — Days and times without internet; whitelisted sites still open, unless only allowed sites are open at all. Uses the manager's time zone, not the PC's
 - **Blocked Apps** — Programs named in the dashboard are closed whenever they are opened, without a restart
 - **Config Sync + Log Upload** — Pulls the latest settings every 30 seconds and uploads activity logs every minute; keeps logs until the internet is back
 - **Web Page Checking** — Optional and off by default. Opens HTTPS pages in managed browsers so single pages and file types (video, audio, pictures, programs) can be blocked. Banking, government and other private sites are not read, and page content is not saved
@@ -136,6 +139,7 @@ ContentFilter-v2/
 │       │   ├── mod.rs                  # Process monitor entry point
 │       │   ├── monitor.rs              # Process polling + kill logic
 │       │   └── hasher.rs               # SHA-256 file hashing with cache
+│       ├── report.rs                   # Problem reports: checks the form, removes personal details
 │       ├── registry/
 │       │   ├── mod.rs                  # Registry guard entry point
 │       │   └── guard.rs                # Browser DNS policies, hosts file protection
@@ -175,6 +179,8 @@ ContentFilter-v2/
 │   ├── partners.html                   # IT Partner approval (admin only)
 │   ├── logs.html                       # Filterable activity logs
 │   ├── unblock-requests.html           # Unblock request review
+│   ├── reports.html                    # Problem reports from the PCs
+│   ├── presets.js                      # Child, Teen, Adult and Work, and the form that shows them
 │   ├── app.js                          # Shared JS (API client, auth, roles)
 │   ├── events.js                       # Plain names for what a PC reports
 │   └── style.css                       # Dark mode theme, responsive layout
@@ -190,6 +196,7 @@ ContentFilter-v2/
 │       ├── policy.ts                   # Turns dashboard settings into what a PC applies
 │       ├── commands.ts                 # Remote console
 │       ├── updates.ts                  # Ask many PCs to update
+│       ├── reports.ts                  # Problem reports
 │       ├── partners.ts                 # IT Partner approval workflow
 │       ├── pin.ts                      # PIN, pause and resume
 │       ├── uninstall.ts                # One-time uninstall codes

@@ -19,6 +19,8 @@ const CONSOLE_OPEN: Duration = Duration::from_secs(3 * 60);
 const APPLY_TIMEOUT: Duration = Duration::from_secs(20);
 const LOG_INTERVAL: Duration = Duration::from_secs(60);
 const LOG_BATCH: usize = 100;
+/// Without this, keeping the PC away from our server would keep watch-only mode on for good.
+const WATCH_WITHOUT_SERVER: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Deserialize)]
 struct SyncResponse {
@@ -36,6 +38,8 @@ struct Policy {
     blacklisted_domains: Vec<String>,
     blocked_apps: Vec<String>,
     whitelist_only: bool,
+    #[serde(default)]
+    watch_only: bool,
     #[serde(default)]
     schedules: Vec<Schedule>,
     #[serde(default)]
@@ -69,6 +73,7 @@ fn merge(current: &FilterConfig, revision: String, policy: Policy) -> FilterConf
         blacklisted_domains: policy.blacklisted_domains,
         blocked_apps: policy.blocked_apps,
         whitelist_only: policy.whitelist_only,
+        watch_only: policy.watch_only,
         schedules: policy.schedules,
         utc_offset_minutes: policy.utc_offset_minutes,
         safe_search: policy.safe_search.unwrap_or(true),
@@ -96,7 +101,7 @@ async fn fetch(client: &reqwest::Client, config: &FilterConfig, applied: &str, t
     let resp = client
         .post(format!("{}/api/devices/sync", config.api_endpoint))
         .bearer_auth(&config.device_token)
-        .json(&serde_json::json!({ "applied_revision": applied, "version": filter_release::VERSION, "take_commands": take_commands }))
+        .json(&serde_json::json!({ "applied_revision": applied, "version": filter_release::VERSION, "take_commands": take_commands, "unprotected": crate::wfp::unprotected() }))
         .send()
         .await
         .and_then(|r| r.error_for_status())
@@ -133,8 +138,18 @@ async fn sync_once(
         }
     }
 
-    if resp.revision != config.revision {
+    if resp.revision != config.revision || resp.policy.watch_only != config.watch_only {
         let updated = merge(&config, resp.revision, resp.policy);
+        if updated.watch_only != config.watch_only {
+            if let Some(logger) = logging::logger() {
+                let (event, text) = if updated.watch_only {
+                    ("watch_only_on", "Nothing is blocked on this PC")
+                } else {
+                    ("watch_only_off", "Turned off in the dashboard")
+                };
+                logger.log_service_event(event, text);
+            }
+        }
         if let Err(e) = updated.save() {
             error!("Synced policy is active but could not be saved: {e}");
         }
@@ -164,6 +179,7 @@ pub async fn run(
     let mut last_pause = None;
     let mut console_until = Instant::now();
     let mut wait = Duration::ZERO;
+    let mut answered = Instant::now();
 
     loop {
         tokio::select! {
@@ -172,14 +188,47 @@ pub async fn run(
         }
         tokio::select! {
             result = sync_once(&client, &shared, &pause, &blocked, &mut last_pause, &mut console_until) => {
-                if let Err(e) = result {
-                    warn!("Policy sync failed, keeping last known policy: {e}");
+                match result {
+                    Ok(()) => answered = Instant::now(),
+                    Err(e) => {
+                        warn!("Policy sync failed, keeping last known policy: {e}");
+                        if let Some(config) = without_server(&shared.current(), answered.elapsed()) {
+                            if let Some(logger) = logging::logger() {
+                                logger.log_service_event("watch_only_off", "The server could not be reached for 10 minutes");
+                            }
+                            shared.update(config);
+                        }
+                    }
                 }
             }
             _ = shutdown_rx.changed() => return,
         }
         wait = if Instant::now() < console_until { CONSOLE_POLL_INTERVAL } else { POLL_INTERVAL };
     }
+}
+
+/// The policy to use when the server has not answered for `unreachable`, if it must change.
+fn without_server(config: &FilterConfig, unreachable: Duration) -> Option<FilterConfig> {
+    (config.watch_only && unreachable >= WATCH_WITHOUT_SERVER).then(|| FilterConfig { watch_only: false, ..config.clone() })
+}
+
+async fn upload_reports(client: &reqwest::Client, config: &FilterConfig) -> Result<(), String> {
+    let Some(logger) = logging::logger() else { return Ok(()) };
+    for report in logger.unsent_reports() {
+        let resp = client
+            .post(format!("{}/api/devices/reports", config.api_endpoint))
+            .bearer_auth(&config.device_token)
+            .json(&report)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        // Sending a report again cannot make the server accept one it called wrong.
+        if resp.status() != reqwest::StatusCode::BAD_REQUEST {
+            resp.error_for_status().map_err(|e| e.to_string())?;
+        }
+        logger.mark_report_sent(&report.id);
+    }
+    Ok(())
 }
 
 async fn upload_logs(client: &reqwest::Client, config: &FilterConfig) -> Result<(), String> {
@@ -213,6 +262,9 @@ pub async fn run_log_upload(shared: Arc<SharedConfig>, shutdown_rx: &mut watch::
                 if let Err(e) = upload_logs(&client, &shared.current()).await {
                     warn!("Log upload failed, will retry: {e}");
                 }
+                if let Err(e) = upload_reports(&client, &shared.current()).await {
+                    warn!("A problem report could not be sent, will retry: {e}");
+                }
             }
             _ = shutdown_rx.changed() => return,
         }
@@ -222,6 +274,20 @@ pub async fn run_log_upload(shared: Arc<SharedConfig>, shutdown_rx: &mut watch::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watch_only_mode_ends_without_the_server_and_is_never_saved() {
+        let watching = FilterConfig { watch_only: true, revision: "r1".into(), ..FilterConfig::safe_defaults() };
+        assert!(without_server(&watching, Duration::from_secs(60)).is_none());
+        let ended = without_server(&watching, WATCH_WITHOUT_SERVER).unwrap();
+        assert!(!ended.watch_only && ended.revision == "r1");
+        assert!(without_server(&ended, WATCH_WITHOUT_SERVER).is_none());
+
+        let saved = serde_json::to_string(&watching).unwrap();
+        assert!(!serde_json::from_str::<FilterConfig>(&saved).unwrap().watch_only);
+        let edited = saved.replacen('{', r#"{"watch_only":true,"#, 1);
+        assert!(!serde_json::from_str::<FilterConfig>(&edited).unwrap().watch_only);
+    }
 
     const RESPONSE: &str = r#"{
         "revision": "r2",
@@ -256,6 +322,7 @@ mod tests {
         assert_eq!(merged.blacklisted_domains, ["github.com"]);
         assert_eq!(merged.categories, [FilterCategory::Adult, FilterCategory::SocialMedia]);
         assert_eq!(merged.max_pause_minutes, 30);
+        assert!(!merged.watch_only, "a server that does not know watch-only must not turn it on");
         assert_eq!((merged.schedules[0].start, merged.utc_offset_minutes, merged.safe_search), (1320, -300, false));
     }
 }

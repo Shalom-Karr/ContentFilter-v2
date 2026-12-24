@@ -6,15 +6,30 @@ pub mod manager;
 pub use engine::WfpEngine;
 pub use rules::{WfpRule, WfpAction, WfpProtocol, default_rules};
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use tokio::sync::watch;
 use tracing::info;
 
-use crate::config::FilterConfig;
+use crate::shared_config::SharedConfig;
 
-pub async fn run(_config: Arc<FilterConfig>, shutdown_rx: &mut watch::Receiver<bool>) {
+static STATE: AtomicU8 = AtomicU8::new(0);
+
+fn set_unprotected(open: bool) {
+    STATE.store(if open { 2 } else { 1 }, Ordering::Relaxed);
+}
+
+/// Whether watch-only mode has the firewall open, for the dashboard. None until that is known.
+pub fn unprotected() -> Option<bool> {
+    match STATE.load(Ordering::Relaxed) {
+        0 => None,
+        state => Some(state == 2),
+    }
+}
+
+pub async fn run(shared: Arc<SharedConfig>, shutdown_rx: &mut watch::Receiver<bool>) {
     info!("WFP engine starting");
 
-    manager::run(shutdown_rx).await;
+    manager::run(&shared, shutdown_rx).await;
     info!("WFP engine stopped");
 }

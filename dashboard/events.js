@@ -1,6 +1,8 @@
 // Plain words for what a PC reports. Unknown events are shown as they are.
 const EVENT_NAMES = {
   blocked: 'Site blocked', allowed: 'Site allowed', app_blocked: 'Program closed',
+  would_block: 'Would be blocked', would_block_app: 'Program would be closed',
+  watch_only_on: 'Watch-only turned on', watch_only_off: 'Watch-only turned off',
   pause: 'Filter paused', resume: 'Filter resumed', policy_applied: 'Settings received',
   device_activated: 'PC connected', remote_command: 'Command run',
   update_requested: 'Update asked for', updating: 'Update started', updated: 'Updated', update_failed: 'Update failed', update_rejected: 'Update refused',
@@ -22,6 +24,7 @@ function eventDetails(details) {
     if (p === null || typeof p !== 'object') return String(p);
     if (p.type) return [eventName(p.type), p.details].filter(Boolean).join(': ');
     if (p.app) return [p.app, p.reason].filter(Boolean).join(': ');
+    if (p.domain && p.reason) return `${p.domain}: ${p.reason}`;
     return p.domain || p.url || p.hostname || p.message ||
       Object.entries(p).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(', ');
   } catch { return details || ''; }

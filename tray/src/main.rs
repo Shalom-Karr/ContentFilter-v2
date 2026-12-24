@@ -15,12 +15,14 @@ use windows::core::PCWSTR;
 const WM_TRAY: u32 = WM_USER + 1;
 const IDM_STATUS: u32 = 1001;
 const IDM_DASHBOARD: u32 = 1002;
+const IDM_REPORT: u32 = 1003;
 const IDM_EXIT: u32 = 1004;
 const IDM_UNINSTALL: u32 = 1005;
 
 /// What the filter itself says. None when it does not answer.
 struct Status {
     paused: bool,
+    watch_only: bool,
     inspecting: bool,
 }
 
@@ -33,6 +35,7 @@ fn ask_filter() -> Option<Status> {
     let _ = stream.read_to_string(&mut reply);
     reply.contains("\"paused\"").then(|| Status {
         paused: reply.contains("\"paused\":true"),
+        watch_only: reply.contains("\"watch_only\":true"),
         inspecting: reply.contains("\"inspecting\":true"),
     })
 }
@@ -107,9 +110,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as u32;
             match id {
-                IDM_STATUS => {
+                IDM_STATUS | IDM_REPORT => {
                     if ask_filter().is_some() {
-                        open_page("http://127.0.0.1/");
+                        open_page(if id == IDM_REPORT { "http://127.0.0.1/#report" } else { "http://127.0.0.1/" });
                     } else {
                         let t = wide(&not_running_text());
                         let c = wide("ShalomKarr Filter");
@@ -146,6 +149,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
 
     let status_text = match &status {
         None => "Filter is not running",
+        Some(Status { watch_only: true, .. }) => "NOT PROTECTED: watch-only mode, nothing is blocked",
         Some(Status { paused: true, .. }) => "Filter is paused",
         Some(_) => "Filter is on",
     };
@@ -156,6 +160,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
     }
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(menu, MF_STRING, IDM_STATUS as usize, PCWSTR(wide("Status and pause...").as_ptr()));
+    let _ = AppendMenuW(menu, MF_STRING, IDM_REPORT as usize, PCWSTR(wide("Report a problem...").as_ptr()));
     let _ = AppendMenuW(menu, MF_STRING, IDM_DASHBOARD as usize, PCWSTR(wide("Open Dashboard").as_ptr()));
 
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());

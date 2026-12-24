@@ -208,3 +208,31 @@ textarea.form-input{resize:vertical;min-height:80px}
   .stats{grid-template-columns:1fr}
   .auth-card{padding:1.5rem}
 }
+
+/* Presets, watch-only warning, problem reports */
+.preset-buttons{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.75rem;margin:.75rem 0}
+.preset{display:flex;gap:.75rem;align-items:flex-start;text-align:left;padding:.75rem 1rem;min-height:44px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);font:inherit;cursor:pointer}
+.preset svg{width:20px;height:20px;flex:none;color:var(--accent)}
+.preset strong,.preset small{display:block}
+.preset small{color:var(--text-muted);font-size:.8125rem;margin-top:.125rem}
+.preset[aria-pressed=true]{border-color:var(--accent);background:var(--accent-light)}
+.preset-hours-row{display:flex;flex-wrap:wrap;gap:.75rem;align-items:flex-end;padding:.75rem 0;border-bottom:1px solid var(--border);margin-bottom:.75rem}
+.preset-hours-row fieldset{border:0;padding:0;display:flex;flex-wrap:wrap;gap:.25rem .75rem;flex-basis:100%}
+.preset-hours-row legend{font-size:.8125rem;color:var(--text-muted);margin-bottom:.25rem}
+.preset-hours-row fieldset label{display:inline-flex;align-items:center;gap:.25rem;min-height:32px}
+.preset-sites{display:block;font-size:.875rem;color:var(--text-muted)}
+.preset-sites textarea{margin-top:.375rem;width:100%;resize:vertical}
+#preset-box h4{margin:1.25rem 0 .5rem}
+.modal-wide{max-width:760px}
+.not-protected{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem;border-left:4px solid var(--danger);background:var(--danger-light)}
+.not-protected strong{font-size:1.0625rem}
+.report{padding:1rem 1.25rem;margin-bottom:.75rem}
+.report p{margin:.5rem 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.report.done{opacity:.65}
+.report-foot{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem;margin-top:.5rem}
+.report-foot small{color:var(--text-muted)}
+.report-foot svg{width:16px;height:16px}
+.hint{font-size:.875rem;color:var(--text-muted);margin-bottom:.5rem}
+.rule{display:flex;align-items:flex-start;gap:.75rem;min-height:44px;padding:.375rem 0}
+.rule .toggle-track{position:relative}
+.rule small{display:block;color:var(--text-muted);font-size:.8125rem}

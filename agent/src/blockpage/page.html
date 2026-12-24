@@ -124,6 +124,13 @@
     text-decoration: none;
   }
   .unblock-btn:hover { opacity: 0.85; }
+  .second { background: none; border-color: var(--border); color: var(--text); }
+  h2 { font-size: 16px; margin: 24px 0 12px; }
+  .hint, #report-done { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+  #report-done { margin-top: 8px; }
+  #report label { display: block; margin-bottom: 12px; font-size: 14px; }
+  select, textarea { display: block; width: 100%; min-height: 44px; margin-top: 4px; padding: 8px 12px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
@@ -149,6 +156,15 @@
       <span class="info-value" id="blocked-time">—</span>
     </div>
     <button type="button" class="unblock-btn" id="unblock-btn">Request Unblock</button>
+    <button type="button" class="unblock-btn second" id="report-open">Report a problem</button>
+    <form id="report" hidden>
+      <h2>Report a problem</h2>
+      <label>What is wrong<select id="report-kind"><option value="should_open">This site should open</option><option value="should_block">Another site opens that should be blocked</option><option value="other">Something else</option></select></label>
+      <label>Tell us more<textarea id="report-text" rows="3" maxlength="1000"></textarea></label>
+      <p class="hint">Do not write names. Email and street addresses, phone numbers and names used on this PC are removed before sending.</p>
+      <button class="unblock-btn">Send report</button>
+    </form>
+    <p id="report-done" role="status"></p>
   </div>
   <div class="footer">
     <a href="https://filter.shalomkarr.com">filter.shalomkarr.com</a>
@@ -183,6 +199,35 @@
       btn.disabled = false;
       btn.textContent = 'Could not send. Try again';
     });
+  };
+  var reportForm = document.getElementById('report'), reportDone = document.getElementById('report-done');
+  function openReport() {
+    reportForm.hidden = false;
+    reportDone.textContent = '';
+    document.getElementById('report-open').hidden = true;
+    document.getElementById('report-kind').focus();
+  }
+  document.getElementById('report-open').onclick = openReport;
+  reportForm.onsubmit = function(event) {
+    event.preventDefault();
+    var button = reportForm.querySelector('button'), text = document.getElementById('report-text');
+    button.disabled = true;
+    fetch('/api/report', {
+      method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: document.getElementById('report-kind').value, domain: domain, message: text.value })
+    }).then(function(r) {
+      if (r.status === 400) { reportDone.textContent = 'Write what is wrong first.'; return; }
+      if (!r.ok) throw new Error();
+      return r.json().then(function(saved) {
+        var said = [saved.domain, saved.message].filter(Boolean).join(': ');
+        reportDone.textContent = 'Report saved. It is sent within a minute, or when the internet is back. Your report: ' + said;
+        text.value = '';
+        reportForm.hidden = true;
+        document.getElementById('report-open').hidden = false;
+      });
+    }).catch(function() {
+      reportDone.textContent = 'The report was not saved. Try again later.';
+    }).then(function() { button.disabled = false; });
   };
 })();
 </script>

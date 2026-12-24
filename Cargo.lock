@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "content-filter-agent"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -230,6 +230,7 @@ dependencies = [
  "pbkdf2",
  "rand 0.8.8",
  "rcgen",
+ "regex",
  "reqwest",
  "rusqlite",
  "rustls",
@@ -248,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "content-filter-watchdog"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "hex",
  "sha2",
@@ -360,7 +361,7 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "filter-release"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "hex",
  "ring",
@@ -1139,6 +1140,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex"
+version = "1.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "regex-automata"
 version = "0.4.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1347,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "shalomkarr-filter-setup"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "filter-release",
  "hostname",
@@ -1359,7 +1372,7 @@ dependencies = [
 
 [[package]]
 name = "shalomkarr-filter-tray"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "windows",
 ]

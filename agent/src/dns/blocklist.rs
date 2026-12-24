@@ -11,12 +11,14 @@ use crate::dns::{matcher, safesearch};
 
 pub struct BlockedDomainCache {
     entries: RwLock<HashMap<String, (FilterCategory, Instant)>>,
+    watched: RwLock<HashMap<String, Instant>>,
 }
 
 impl BlockedDomainCache {
     pub fn new() -> Self {
         Self {
             entries: RwLock::new(HashMap::new()),
+            watched: RwLock::default(),
         }
     }
 
@@ -28,6 +30,20 @@ impl BlockedDomainCache {
         // Evict entries older than 5 minutes
         entries.retain(|_, (_, ts)| ts.elapsed().as_secs() < 300);
         previous.map_or(true, |(_, ts)| ts.elapsed().as_secs() >= 300)
+    }
+
+    /// The same for a site that was let through in watch-only mode. Kept apart, so that the first real
+    /// block afterwards is still recorded.
+    pub fn record_watched(&self, domain: &str) -> bool {
+        let mut watched = self.watched.write().unwrap();
+        watched.retain(|_, seen| seen.elapsed().as_secs() < 300);
+        match watched.entry(matcher::normalize_domain(domain)) {
+            std::collections::hash_map::Entry::Occupied(_) => false,
+            std::collections::hash_map::Entry::Vacant(new) => {
+                new.insert(Instant::now());
+                true
+            }
+        }
     }
 
     pub fn lookup(&self, domain: &str) -> Option<FilterCategory> {
@@ -42,6 +58,9 @@ pub struct BlocklistManager {
     whitelist: RwLock<HashSet<String>>,
     blacklist: RwLock<HashSet<String>>,
     whitelist_only: RwLock<bool>,
+    watch_only: RwLock<bool>,
+    /// Our own server, which must stay reachable in every mode.
+    server: RwLock<String>,
     off_hours: RwLock<bool>,
     safe_search: RwLock<bool>,
     adult: RwLock<bool>,
@@ -81,6 +100,8 @@ impl BlocklistManager {
             whitelist: RwLock::new(HashSet::new()),
             blacklist: RwLock::new(HashSet::new()),
             whitelist_only: RwLock::new(false),
+            watch_only: RwLock::new(false),
+            server: RwLock::new(String::new()),
             off_hours: RwLock::new(false),
             safe_search: RwLock::new(false),
             adult: RwLock::new(false),
@@ -142,9 +163,24 @@ impl BlocklistManager {
         *whitelist = next.whitelist.into_inner().unwrap();
         *blacklist = next.blacklist.into_inner().unwrap();
         *whitelist_only = next.whitelist_only.into_inner().unwrap();
+        *self.watch_only.write().unwrap() = next.watch_only.into_inner().unwrap();
+        *self.server.write().unwrap() = next.server.into_inner().unwrap();
         *self.off_hours.write().unwrap() = next.off_hours.into_inner().unwrap();
         *self.safe_search.write().unwrap() = next.safe_search.into_inner().unwrap();
         *self.adult.write().unwrap() = next.adult.into_inner().unwrap();
+    }
+
+    pub fn set_server(&self, host: &str) {
+        *self.server.write().unwrap() = matcher::normalize_domain(host);
+    }
+
+    pub fn set_watch_only(&self, enabled: bool) {
+        *self.watch_only.write().unwrap() = enabled;
+    }
+
+    /// Whether blocked sites are only recorded, not blocked.
+    pub fn is_watching(&self) -> bool {
+        *self.watch_only.read().unwrap()
     }
 
     pub fn set_whitelist_only(&self, enabled: bool) {
@@ -197,7 +233,10 @@ impl BlocklistManager {
         drop(whitelist);
 
         if is_whitelisted {
-            return None;
+            // With only allowed sites open, no-internet hours would otherwise change nothing.
+            let night = *self.whitelist_only.read().unwrap() && *self.off_hours.read().unwrap();
+            let ours = matcher::normalize_domain(domain) == *self.server.read().unwrap();
+            return (night && !ours).then_some(FilterCategory::OffHours);
         }
 
         // In whitelist-only mode, block everything not whitelisted
@@ -420,6 +459,41 @@ mod tests {
         assert_eq!(extract_domain("  0.0.0.0 example.com  # comment"), "example.com");
         assert_eq!(extract_domain("# comment"), "");
         assert_eq!(extract_domain("*.example.com"), "example.com");
+    }
+
+    #[test]
+    fn no_internet_hours_close_the_allowed_sites_when_only_those_are_open() {
+        let lists = BlocklistManager::new();
+        lists.set_server("filter.example");
+        for site in ["filter.example", "school.example"] {
+            lists.add_whitelist(site);
+        }
+        lists.set_off_hours(true);
+        assert!(lists.is_blocked("school.example").is_none(), "otherwise allowed sites stay open at night");
+        lists.set_whitelist_only(true);
+        assert_eq!(lists.is_blocked("www.school.example"), Some(FilterCategory::OffHours));
+        assert!(lists.is_blocked("filter.example").is_none());
+        lists.set_off_hours(false);
+        assert!(lists.is_blocked("school.example").is_none());
+        assert_eq!(lists.is_blocked("shop.example"), Some(FilterCategory::NotListed));
+    }
+
+    #[test]
+    fn watch_only_mode_follows_the_policy_and_keeps_its_own_record() {
+        let live = BlocklistManager::new();
+        assert!(!live.is_watching());
+        let next = BlocklistManager::new();
+        next.set_watch_only(true);
+        next.add_blacklist("bet.example");
+        live.replace_with(next);
+        assert!(live.is_watching() && live.is_blocked("bet.example").is_some());
+        live.replace_with(BlocklistManager::new());
+        assert!(!live.is_watching());
+
+        let cache = BlockedDomainCache::new();
+        assert!(cache.record_watched("bet.example") && !cache.record_watched("Bet.Example"));
+        assert!(cache.lookup("bet.example").is_none());
+        assert!(cache.record("bet.example", FilterCategory::Gambling), "the first real block is recorded");
     }
 
     #[test]

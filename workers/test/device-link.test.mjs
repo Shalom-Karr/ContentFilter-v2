@@ -33,6 +33,12 @@ async function newDevice(name) {
   return { id: created.body.id, key: created.body.activation_key, token: activated.body.device_token };
 }
 
+// The page's script has no exports: it is loaded with a plain <script> tag.
+async function loadPresets() {
+  const code = readFileSync(new URL('../dashboard/presets.js', root), 'utf8');
+  return new Function(`${code}; return { PRESETS };`)();
+}
+
 const sync = (token, applied_revision) => call('POST', '/devices/sync', token, { applied_revision });
 
 before(async () => {
@@ -68,7 +74,7 @@ test('activation key works once and yields a usable token', async () => {
 
 test('a new device gets the default categories', async () => {
   const d = await newDevice('defaults');
-  assert.deepEqual((await sync(d.token)).body.policy.categories, ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy']);
+  assert.deepEqual((await sync(d.token)).body.policy.categories, ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence']);
 });
 
 test('a dashboard change reaches the device and is confirmed back', async () => {
@@ -286,4 +292,82 @@ test('one request updates many PCs, but only the account\'s own', async () => {
   assert.ok((await ask('owner', {})).body.count >= 3);
   assert.equal(await state(), null);
   assert.notEqual(await asked(c), null);
+});
+
+test('watch-only is off unless the manager turns it on, and the change is recorded', async () => {
+  const d = await newDevice('watch');
+  assert.equal((await sync(d.token)).body.policy.watch_only, false);
+  const put = (body, token = jwt('owner')) => call('PUT', `/devices/${d.id}`, token, body);
+  const report = body => call('POST', '/devices/sync', d.token, body);
+  const wanted = async () => (await sync(d.token)).body.policy.watch_only;
+  assert.equal((await put({ watch_only: true })).status, 409, 'version unknown');
+  await report({ version: '0.4.0' });
+  assert.equal((await put({ watch_only: true })).status, 409, 'too old');
+  await report({ version: '0.5.0' });
+  assert.equal((await put({ watch_only: true }, jwt('stranger'))).status, 403);
+  assert.equal((await put({ watch_only: true }, d.token)).status, 401);
+  assert.equal(await wanted(), false);
+
+  await put({ watch_only: true });
+  await put({ watch_only: true });
+  assert.equal(await wanted(), true);
+  // A page opened earlier sends the settings it knows. That must not switch the mode either way.
+  await put({ settings: { categories: ['Adult'], watch_only: false } });
+  assert.equal(await wanted(), true);
+  await put({ watch_only: false, settings: { categories: ['Adult', 'Drugs'] } });
+  await put({ settings: { categories: ['Adult'], watch_only: true } });
+  assert.equal(await wanted(), false);
+  assert.deepEqual((await sync(d.token)).body.policy.categories, ['Adult']);
+
+  const shown = async () => (await call('GET', `/devices/${d.id}`, jwt('owner'))).body.unprotected;
+  assert.equal(await shown(), 0);
+  await report({ unprotected: true });
+  await report({});
+  await report({ unprotected: null });
+  assert.equal(await shown(), 1, 'stays until the PC says it blocks again');
+  await report({ unprotected: false });
+  assert.equal(await shown(), 0);
+  const { results } = await db.prepare('SELECT action FROM audit_log WHERE target_id = ? ORDER BY rowid').bind(d.id).all();
+  assert.deepEqual(results.map(r => r.action), ['watch_only_on', 'watch_only_off']);
+});
+
+test('a problem report is stored once and only its manager sees it', async () => {
+  const d = await newDevice('reports');
+  const report = { id: 'ab'.repeat(16), kind: 'should_open', domain: 'news.example', message: 'It is for school', version: '0.5.0', created_at: '2026-12-01T10:00:00Z' };
+  const send = (body, token = d.token) => call('POST', '/devices/reports', token, body);
+  assert.equal((await send(report, null)).status, 401);
+  assert.equal((await send({ ...report, id: '../x' })).status, 400);
+  assert.equal((await send({ ...report, kind: 'x' })).status, 400);
+  assert.equal((await send({ ...report, created_at: 'soon' })).status, 400);
+  assert.equal((await send(report)).status, 201);
+  assert.equal((await send(report)).status, 201);
+
+  const mine = async who => (await call('GET', '/reports', jwt(who))).body.filter(r => r.device_id === d.id);
+  const [seen, ...more] = await mine('owner');
+  assert.equal(more.length, 0);
+  assert.deepEqual([seen.device_name, seen.domain, seen.message, seen.done_at], ['reports', 'news.example', 'It is for school', null]);
+  assert.equal((await mine('stranger')).length, 0);
+  assert.equal((await call('PUT', `/reports/${report.id}`, jwt('stranger'), { done: true })).status, 404);
+  assert.equal((await call('PUT', `/reports/${report.id}`, jwt('owner'), { done: true })).status, 200);
+  assert.ok((await mine('owner'))[0].done_at);
+
+  for (let i = 1; i < 20; i++) assert.equal((await send({ ...report, id: String(i).padStart(32, '0') })).status, 201);
+  assert.equal((await send({ ...report, id: 'f'.repeat(32) })).status, 429);
+});
+
+test('presets use only categories and hours the PC understands', async () => {
+  const { PRESETS } = await loadPresets();
+  assert.deepEqual(Object.keys(PRESETS), ['child', 'teen', 'adult', 'work']);
+  for (const [name, preset] of Object.entries(PRESETS)) {
+    const settings = { ...preset.settings, timezone: 'America/New_York' };
+    const d = await call('POST', '/devices', jwt('owner'), { device_id: `preset-${name}`, name, settings });
+    const { token } = await db.prepare('SELECT activation_key AS key FROM devices WHERE id = ?').bind(d.body.id).first()
+      .then(r => call('POST', '/devices/activate', null, { activation_key: r.key })).then(r => ({ token: r.body.device_token }));
+    const { policy } = (await sync(token)).body;
+    assert.deepEqual(policy.categories, preset.settings.categories, name);
+    assert.deepEqual(policy.schedules, preset.settings.schedules, name);
+    assert.equal(policy.safe_search, preset.settings.safe_search, name);
+    assert.equal(policy.whitelist_only, name === 'child', name);
+    assert.ok(['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence'].every(c => policy.categories.includes(c)), `${name} is not weaker than the default`);
+  }
 });

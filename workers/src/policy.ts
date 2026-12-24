@@ -5,7 +5,7 @@ import { sha256Hex } from './middleware';
 // Must match FilterCategory in agent/src/config/mod.rs; an unknown name would fail the agent's parse.
 const CATEGORIES = ['Adult', 'Gambling', 'Malware', 'SocialMedia', 'Streaming', 'Gaming', 'Drugs', 'Violence', 'Proxy', 'Dating', 'Chat'];
 const FILE_KINDS = ['video', 'audio', 'images', 'programs'];
-export const DEFAULT_CATEGORIES = ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy'];
+export const DEFAULT_CATEGORIES = ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence'];
 
 export interface PauseCommand {
   id: string;
@@ -25,6 +25,7 @@ export interface DevicePolicy {
   blacklisted_domains: string[];
   blocked_apps: string[];
   whitelist_only: boolean;
+  watch_only: boolean;
   safe_search: boolean;
   update_requested: string | null;
   inspect_https: boolean;
@@ -103,6 +104,7 @@ export async function buildPolicy(env: Env, device: Device): Promise<{ revision:
     blacklisted_domains: [...new Set(strings(settings.blacklisted_domains).map(normalizeDomain).filter(Boolean))],
     blocked_apps: [...new Set(strings(settings.blocked_apps).map(appName).filter(Boolean))],
     whitelist_only: settings.whitelist_only === true,
+    watch_only: settings.watch_only === true,
     safe_search: settings.safe_search !== false,
     update_requested: typeof settings.update_requested === 'string' ? settings.update_requested : null,
     inspect_https: settings.inspect_https === true,

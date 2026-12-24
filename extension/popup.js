@@ -27,7 +27,10 @@ async function init() {
     const resp = await fetch(`${FILTER_API}/api/pause-status`);
     if (resp.ok) {
       const data = await resp.json();
-      if (data.paused) {
+      if (data.watch_only) {
+        dot.className = 'dot error';
+        statusText.textContent = 'Not protected: watch-only';
+      } else if (data.paused) {
         dot.className = 'dot paused';
         statusText.textContent = 'Paused';
       } else {

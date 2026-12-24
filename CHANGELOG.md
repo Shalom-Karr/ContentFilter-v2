@@ -9,6 +9,26 @@
 - The dashboard now has the form for entering a reset code, which was missing.
 - Server errors no longer show internal details.
 
+### New
+
+- **Watch-only mode.** One switch per PC. It blocks nothing and lists what would have been blocked, for finding wrong blocks on a new PC. Only the manager can turn it on, in the dashboard. The dashboard, the PC's status page and the tray say the PC is not protected.
+- **Report a problem** on the block page, the status page and the tray. Reports wait on the PC while there is no internet. The manager sees them under Problem Reports.
+- **Presets** for a child, teen, adult or work PC, when adding a PC or later. They fill in the categories, safe search, allowed sites and no-internet hours, and show every setting before it is saved. The child preset opens only a list of learning sites, which you can change.
+
+### Changed
+
+- Dating and violence are blocked by default, for every PC whose categories were never changed.
+- With "Allowed sites only" on, no-internet hours now close the allowed sites too. Without it, allowed sites stay open during those hours, as before.
+- A website that gives its own name this PC's address is refused.
+
+### Known limits
+
+- Watch-only mode lists sites and programs. Connections that only the firewall blocks, such as VPN ports, are not listed.
+- Watch-only mode ends by itself when the PC has not reached our server for 10 minutes, and comes back when it does.
+- Videos on learning sites that come from YouTube do not play with the child preset.
+- A name is removed from a report only if it is the name of an account or folder on that PC, or follows words like "my name is". The form asks people not to write names.
+- A PC needs version 0.5.0 before watch-only mode can be turned on for it.
+
 ## 0.4.0 (2026-12-23)
 
 ### Read first

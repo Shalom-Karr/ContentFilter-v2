@@ -7,9 +7,23 @@ use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 
 use super::engine::WfpEngine;
 use super::rules::{self, WfpAction, WfpRule};
+use crate::shared_config::SharedConfig;
 
 /// Also the retry delay when Windows' firewall service is not up yet at boot.
 const VERIFY_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Watch-only mode blocks nothing, so none of our rules may be there. Returns true if some were.
+fn remove_rules() -> Result<bool, Error> {
+    let engine = WfpEngine::open()?;
+    if engine.our_filters()?.is_empty() {
+        return Ok(false);
+    }
+    engine.transaction_begin()?;
+    engine.delete_all_filters().and_then(|()| engine.transaction_commit()).inspect_err(|_| {
+        let _ = engine.transaction_abort();
+    })?;
+    Ok(true)
+}
 
 /// Installs the rules unless exactly the expected set is already in place. Returns true if it had to.
 fn ensure_rules(expected: &mut usize) -> Result<bool, Error> {
@@ -75,12 +89,25 @@ pub fn cleanup() -> bool {
     removed
 }
 
-pub async fn run(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
+pub async fn run(shared: &SharedConfig, shutdown: &mut tokio::sync::watch::Receiver<bool>) {
+    let mut config = shared.subscribe();
     let mut expected = 0;
     let mut interval = tokio::time::interval(VERIFY_INTERVAL);
     loop {
         tokio::select! {
+            _ = config.changed() => interval.reset_immediately(),
             _ = interval.tick() => {
+                if config.borrow_and_update().watch_only {
+                    super::set_unprotected(true);
+                    super::gate::open_wide();
+                    expected = 0;
+                    match remove_rules() {
+                        Ok(true) => info!("Watch-only mode: firewall rules removed"),
+                        Ok(false) => {}
+                        Err(e) => error!(%e, "Firewall rules could not be removed, will retry"),
+                    }
+                    continue;
+                }
                 let first = expected == 0;
                 match ensure_rules(&mut expected) {
                     Ok(true) if first => info!(count = expected, "Firewall rules installed"),
@@ -91,9 +118,14 @@ pub async fn run(shutdown: &mut tokio::sync::watch::Receiver<bool>) {
                         }
                     }
                     Ok(false) => {}
-                    Err(e) => error!(%e, "Firewall rules are not in place, will retry"),
+                    Err(e) => {
+                        error!(%e, "Firewall rules are not in place, will retry");
+                        expected = 0;
+                    }
                 }
-                super::gate::ensure();
+                if super::gate::ensure() && expected > 0 {
+                    super::set_unprotected(false);
+                }
             }
             // The rules stay: they must hold while the filter is not running, for example in Safe Mode.
             _ = shutdown.changed() => {

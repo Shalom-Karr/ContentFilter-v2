@@ -86,6 +86,14 @@ async fn blocks_pages_and_file_types_but_passes_the_rest() {
 }
 
 #[tokio::test]
+async fn watch_only_mode_lets_everything_through() {
+    let rules = Rules { blocked_pages: vec!["localhost/games".into()], blocked_types: vec!["video/".into()], watch_only: true, ..Default::default() };
+    let s = setup(rules, true).await;
+    let seen = browse(&s, &s.filter_ca, "localhost", &["/games/1", "/clip"]).await.unwrap();
+    assert_eq!(seen, ["200 site says /games/1", "200 site says /clip"]);
+}
+
+#[tokio::test]
 async fn a_request_for_another_site_is_refused() {
     let s = setup(Rules::default(), true).await;
     let seen = browse(&s, &s.filter_ca, "blocked.example", &["/"]).await.unwrap();

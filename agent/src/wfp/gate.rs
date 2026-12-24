@@ -132,16 +132,31 @@ impl Gate {
 }
 
 /// Installs the gate, or puts it back if its filters were changed. Called every few seconds.
-pub fn ensure() {
+/// Returns whether it is in place.
+pub fn ensure() -> bool {
     let mut gate = GATE.lock().unwrap();
     gate.forget_unused(|_, seen| seen.elapsed() < KEEP_UNUSED);
     if gate.is_intact() {
-        return;
+        return true;
     }
     match gate.open() {
         Ok(()) => info!("Connections limited to addresses from DNS"),
-        Err(e) => error!(%e, "Address filter is not in place, will retry"),
+        Err(e) => {
+            error!(%e, "Address filter is not in place, will retry");
+            return false;
+        }
     }
+    true
+}
+
+/// Lets every connection through, for watch-only mode. `forget_all` runs when it ends.
+pub fn open_wide() {
+    let mut gate = GATE.lock().unwrap();
+    if gate.engine.take().is_some() {
+        gate.addresses.iter_mut().flatten().for_each(|(_, address)| address.filter = None);
+        info!("Watch-only mode: connections are not limited");
+    }
+    gate.forget_unused(|_, seen| seen.elapsed() < KEEP_UNUSED);
 }
 
 /// Must finish before the DNS answer is sent, or the first connection would be refused.
@@ -168,6 +183,11 @@ pub fn allow(domain: &str, ips: &[IpAddr]) {
 /// Withdraws addresses that now belong only to blocked sites. Windows then ends open connections too.
 pub fn recheck(is_blocked: impl Fn(&str) -> bool) {
     GATE.lock().unwrap().forget_unused(|domain, _| !is_blocked(domain));
+}
+
+/// After watch-only mode, when any site could be looked up.
+pub fn forget_all() {
+    GATE.lock().unwrap().forget_unused(|_, _| false);
 }
 
 /// Address, site, and when it was last looked up in seconds since 1970.

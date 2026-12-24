@@ -34,6 +34,7 @@ export interface Device {
   applied_revision: string | null;
   agent_version: string | null;
   update_state: string | null;
+  unprotected: number;
   applied_at: string | null;
   created_at: string;
 }

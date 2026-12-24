@@ -50,6 +50,10 @@ pub struct FilterConfig {
     pub safe_search: bool,
     #[serde(default)]
     pub whitelist_only: bool,
+    /// Nothing is blocked; what would have been is recorded. Only the dashboard can turn this on.
+    /// Never saved: after a restart the PC blocks until the server says otherwise.
+    #[serde(skip)]
+    pub watch_only: bool,
     /// Changes when someone presses "Check for updates" on the dashboard.
     #[serde(default)]
     pub update_requested: Option<String>,
@@ -144,6 +148,7 @@ impl FilterConfig {
             utc_offset_minutes: 0,
             safe_search: true,
             whitelist_only: false,
+            watch_only: false,
             update_requested: None,
             inspect_https: false,
             blocked_pages: Vec::new(),

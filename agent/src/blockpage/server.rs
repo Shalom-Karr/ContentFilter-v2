@@ -11,6 +11,7 @@ use crate::config::FilterConfig;
 use crate::dns::BlockedDomainCache;
 use crate::pause::pin;
 use crate::pause::PauseManager;
+use crate::report;
 use crate::shared_config::SharedConfig;
 use crate::sync::http_client;
 
@@ -124,6 +125,7 @@ async fn respond(
         }
         ("GET", "/") if is_this_pc(request) => html_response(STATUS_PAGE_HTML),
         ("POST", "/api/request-unblock") => handle_request_unblock(request, config).await,
+        ("POST", "/api/report") => handle_report(request),
         ("POST", "/api/uninstall") => handle_uninstall(request, config).await,
         _ => handle_block_page(request, blocked_cache),
     }
@@ -256,6 +258,7 @@ async fn handle_pause_status(config: &FilterConfig, pause: &PauseManager) -> Str
     let resp = serde_json::json!({
         "paused": active,
         "remaining_seconds": remaining,
+        "watch_only": config.watch_only,
         "inspecting": crate::inspect::is_active(),
         "device_id": config.device_id,
         "version": filter_release::VERSION,
@@ -266,6 +269,20 @@ async fn handle_pause_status(config: &FilterConfig, pause: &PauseManager) -> Str
         },
     });
     json_response(200, &resp.to_string())
+}
+
+/// Saved here first, so it also works without internet. The log upload sends it.
+fn handle_report(request: &str) -> String {
+    let Ok(written) = serde_json::from_str(extract_body(request)) else {
+        return json_response(400, r#"{"error":"invalid request"}"#);
+    };
+    let Some(report) = report::from_written(written, &report::known_names()) else {
+        return json_response(400, r#"{"error":"nothing to report"}"#);
+    };
+    if !crate::logging::logger().is_some_and(|logger| logger.save_report(&report)) {
+        return json_response(503, r#"{"error":"not saved"}"#);
+    }
+    json_response(200, &serde_json::json!({ "saved": true, "domain": report.domain, "message": report.message }).to_string())
 }
 
 async fn handle_request_unblock(request: &str, config: &FilterConfig) -> String {

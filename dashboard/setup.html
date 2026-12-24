@@ -9,6 +9,7 @@
 <body>
 <div class="layout">
   <script src="app.js"></script>
+  <script src="presets.js"></script>
   <script>document.write(sidebarHTML())</script>
   <div class="main">
     <script>document.write(topbarHTML())</script>
@@ -32,6 +33,9 @@
             <label for="max-pause">Max Pause Duration (minutes)</label>
             <input type="number" id="max-pause" class="form-input" value="30" min="1" max="1440">
           </div>
+          <h3 style="margin:1.5rem 0 .25rem">What to block</h3>
+          <p class="hint">Pick a preset, then change anything you like. These settings are saved when you register the device.</p>
+          <div id="preset-box" style="margin-bottom:1.5rem"></div>
           <button class="btn btn-primary" id="register-btn" onclick="registerDevice()">Register Device</button>
         </div>
       </div>
@@ -77,18 +81,21 @@
 </div>
 <script>
 let deviceData = null;
+let presets = null;
 
 async function registerDevice() {
   if (!initPage('Device Setup')) return;
   const name = document.getElementById('device-name').value.trim();
   if (!name) { ToastManager.error('Device name is required'); return; }
 
+  let settings;
+  try { settings = presets.read(); } catch (e) { return ToastManager.error(e.message); }
   const btn = document.getElementById('register-btn');
   setLoading(btn, true);
 
   try {
     const deviceId = 'dev-' + Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, '0')).join('');
-    deviceData = await API.post('/devices', { device_id: deviceId, name });
+    deviceData = await API.post('/devices', { device_id: deviceId, name, settings });
 
     const pin = document.getElementById('device-pin').value.trim();
     const maxPause = parseInt(document.getElementById('max-pause').value) || 30;
@@ -146,6 +153,7 @@ async function checkConnection(deviceId) {
 
 (function() {
   if (!initPage('Device Setup')) return;
+  presets = presetForm(document.getElementById('preset-box'), {});
 })();
 </script>
 </body>

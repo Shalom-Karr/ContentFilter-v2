@@ -6,6 +6,7 @@ import { listPartners, approvePartner, denyPartner, suspendPartner, activatePart
 import { setPin, pauseDevice, resumeDevice } from './pin';
 import { createCommand, listCommands, saveCommandOutput } from './commands';
 import { requestUpdates } from './updates';
+import { createReport, listReports, updateReport } from './reports';
 import { createUninstallCode, redeemUninstallCode } from './uninstall';
 import { listBlocklist, addBlocklistEntry, deleteBlocklistEntry, createUnblockRequest, getDeviceUnblockRequests, listAllUnblockRequests, reviewUnblockRequest } from './blocklists';
 import { listAuditLogs } from './audit';
@@ -41,6 +42,7 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/api\/devices\/logs$/, handler: uploadLogs },
   { method: 'POST', pattern: /^\/api\/devices\/commands\/([^/]+)$/, handler: saveCommandOutput },
   { method: 'POST', pattern: /^\/api\/devices\/unblock-request$/, handler: createUnblockRequest },
+  { method: 'POST', pattern: /^\/api\/devices\/reports$/, handler: createReport },
   { method: 'POST', pattern: /^\/api\/devices\/uninstall$/, handler: redeemUninstallCode },
 
   // Dashboard stats
@@ -78,6 +80,10 @@ const routes: Route[] = [
   // Unblock requests
   { method: 'GET', pattern: /^\/api\/unblock-requests$/, handler: listAllUnblockRequests },
   { method: 'PUT', pattern: /^\/api\/unblock-requests\/([^/]+)$/, handler: reviewUnblockRequest },
+
+  // Problem reports
+  { method: 'GET', pattern: /^\/api\/reports$/, handler: listReports },
+  { method: 'PUT', pattern: /^\/api\/reports\/([^/]+)$/, handler: updateReport },
 
   // Blocklist management
   { method: 'GET', pattern: /^\/api\/blocklist$/, handler: listBlocklist },

@@ -142,10 +142,10 @@ async fn run_subsystems(shared: Arc<SharedConfig>, shutdown_rx: watch::Receiver<
 
     // WFP (Windows Filtering Platform) driver
     {
-        let cfg = config.clone();
+        let sc = shared.clone();
         let mut rx = shutdown_rx.clone();
         tasks.push(tokio::spawn(async move {
-            wfp::run(cfg, &mut rx).await;
+            wfp::run(sc, &mut rx).await;
         }));
     }
 

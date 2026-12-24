@@ -62,7 +62,7 @@ pub fn is_active() -> bool {
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type Body = BoxBody<Bytes, hyper::Error>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Rules {
     /// Lowercase `host/path` starts, for example `news.example/games`.
     pub blocked_pages: Vec<String>,
@@ -72,11 +72,13 @@ pub struct Rules {
     pub exempt: HashSet<String>,
     /// Endings of downloads, for sites that label every download the same.
     pub blocked_endings: Vec<String>,
+    /// Record what would be blocked, and let it through.
+    pub watch_only: bool,
 }
 
 impl Rules {
     fn from_config(config: &FilterConfig, banks: &[String]) -> Self {
-        let mut rules = Rules { blocked_pages: config.blocked_pages.clone(), ..Default::default() };
+        let mut rules = Rules { blocked_pages: config.blocked_pages.clone(), watch_only: config.watch_only, ..Default::default() };
         for kind in &config.blocked_files {
             let (types, endings): (&[&str], &[&str]) = match kind.as_str() {
                 "video" => (
@@ -190,6 +192,10 @@ async fn follow_settings(shared: &SharedConfig, pause: &PauseManager) {
     let mut inspector: Option<Arc<Inspector>> = None;
     loop {
         let config = config_rx.borrow_and_update().clone();
+        // First, because the list of banks may have to be downloaded.
+        if let Some(inspector) = &inspector {
+            inspector.set_watch_only(config.watch_only);
+        }
         let banks = if config.inspect_https { bank_list().await } else { None };
         match banks {
             Some(banks) => {
@@ -243,6 +249,8 @@ pub struct Inspector {
     upstream_tls: Arc<ClientConfig>,
     rules: Mutex<Arc<Rules>>,
     site_certs: Mutex<HashMap<String, Arc<ServerConfig>>>,
+    /// Sites and reasons already recorded in watch-only mode.
+    recorded: Mutex<HashSet<(String, &'static str)>>,
     passing: AtomicBool,
 }
 
@@ -255,12 +263,19 @@ struct Site {
 
 impl Inspector {
     pub fn new(ca: Arc<CaAuthority>, upstream_tls: Arc<ClientConfig>, rules: Rules) -> Self {
-        Self { ca, upstream_tls, rules: Mutex::new(Arc::new(rules)), site_certs: Mutex::default(), passing: AtomicBool::new(false) }
+        Self { ca, upstream_tls, rules: Mutex::new(Arc::new(rules)), site_certs: Mutex::default(), recorded: Mutex::default(), passing: AtomicBool::new(false) }
     }
 
     pub fn set_rules(&self, rules: Rules) {
         *self.rules.lock().unwrap() = Arc::new(rules);
         self.passing.store(false, Ordering::Relaxed);
+    }
+
+    fn set_watch_only(&self, watch_only: bool) {
+        let mut rules = self.rules.lock().unwrap();
+        if rules.watch_only != watch_only {
+            *rules = Arc::new(Rules { watch_only, ..(**rules).clone() });
+        }
     }
 
     fn pass_everything(&self) {
@@ -375,6 +390,22 @@ impl Inspector {
         handshake(tokio::time::timeout(CONNECT_TIMEOUT, connector.connect(name, tcp)).await??).await
     }
 
+    /// False in watch-only mode, which records the site instead. Never the page: its address is private.
+    fn refuses(&self, rules: &Rules, site: &Site, reason: &'static str) -> bool {
+        if rules.watch_only {
+            let mut recorded = self.recorded.lock().unwrap();
+            if recorded.len() >= 1000 {
+                recorded.clear();
+            }
+            if recorded.insert((site.host.clone(), reason)) {
+                if let Some(logger) = crate::logging::logger() {
+                    logger.log_would_block("would_block", &site.host, reason);
+                }
+            }
+        }
+        !rules.watch_only
+    }
+
     async fn relay(
         &self,
         mut req: Request<Incoming>,
@@ -389,10 +420,10 @@ impl Inspector {
         }
         let path = req.uri().path_and_query().map_or("/", |p| p.as_str()).to_string();
         let rules = self.rules();
-        if rules.blocks_page(&site.host, &path) {
+        if rules.blocks_page(&site.host, &path) && self.refuses(&rules, site, "Blocked page") {
             return message(StatusCode::FORBIDDEN, "This page is blocked by ShalomKarr Filter.");
         }
-        if rules.blocks_ending(&path) {
+        if rules.blocks_ending(&path) && self.refuses(&rules, site, "Blocked file") {
             return message(StatusCode::FORBIDDEN, "This type of file is blocked by ShalomKarr Filter.");
         }
         let Ok(uri) = path.parse() else { return message(StatusCode::BAD_REQUEST, "Bad address.") };
@@ -423,6 +454,7 @@ impl Inspector {
             .get(CONTENT_TYPE)
             .and_then(|t| t.to_str().ok())
             .is_some_and(|t| rules.blocks_type(t))
+            && self.refuses(&rules, site, "Blocked file")
         {
             return message(StatusCode::FORBIDDEN, "This type of file is blocked by ShalomKarr Filter.");
         }

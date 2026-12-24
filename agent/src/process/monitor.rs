@@ -61,6 +61,8 @@ pub struct ProcessMonitor {
     blocked_hashes: RwLock<HashSet<String>>,
     hasher: FileHasher,
     seen_pids: RwLock<HashSet<u32>>,
+    /// Only record programs that would be closed.
+    watch_only: bool,
     /// Files already looked into: when they were changed, their size, and whether they are Tor.
     looked_into: RwLock<HashMap<PathBuf, (SystemTime, u64, bool)>>,
 }
@@ -88,6 +90,7 @@ impl ProcessMonitor {
             blocked_hashes: RwLock::new(HashSet::new()),
             hasher: FileHasher::new(),
             seen_pids: RwLock::new(HashSet::new()),
+            watch_only: config.watch_only,
             looked_into: RwLock::new(HashMap::new()),
         }
     }
@@ -262,6 +265,12 @@ impl ProcessMonitor {
     }
 
     fn kill_process(&self, pid: u32, exe_name: &str, reason: &str) {
+        if self.watch_only {
+            if let Some(logger) = crate::logging::logger() {
+                logger.log_would_block("would_block_app", exe_name, reason);
+            }
+            return;
+        }
         unsafe {
             let handle = OpenProcess(PROCESS_TERMINATE, false, pid);
             match handle {
@@ -327,4 +336,27 @@ fn wchar_to_string(chars: &[u16]) -> String {
     OsString::from_wide(&chars[..len])
         .to_string_lossy()
         .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watch_only_mode_closes_nothing() {
+        // Only the program this test starts is touched.
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut config = FilterConfig::safe_defaults();
+        config.watch_only = true;
+        ProcessMonitor::new(&config).kill_process(child.id(), "ping.exe", "test");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(child.try_wait().unwrap().is_none(), "still running");
+        config.watch_only = false;
+        ProcessMonitor::new(&config).kill_process(child.id(), "ping.exe", "test");
+        assert!(!child.wait().unwrap().success());
+    }
 }

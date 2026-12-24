@@ -257,14 +257,25 @@ async fn handle_query(
     }
 
     let paused = pause.is_paused().await;
-    let mut upstream = if !paused && blocklist.wants_family_dns(&domain) {
+    let watching = blocklist.is_watching();
+    if watching && !paused {
+        if let Some(category) = blocklist.is_blocked(&domain) {
+            if blocked_cache.record_watched(&domain) {
+                if let Some(l) = crate::logging::logger() {
+                    l.log_would_block("would_block", &domain, &format!("{category:?}"));
+                }
+            }
+        }
+    }
+    let lifted = paused || watching;
+    let mut upstream = if !lifted && blocklist.wants_family_dns(&domain) {
         vec![primary, secondary, FAMILY_SPARE]
     } else {
         PLAIN_UPSTREAM.to_vec()
     };
     // Some hotels, schools and sign-in pages allow only their own server. Our lists still apply to its answers.
     upstream.extend(netcfg::network_servers().iter().map(|ip| SocketAddr::new((*ip).into(), 53)));
-    if !paused {
+    if !lifted {
         if let Some(category) = blocklist.is_blocked(&domain) {
             info!(domain = %domain, category = ?category, "Blocked");
             if blocked_cache.record(&domain, category) {
@@ -289,8 +300,22 @@ async fn handle_query(
 
     debug!(domain = %domain, "Forwarding upstream");
     let response = forward_upstream(packet, &upstream).await;
-    crate::wfp::gate::allow(&domain, &answer_addresses(&response));
+    let addresses = answer_addresses(&response);
+    if names_this_pc(&addresses) {
+        warn!(domain = %domain, "Refused an answer that points at this PC");
+        return Ok(build_empty_response(packet, id, question_end));
+    }
+    // Blocking can come back while the answer was on its way.
+    if watching && !blocklist.is_watching() {
+        return Box::pin(handle_query(packet, blocklist, blocked_cache, pause, primary, secondary)).await;
+    }
+    crate::wfp::gate::allow(&domain, &addresses);
     Ok(response)
+}
+
+/// A website could otherwise give its own name this PC's address and talk to the pages we serve here.
+fn names_this_pc(addresses: &[IpAddr]) -> bool {
+    addresses.iter().any(|ip| ip.to_canonical().is_loopback())
 }
 
 /// Looks up the servers the filter itself downloads from. The PC's own rules must not stop its updates:
@@ -571,6 +596,13 @@ mod tests {
         assert!(own_lookup("no-such-name.invalid").await.is_empty());
         let reply = download_client(Duration::from_secs(20)).get("https://github.com/robots.txt").send().await.unwrap();
         assert!(reply.status().is_success());
+    }
+
+    #[test]
+    fn answers_that_point_at_this_pc_are_refused() {
+        let named = |ip: &str| names_this_pc(&["93.184.216.34".parse().unwrap(), ip.parse().unwrap()]);
+        assert!(named("127.0.0.1") && named("127.8.8.8") && named("::1") && named("::ffff:127.0.0.1"));
+        assert!(!named("192.168.1.5") && !named("0.0.0.0") && !named("2606:4700::1"));
     }
 
     #[test]
