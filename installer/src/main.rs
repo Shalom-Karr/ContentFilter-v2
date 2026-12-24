@@ -852,22 +852,24 @@ fn register_uninstaller() -> Result<(), String> {
     if !exe_path.to_string_lossy().eq_ignore_ascii_case(&dest) {
         std::fs::copy(&exe_path, &dest).map_err(|e| format!("Failed to copy the uninstaller: {e}"))?;
     }
-    let uninstall_cmd_installed = format!("\"{}\" /uninstall", dest);
+    if write_uninstall_entry(UNINSTALL_KEY, filter_release::VERSION) { Ok(()) } else { Err("Failed to register DisplayName".into()) }
+}
 
-    if !reg_add(UNINSTALL_KEY, "DisplayName", "REG_SZ", "ShalomKarr Filter") {
-        return Err("Failed to register DisplayName".into());
-    }
+/// The entry in Windows Settings. An update writes all of it, because an antivirus program may have removed it.
+fn write_uninstall_entry(key: &str, version: &str) -> bool {
+    let program = format!(r"{INSTALL_DIR}\ShalomKarrFilterSetup.exe");
+    let named = reg_add(key, "DisplayName", "REG_SZ", "ShalomKarr Filter");
     for (name, kind, value) in [
-        ("UninstallString", "REG_SZ", uninstall_cmd_installed.as_str()),
-        ("DisplayIcon", "REG_SZ", &dest),
+        ("UninstallString", "REG_SZ", format!("\"{program}\" /uninstall").as_str()),
+        ("DisplayIcon", "REG_SZ", &program),
         ("Publisher", "REG_SZ", "ShalomKarr"),
-        ("DisplayVersion", "REG_SZ", filter_release::VERSION),
+        ("DisplayVersion", "REG_SZ", version),
         ("NoModify", "REG_DWORD", "1"),
         ("NoRepair", "REG_DWORD", "1"),
     ] {
-        reg_add(UNINSTALL_KEY, name, kind, value);
+        reg_add(key, name, kind, value);
     }
-    Ok(())
+    named
 }
 
 /// An uninstall that was cut off after it deleted the services has already had the right code, and nothing is left
@@ -1587,6 +1589,16 @@ mod tests {
     fn a_running_service_is_not_stopped_and_a_missing_one_is() {
         assert!(!is_stopped("RpcSs"), "Windows cannot run without it");
         assert!(is_stopped("ContentFilterNoSuchService"));
+    }
+
+    #[test]
+    fn a_removed_entry_in_windows_settings_is_written_as_a_whole() {
+        let key = format!(r"HKCU\Software\ShalomKarrFilterTest\entry-{}", std::process::id());
+        assert!(write_uninstall_entry(&key, "1.2.3"));
+        let value = |name: &str| reg_read(&key, name).unwrap();
+        assert_eq!((value("DisplayName").as_str(), value("DisplayVersion").as_str()), ("ShalomKarr Filter", "1.2.3"));
+        assert_eq!(value("UninstallString"), r#""C:\Program Files\ShalomKarr Filter\ShalomKarrFilterSetup.exe" /uninstall"#);
+        reg_delete(&[&key]);
     }
 
     #[test]

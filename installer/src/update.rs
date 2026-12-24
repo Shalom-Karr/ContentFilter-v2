@@ -18,7 +18,7 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use windows_service::{define_windows_service, service_dispatcher};
 
 use crate::health::{self, Limits, Verdict};
-use crate::{reg_add, run_sc, set_recovery, stop_service, DATA_DIR, INSTALL_DIR, UNINSTALL_KEY};
+use crate::{run_sc, set_recovery, stop_service, DATA_DIR, INSTALL_DIR, UNINSTALL_KEY};
 
 /// Made once by setup and kept. An update that registered a program of its own to start with Windows, from the data
 /// folder, looked like malware: Microsoft Defender removed setup in the middle of one.
@@ -309,6 +309,16 @@ pub fn flush(path: &str) -> windows::core::Result<()> {
     }
 }
 
+/// An antivirus program may have removed the installed setup program. Without it there is nothing to keep for going
+/// back, no PC in that state would ever update, and its filter could not be uninstalled.
+fn put_back_missing_setup(installed: &Path, running: &Path) -> Result<(), String> {
+    let setup = installed.join("ShalomKarrFilterSetup.exe");
+    if setup.exists() {
+        return Ok(());
+    }
+    std::fs::read(running).and_then(|data| files::save(&setup, &data)).map_err(|e| format!("Setup could not be put back: {e}"))
+}
+
 /// After an Err the programs may be mixed, and the journal stays for the next start of the PC.
 fn apply(folder: &Path, journal: &mut Journal) -> Result<Outcome, String> {
     let release = match staged(folder, &journal.version, journal.old_version.as_deref(), filter_release::verify) {
@@ -318,7 +328,9 @@ fn apply(folder: &Path, journal: &mut Journal) -> Result<Outcome, String> {
     let check = |name: &str, data: &[u8]| release.as_ref().map_or(Ok(()), |release| release.check_file(name, data));
     let backup = folder.join("previous");
     let prepared = std::fs::create_dir_all(&backup)
+        .and_then(|()| std::env::current_exe())
         .map_err(|e| e.to_string())
+        .and_then(|running| put_back_missing_setup(Path::new(INSTALL_DIR), &running))
         .and_then(|()| copy_all(Path::new(INSTALL_DIR), &backup, ""))
         .and_then(|()| register_resume())
         .and_then(|()| journal.save(folder));
@@ -364,7 +376,8 @@ fn record(folder: &Path, journal: &mut Journal, result: &Path, outcome: Outcome)
 /// The result comes first: a journal that is still there after it is known to be finished.
 fn finish(folder: &Path, journal: &mut Journal, outcome: Outcome) {
     if outcome.error.is_none() {
-        reg_add(UNINSTALL_KEY, "DisplayVersion", "REG_SZ", &journal.version);
+        crate::write_uninstall_entry(UNINSTALL_KEY, &journal.version);
+        let _ = crate::create_start_menu_shortcut();
         // The extension ID can change between versions.
         crate::install_extension_policy();
     }
@@ -592,6 +605,31 @@ mod tests {
         assert!(copy_checked(&from, &to, ".new", &check).unwrap_err().contains("was changed"));
         assert_eq!(std::fs::read_to_string(to.join(format!("{}.new", FILES[1]))).unwrap(), FILES[1], "the changed file was written");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_update_works_and_brings_the_uninstaller_back_when_it_was_removed() {
+        let root = std::env::temp_dir().join(format!("filter-removed-{}", std::process::id()));
+        let (installed, backup, running) = (root.join("installed"), root.join("previous"), root.join("running.exe"));
+        for folder in [&installed, &backup] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        FILES.iter().for_each(|name| std::fs::write(installed.join(name), "old").unwrap());
+        std::fs::write(&running, "new").unwrap();
+        let setup = installed.join("ShalomKarrFilterSetup.exe");
+        put_back_missing_setup(&installed, &running).unwrap();
+        assert_eq!(std::fs::read(&setup).unwrap(), b"old", "one that is there stays");
+        std::fs::remove_file(&setup).unwrap();
+        assert!(copy_all(&installed, &backup, "").is_err());
+        put_back_missing_setup(&installed, &running).unwrap();
+        copy_all(&installed, &backup, "").unwrap();
+        assert_eq!(std::fs::read(&setup).unwrap(), b"new");
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let source = include_str!("update.rs");
+        let body = |name: &str| source.split(&format!("fn {name}(")).nth(1).unwrap().split("\n}").next().unwrap().to_string();
+        assert!(body("apply").contains("put_back_missing_setup("));
+        assert!(body("finish").contains("write_uninstall_entry(") && body("finish").contains("create_start_menu_shortcut("));
     }
 
     #[test]
