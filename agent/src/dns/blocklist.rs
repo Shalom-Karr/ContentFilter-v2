@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, BufRead};
 use std::path::Path;
 use std::sync::RwLock;
@@ -9,6 +9,7 @@ use tracing::{info, warn};
 use crate::config::FilterCategory;
 use crate::dns::{matcher, safesearch};
 
+#[derive(Default)]
 pub struct BlockedDomainCache {
     entries: RwLock<HashMap<String, (FilterCategory, Instant)>>,
     watched: RwLock<HashMap<String, Instant>>,
@@ -16,10 +17,7 @@ pub struct BlockedDomainCache {
 
 impl BlockedDomainCache {
     pub fn new() -> Self {
-        Self {
-            entries: RwLock::new(HashMap::new()),
-            watched: RwLock::default(),
-        }
+        Self::default()
     }
 
     /// Returns true if this domain was not already blocked in the last five minutes.
@@ -29,7 +27,7 @@ impl BlockedDomainCache {
         let previous = entries.insert(normalized, (category, Instant::now()));
         // Evict entries older than 5 minutes
         entries.retain(|_, (_, ts)| ts.elapsed().as_secs() < 300);
-        previous.map_or(true, |(_, ts)| ts.elapsed().as_secs() >= 300)
+        previous.is_none_or(|(_, ts)| ts.elapsed().as_secs() >= 300)
     }
 
     /// The same for a site that was let through in watch-only mode. Kept apart, so that the first real
@@ -53,8 +51,10 @@ impl BlockedDomainCache {
     }
 }
 
+#[derive(Default)]
 pub struct BlocklistManager {
-    categories: RwLock<HashMap<FilterCategory, HashSet<String>>>,
+    /// Sorted, so a site on several lists always gets the same category.
+    categories: RwLock<BTreeMap<FilterCategory, HashSet<String>>>,
     whitelist: RwLock<HashSet<String>>,
     blacklist: RwLock<HashSet<String>>,
     whitelist_only: RwLock<bool>,
@@ -95,17 +95,7 @@ impl BlocklistManager {
     }
 
     pub fn new() -> Self {
-        Self {
-            categories: RwLock::new(HashMap::new()),
-            whitelist: RwLock::new(HashSet::new()),
-            blacklist: RwLock::new(HashSet::new()),
-            whitelist_only: RwLock::new(false),
-            watch_only: RwLock::new(false),
-            server: RwLock::new(String::new()),
-            off_hours: RwLock::new(false),
-            safe_search: RwLock::new(false),
-            adult: RwLock::new(false),
-        }
+        Self::default()
     }
 
     /// Load all blocklist files from a directory.
@@ -249,7 +239,7 @@ impl BlocklistManager {
 
         let blacklist = self.blacklist.read().unwrap();
         if matcher::matches_any(domain, |d| blacklist.contains(d)) {
-            return Some(FilterCategory::Malware);
+            return Some(FilterCategory::BlockedByManager);
         }
         drop(blacklist);
 
@@ -290,7 +280,7 @@ pub fn category_filename(cat: FilterCategory) -> &'static str {
         FilterCategory::Proxy => "proxy.txt",
         FilterCategory::Dating => "dating.txt",
         FilterCategory::Chat => "chat.txt",
-        FilterCategory::OffHours | FilterCategory::NotListed => "",
+        FilterCategory::OffHours | FilterCategory::NotListed | FilterCategory::BlockedByManager => "",
     }
 }
 
@@ -321,7 +311,7 @@ fn public_blocklist_urls(cat: FilterCategory) -> Vec<&'static str> {
         ],
         FilterCategory::Dating => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/dating/domains"],
         FilterCategory::Chat => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/chat/domains"],
-        FilterCategory::OffHours | FilterCategory::NotListed => vec![],
+        FilterCategory::OffHours | FilterCategory::NotListed | FilterCategory::BlockedByManager => vec![],
     }
 }
 
@@ -452,6 +442,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn our_own_lists_leave_security_research_sites_alone() {
+        let manager = BlocklistManager::new();
+        let ours = Path::new(env!("CARGO_MANIFEST_DIR")).join("../blocklists");
+        manager.load_directory(&ours, &[FilterCategory::Adult, FilterCategory::Gambling, FilterCategory::Malware]);
+        assert!(manager.is_blocked("bet365.com").is_some());
+        for site in ["urlhaus.abuse.ch", "bazaar.abuse.ch", "any.run", "virusshare.com", "hybrid-analysis.com"] {
+            assert!(manager.is_blocked(site).is_none(), "{site}");
+        }
+    }
+
+    #[test]
     fn test_extract_domain() {
         assert_eq!(extract_domain("example.com"), "example.com");
         assert_eq!(extract_domain("0.0.0.0 example.com"), "example.com");
@@ -494,6 +495,22 @@ mod tests {
         assert!(cache.record_watched("bet.example") && !cache.record_watched("Bet.Example"));
         assert!(cache.lookup("bet.example").is_none());
         assert!(cache.record("bet.example", FilterCategory::Gambling), "the first real block is recorded");
+    }
+
+    #[test]
+    fn a_site_on_several_lists_always_has_the_same_category() {
+        use FilterCategory::*;
+        for _ in 0..20 {
+            let lists = BlocklistManager::new();
+            for category in [Streaming, Chat, Gambling, Adult, Malware, Proxy] {
+                lists.replace_category(category, ["both.example".to_string()].into());
+            }
+            assert_eq!(lists.is_blocked("www.both.example"), Some(Malware));
+            lists.replace_category(Malware, HashSet::new());
+            assert_eq!(lists.is_blocked("www.both.example"), Some(Adult));
+            lists.add_blacklist("both.example");
+            assert_eq!(lists.is_blocked("www.both.example"), Some(BlockedByManager));
+        }
     }
 
     #[test]

@@ -16,4 +16,7 @@ features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",
     "Win32_System_LibraryLoader",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Services",
+    "Win32_Security",
 ]

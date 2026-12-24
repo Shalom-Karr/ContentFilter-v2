@@ -499,7 +499,7 @@ The installer sets Chrome/Edge `ExtensionInstallForcelist` registry policy to au
    **Screenshot** → `23a-seed-blocklists.png`
 
 **Expected**:
-- Blocklist files exist (adult.txt, gambling.txt, malware.txt at minimum)
+- gambling.txt exists right after setup; the lists of the other categories in use follow within minutes
 - gambling.txt contains real gambling sites (bet365.com, draftkings.com, fanduel.com, etc.), not just generic ad/malware domains
 
 ---

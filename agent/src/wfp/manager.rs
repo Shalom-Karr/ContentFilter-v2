@@ -1,11 +1,10 @@
-use std::net::Ipv6Addr;
 use std::time::Duration;
 
 use tracing::{error, info, warn};
 use windows::core::Error;
 use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 
-use super::engine::WfpEngine;
+use super::engine::{Outbound, Remote, WfpEngine};
 use super::rules::{self, WfpAction, WfpRule};
 use crate::shared_config::SharedConfig;
 
@@ -26,13 +25,13 @@ fn remove_rules() -> Result<bool, Error> {
 }
 
 /// Installs the rules unless exactly the expected set is already in place. Returns true if it had to.
-fn ensure_rules(expected: &mut usize) -> Result<bool, Error> {
+fn ensure_rules(expected: &mut usize, allow_work_tools: bool) -> Result<bool, Error> {
     let engine = WfpEngine::open()?;
     if *expected > 0 && engine.our_filters()?.len() == *expected {
         return Ok(false);
     }
     engine.transaction_begin()?;
-    match replace_rules(&engine) {
+    match replace_rules(&engine, allow_work_tools) {
         Ok(count) => {
             engine.transaction_commit()?;
             *expected = count;
@@ -45,12 +44,12 @@ fn ensure_rules(expected: &mut usize) -> Result<bool, Error> {
     }
 }
 
-fn replace_rules(engine: &WfpEngine) -> Result<usize, Error> {
+fn replace_rules(engine: &WfpEngine, allow_work_tools: bool) -> Result<usize, Error> {
     engine.delete_all_filters()?;
     // Fails when a crashed run left the sublayer behind, which is fine.
     let _ = engine.add_sublayer("ShalomKarr Filter", 0x8000, true);
     let mut count = 0;
-    for rule in rules::default_rules() {
+    for rule in rules::default_rules(allow_work_tools) {
         count += add_rule(engine, &rule)?;
     }
     Ok(count)
@@ -64,17 +63,19 @@ fn add_rule(engine: &WfpEngine, rule: &WfpRule) -> Result<usize, Error> {
     let app = rule.app_path.as_deref().map(|path| engine.get_app_id(path)).transpose()?;
     let protocol = rule.protocol.iana_number();
 
-    let ip = rule.ip.map(|ip| (ip, 32));
-    let mut result = engine
-        .add_outbound_filter(&rule.description, action, rule.weight, ip, rule.port, protocol, app, rule.persistent)
-        .map(|_| 1);
-    if rule.ipv6 && result.is_ok() {
-        let name = format!("{} [v6]", rule.description);
-        let ip = rule.ip.filter(|ip| ip.is_loopback()).map(|_| (Ipv6Addr::LOCALHOST, 128));
-        result = engine
-            .add_outbound_filter_v6(&name, action, rule.weight, ip, rule.port, protocol, app, rule.persistent)
-            .map(|_| 2);
-    }
+    let remotes = match rule.ip {
+        Some(ip) => vec![Remote::host(ip)],
+        None => vec![Remote::AnyV4, Remote::AnyV6],
+    };
+    let add = |&remote: &Remote| {
+        let name = match remote {
+            Remote::AnyV6 => format!("{} [v6]", rule.description),
+            _ => rule.description.clone(),
+        };
+        let (weight, port, persistent) = (rule.weight, rule.port, rule.persistent);
+        engine.add_outbound(&Outbound { name: &name, action, weight, remote, port, protocol, app, persistent })
+    };
+    let result = remotes.iter().try_for_each(|remote| add(remote).map(drop)).map(|()| remotes.len());
     if let Some(blob) = app {
         unsafe { WfpEngine::free_app_id(blob) };
     }
@@ -92,12 +93,14 @@ pub fn cleanup() -> bool {
 pub async fn run(shared: &SharedConfig, shutdown: &mut tokio::sync::watch::Receiver<bool>) {
     let mut config = shared.subscribe();
     let mut expected = 0;
+    let mut allow_work_tools = false;
     let mut interval = tokio::time::interval(VERIFY_INTERVAL);
     loop {
         tokio::select! {
             _ = config.changed() => interval.reset_immediately(),
             _ = interval.tick() => {
-                if config.borrow_and_update().watch_only {
+                let wanted = config.borrow_and_update().clone();
+                if wanted.watch_only {
                     super::set_unprotected(true);
                     super::gate::open_wide();
                     expected = 0;
@@ -108,8 +111,11 @@ pub async fn run(shared: &SharedConfig, shutdown: &mut tokio::sync::watch::Recei
                     }
                     continue;
                 }
+                if std::mem::replace(&mut allow_work_tools, wanted.allow_work_tools) != wanted.allow_work_tools {
+                    expected = 0;
+                }
                 let first = expected == 0;
-                match ensure_rules(&mut expected) {
+                match ensure_rules(&mut expected, allow_work_tools) {
                     Ok(true) if first => info!(count = expected, "Firewall rules installed"),
                     Ok(true) => {
                         warn!("Firewall rules had been changed, reinstalled");
@@ -123,7 +129,7 @@ pub async fn run(shared: &SharedConfig, shutdown: &mut tokio::sync::watch::Recei
                         expected = 0;
                     }
                 }
-                if super::gate::ensure() && expected > 0 {
+                if super::gate::ensure(wanted.strict_udp) && expected > 0 {
                     super::set_unprotected(false);
                 }
             }

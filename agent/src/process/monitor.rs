@@ -16,7 +16,6 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
 };
 
-use super::hasher::FileHasher;
 use super::identity;
 use crate::config::FilterConfig;
 
@@ -58,8 +57,6 @@ const NEVER_CLOSE: &[&str] = &[
 pub struct ProcessMonitor {
     blocked_exes: RwLock<HashSet<String>>,
     blocked_paths: RwLock<Vec<String>>,
-    blocked_hashes: RwLock<HashSet<String>>,
-    hasher: FileHasher,
     seen_pids: RwLock<HashSet<u32>>,
     /// Only record programs that would be closed.
     watch_only: bool,
@@ -87,8 +84,6 @@ impl ProcessMonitor {
         Self {
             blocked_exes: RwLock::new(exes),
             blocked_paths: RwLock::new(blocked_paths),
-            blocked_hashes: RwLock::new(HashSet::new()),
-            hasher: FileHasher::new(),
             seen_pids: RwLock::new(HashSet::new()),
             watch_only: config.watch_only,
             looked_into: RwLock::new(HashMap::new()),
@@ -104,12 +99,6 @@ impl ProcessMonitor {
     pub fn add_blocked_path(&self, path: &str) {
         if let Ok(mut paths) = self.blocked_paths.write() {
             paths.push(path.to_lowercase());
-        }
-    }
-
-    pub fn add_blocked_hash(&self, hash: &str) {
-        if let Ok(mut hashes) = self.blocked_hashes.write() {
-            hashes.insert(hash.to_lowercase());
         }
     }
 
@@ -248,19 +237,6 @@ impl ProcessMonitor {
             return;
         }
 
-        // Check SHA-256 hash
-        if let Ok(hashes) = self.blocked_hashes.read() {
-            if !hashes.is_empty() {
-                if let Some(hash) = self.hasher.sha256(&full_path) {
-                    if hashes.contains(&hash) {
-                        info!("Blocked process by hash: {exe_name} hash={hash} (PID {pid})");
-                        self.kill_process(pid, &exe_name, "blocked hash");
-                        return;
-                    }
-                }
-            }
-        }
-
         debug!("Process allowed: {exe_name} (PID {pid})");
     }
 
@@ -290,7 +266,7 @@ impl ProcessMonitor {
 
         // Log to activity logger
         if let Some(logger) = crate::logging::logger() {
-            logger.log_blocked_app(exe_name, None, None, reason);
+            logger.log_blocked_app(exe_name, reason);
         }
     }
 }

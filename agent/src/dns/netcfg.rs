@@ -1,15 +1,20 @@
-use std::collections::BTreeMap;
+use std::collections::btree_map::{BTreeMap, Entry};
+use std::ffi::c_void;
 use std::net::Ipv4Addr;
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use tokio::sync::Notify;
 use tracing::{error, info, warn};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS, HANDLE};
 use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+use windows::Win32::Networking::WinSock::AF_UNSPEC;
 use windows::Win32::System::Registry::*;
+
+use crate::registry::changes;
 
 const BACKUP_PATH: &str = r"C:\ProgramData\ContentFilter\dns_backup.json";
 const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
@@ -34,6 +39,25 @@ struct Adapter {
     index: [u32; 2],
 }
 
+unsafe extern "system" fn on_interface_change(changed: *const c_void, _: *const MIB_IPINTERFACE_ROW, _: MIB_NOTIFICATION_TYPE) {
+    if let Some(changed) = (changed as *const Notify).as_ref() {
+        changed.notify_one();
+    }
+}
+
+/// Reports adapters that come and go, and changed DNS settings, for as long as the program runs.
+pub fn follow_changes(changed: &'static Notify) {
+    for family in &FAMILIES {
+        changes::follow(family.key, changed);
+    }
+    let mut handle = HANDLE::default();
+    let context = changed as *const Notify as *const c_void;
+    let result = unsafe { NotifyIpInterfaceChange(AF_UNSPEC, Some(on_interface_change), Some(context), false, &mut handle) };
+    if result.is_err() {
+        warn!(code = result.0, "New networks are only noticed every {:?}", changes::LOOK_ANYWAY);
+    }
+}
+
 /// Points every connected adapter at the filter. Cheap when nothing changed. Returns what it had to change.
 pub fn redirect_all_adapters() -> Vec<String> {
     let mut changes = Vec::new();
@@ -46,8 +70,8 @@ pub fn redirect_all_adapters() -> Vec<String> {
             // The saved file must hold the original before it is overwritten, in case we crash.
             let mut backup = saved_backup();
             let key = format!("{}/{}", family.name, adapter.id);
-            if !backup.contains_key(&key) {
-                backup.insert(key, current.clone());
+            if let Entry::Vacant(original) = backup.entry(key) {
+                original.insert(current.clone());
                 if let Err(e) = save_backup(&backup) {
                     error!(error = %e, "Failed to save original DNS");
                 }
@@ -258,6 +282,20 @@ fn write_name_server(family: &Family, id: &str, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn windows_accepts_the_request_for_network_changes() {
+        static CHANGED: Notify = Notify::const_new();
+        let mut handle = HANDLE::default();
+        let context = &CHANGED as *const Notify as *const c_void;
+        unsafe {
+            // Asks for one message right away, so no network has to change.
+            let result = NotifyIpInterfaceChange(AF_UNSPEC, Some(on_interface_change), Some(context), true, &mut handle);
+            assert!(result.is_ok());
+            tokio::time::timeout(Duration::from_secs(5), CHANGED.notified()).await.unwrap();
+            assert!(CancelMibChangeNotify2(handle).is_ok());
+        }
+    }
 
     #[test]
     fn splits_every_stored_format() {

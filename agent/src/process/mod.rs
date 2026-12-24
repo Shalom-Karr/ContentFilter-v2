@@ -1,9 +1,7 @@
 pub mod monitor;
-pub mod hasher;
 pub mod identity;
 
 pub use monitor::{running_programs, ProcessMonitor};
-pub use hasher::FileHasher;
 
 use std::sync::Arc;
 use tokio::sync::watch;

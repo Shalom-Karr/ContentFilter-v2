@@ -9,12 +9,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 use tracing::{error, info};
 
 use crate::config::FilterConfig;
 use crate::lists;
 use crate::pause::PauseManager;
+use crate::registry::changes::{LOOK_ANYWAY, SETTLE};
 use crate::shared_config::SharedConfig;
 use crate::wfp::gate;
 use blocklist::BlocklistManager;
@@ -26,7 +27,7 @@ pub use matcher::normalize_domain;
 pub use server::download_client;
 
 const LISTS_DIR: &str = r"C:\ProgramData\ContentFilter\blocklists";
-const ADAPTER_CHECK_INTERVAL: Duration = Duration::from_secs(3);
+static ADAPTERS_CHANGED: Notify = Notify::const_new();
 const SCHEDULE_CHECK_INTERVAL: Duration = Duration::from_secs(10);
 const SERVER_RETRY_DELAY: Duration = Duration::from_secs(5);
 const LIST_CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -138,6 +139,7 @@ async fn follow_schedules(shared: &SharedConfig, blocklist: &BlocklistManager, p
 /// The only code that sets DNS. Also covers networks joined later and settings changed by hand.
 async fn keep_adapters_redirected() {
     let mut first = true;
+    netcfg::follow_changes(&ADAPTERS_CHANGED);
     loop {
         let changes = netcfg::redirect_all_adapters();
         if !first {
@@ -148,7 +150,10 @@ async fn keep_adapters_redirected() {
             }
         }
         first = false;
-        tokio::time::sleep(ADAPTER_CHECK_INTERVAL).await;
+        tokio::select! {
+            _ = ADAPTERS_CHANGED.notified() => tokio::time::sleep(SETTLE).await,
+            _ = tokio::time::sleep(LOOK_ANYWAY) => {}
+        }
     }
 }
 

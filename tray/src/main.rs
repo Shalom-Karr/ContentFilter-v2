@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Services::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::PCWSTR;
+use windows::core::{HSTRING, PCWSTR};
 
 const WM_TRAY: u32 = WM_USER + 1;
 const IDM_STATUS: u32 = 1001;
@@ -190,13 +191,27 @@ fn not_running_text() -> String {
 }
 
 fn check_service(name: &str) -> bool {
-    std::process::Command::new("sc")
-        .args(["query", name])
-        .creation_flags(0x08000000)
-        .output()
-        .map(|o| {
-            let out = String::from_utf8_lossy(&o.stdout);
-            out.contains("RUNNING")
-        })
-        .unwrap_or(false)
+    let query = || unsafe {
+        let manager = OpenSCManagerW(None, None, SC_MANAGER_CONNECT)?;
+        let mut status = SERVICE_STATUS::default();
+        let result = OpenServiceW(manager, &HSTRING::from(name), SERVICE_QUERY_STATUS).and_then(|service| {
+            let result = QueryServiceStatus(service, &mut status);
+            let _ = CloseServiceHandle(service);
+            result
+        });
+        let _ = CloseServiceHandle(manager);
+        result.map(|()| status.dwCurrentState == SERVICE_RUNNING)
+    };
+    query().unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_a_running_service_from_a_missing_one() {
+        assert!(check_service("EventLog"));
+        assert!(!check_service("NoSuchServiceHere"));
+    }
 }

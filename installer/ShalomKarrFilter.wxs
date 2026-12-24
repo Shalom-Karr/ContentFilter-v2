@@ -113,13 +113,6 @@
               Name="gambling.txt"
               KeyPath="yes" />
       </Component>
-
-      <Component Id="MalwareBlocklist" Guid="E5F6A7B8-C9D0-1234-EF12-345678901234">
-        <File Id="MalwareTxt"
-              Source="malware.txt"
-              Name="malware.txt"
-              KeyPath="yes" />
-      </Component>
     </ComponentGroup>
 
     <!-- Create ProgramData directory structure -->

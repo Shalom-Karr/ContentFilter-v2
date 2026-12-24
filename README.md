@@ -12,15 +12,15 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 ## Features
 
 - **DNS Filtering** — Local resolver on 127.0.0.1:53 and [::1]:53, enforced on every connected network, with category-based blocklists; pause-aware (bypasses blocklist during PIN pause)
-- **WFP Network Blocking** — IPv4 AND IPv6 filters blocking VPN, Tor, DoH (21 provider IPs), DoT, SSH tunnels, SOCKS, HTTP/Squid proxies, Cloudflare WARP
-- **Browser Policy Enforcement** — Registry policies disable built-in DoH in Chrome, Edge, Firefox, Brave, Vivaldi, Opera, and Zen; re-enforced every 3 seconds
+- **WFP Network Blocking** — IPv4 AND IPv6 filters blocking VPN, Tor, known DoH servers, DoT, SSH tunnels, SOCKS, HTTP/Squid proxies, Cloudflare WARP
+- **Browser Policy Enforcement** — Registry policies disable built-in DoH in Chrome, Edge, Firefox, Brave, Vivaldi, Opera, and Zen; put back when they change
 - **Process Monitoring** — Closes VPN, Tor and proxy programs, and the apps blocked in the dashboard, within seconds. Recognises them by file name, the original name inside the file, the company that signed them, or install folder, so renaming is not enough
 - **Proxy Lock & Hosts Guard** — Windows ignores each user's own proxy settings, managed browsers cannot be given another proxy, and changes to the hosts file are reverted within seconds
 - **Block Page + PIN API** — Branded block page at `filter.shalomkarr.com` with PIN verification, temporary pause, and unblock request endpoints on 127.0.0.1:80
 - **TLS Block Page** — Self-signed CA with per-domain certificate generation; HTTPS-only blocked sites show a block page on 127.0.0.1:443 instead of "connection refused"
 - **PIN System** — Admin-set device PIN for temporary pause (DNS only — WFP security rules stay active); configurable max duration and permissions
 - **Tamper-Resistant Watchdog** — A second service. Each of the two starts the other again when it stops, and replaces it after a minute without a sign of life. The watchdog also puts back a changed agent program
-- **Encrypted Config** — AES-256-GCM encryption with hardware-fingerprint-derived key (PBKDF2, 600K rounds)
+- **Protected Config** — in a folder only SYSTEM can open, and encrypted by Windows (DPAPI)
 - **Config Hot-Reload** — Config changes from dashboard usually take effect within 30 seconds without service restart; watch-channel broadcasts to all subsystems
 - **Allowed Sites Only** — Optional mode that blocks all sites except those on the whitelist
 - **Watch-Only Mode** — Off by default. One switch per PC in the dashboard, for the manager only. Blocks nothing and lists what would have been blocked; the dashboard, status page and tray say the PC is not protected. Ends by itself after 10 minutes without our server
@@ -113,16 +113,16 @@ ContentFilter-v2/
 ├── Cargo.toml                          # Workspace root
 ├── README.md
 ├── blocklists/
-│   ├── adult.txt                       # Sample adult content blocklist
-│   ├── gambling.txt                    # Sample gambling blocklist
-│   └── malware.txt                     # Sample malware blocklist
+│   ├── adult.txt                       # Our own additions to the published adult list
+│   └── gambling.txt                    # Same for gambling; setup also installs it until the full list arrives
 ├── agent/
 │   ├── Cargo.toml                      # Agent binary crate
 │   └── src/
 │       ├── main.rs                     # Windows service entry point
 │       ├── lib.rs                      # Module declarations
 │       ├── config/
-│       │   └── mod.rs                  # FilterConfig, encryption, hardware fingerprint
+│       │   └── mod.rs                  # FilterConfig, hardware fingerprint
+│       ├── secret.rs                   # Files encrypted by Windows for SYSTEM
 │       ├── shared_config.rs            # watch::channel-based config broadcaster
 │       ├── dns/
 │       │   ├── mod.rs                  # DNS subsystem entry point
@@ -138,7 +138,7 @@ ContentFilter-v2/
 │       ├── process/
 │       │   ├── mod.rs                  # Process monitor entry point
 │       │   ├── monitor.rs              # Process polling + kill logic
-│       │   └── hasher.rs               # SHA-256 file hashing with cache
+│       │   └── identity.rs             # Original name, maker, and Tor by its contents
 │       ├── report.rs                   # Problem reports: checks the form, removes personal details
 │       ├── registry/
 │       │   ├── mod.rs                  # Registry guard entry point
@@ -146,6 +146,7 @@ ContentFilter-v2/
 │       ├── blockpage/
 │       │   ├── mod.rs                  # Block page server entry point
 │       │   ├── server.rs               # HTTP server on 127.0.0.1:80
+│       │   ├── ca_store.rs             # Our certificate in the PC's list of trusted roots
 │       │   ├── tls.rs                  # TLS block page on :443 with per-domain certs
 │       │   └── page.html               # Branded block page (embedded)
 │       ├── heartbeat/

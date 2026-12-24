@@ -8,7 +8,7 @@ A complete technical reference for every component, protocol, and security layer
 
 ShalomKarr Filter is a multi-layer Windows content filter that blocks unwanted internet access at every level of the network stack, resists tampering, and is managed remotely via a web dashboard.
 
-It was built from scratch in Rust and TypeScript, designed to avoid the weaknesses common in .NET-based content filters (trivially decompilable, LSP-dependent, heavy runtime).
+It was built from scratch in Rust and TypeScript, so its Windows programs need no runtime.
 
 **Components:**
 
@@ -29,7 +29,7 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
 - **Rate limiting** — 5 attempts per 15-min window, 30-min lockout (per IP+email)
 - **Row-level security** — users see only their own devices/logs; admins see all
 - **PBKDF2-SHA256** — 100K iterations for password hashing
-- **Encrypted config** — AES-256-GCM with hardware-fingerprint-derived key on device
+- **Encrypted config** — by Windows (DPAPI), for the SYSTEM account
 - **Email notifications** — account approval/denial, device enrollment, password reset via Resend
 - **Service ACL hardening** — only SYSTEM can stop, change or delete the services
 
@@ -82,7 +82,7 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
  | - SOCKS / Tor     |  | - proxifier.exe   |  | Reverts changes   |
  | - Proxy ports     |  | - cloudflared.exe |  | within 3 seconds  |
  | Auto-repairs      |  | - ... 12+ apps    |  |                   |
- | every 5 minutes   |  | Checks every 2s   |  |                   |
+ | every 15 seconds  |  | Checks every 2s   |  |                   |
  +-------------------+  +-------------------+  +-------------------+
 
  +-------------------+          +-------------------+
@@ -92,7 +92,7 @@ It was built from scratch in Rust and TypeScript, designed to avoid the weakness
  |  (named event)    |          |  (named event)     |
  +--------+----------+          +-------------------+
           |
-          v (every 2 min config / 15 min logs)
+          v (every 30 s config / 60 s logs)
  +--------+----------+
  |   Backend API     |
  |   Config sync     |
@@ -130,16 +130,9 @@ DNS messages follow RFC 1035. Our parser handles:
 
 ### Blocklist manager
 
-Domains are stored in `HashSet<String>` collections, one per category:
+Domains are stored in `HashSet<String>` collections, one per category. A site on several lists is always reported under the first of these: Malware, Adult, Gambling, Drugs, Violence, Proxy, Dating, Chat, SocialMedia, Gaming, Streaming. Malware leads because the public adult, gambling and social media lists repeat the whole malware list. The order is that of `FilterCategory` in `agent/src/config/mod.rs`.
 
-```
-Adult       → HashSet { "example-adult.com", "another.com", ... }
-Gambling    → HashSet { "example-gambling.com", ... }
-Malware     → HashSet { "malware-domain.com", ... }
-SocialMedia → HashSet { ... }
-Gaming      → HashSet { ... }
-Custom      → HashSet { ... }
-```
+Three more reasons are not lists: `BlockedByManager` (the manager's own blocked sites), `OffHours` (no-internet hours) and `NotListed` ("Allowed sites only").
 
 **Public blocklists:** Until signed lists are published (see [Category lists](#category-lists)), the agent downloads blocklists from public sources:
 - **Steven Black hosts** — unified hosts, porn, gambling, social media variants
@@ -207,7 +200,7 @@ Off unless the dashboard turns it on (`inspect_https`). `agent/src/inspect` runs
 - **Site blocking still applies**, because the proxy looks names up through the DNS filter and its own traffic passes the same firewall rules.
 - **Limits:** programs that ignore the browser policies get site blocking only. Pages use HTTP/1.1. A site that sends video under another content type is not recognised.
 
-Page content is neither stored nor logged.
+Page content is neither stored nor logged. The certificates of the 1000 sites used last are kept in memory.
 
 ### Category lists
 
@@ -215,7 +208,7 @@ The agent takes the lists from our signed channel: `lists.json` (version, and SH
 
 To publish new lists:
 
-1. `cargo run --release -p content-filter-agent --example build_lists <new folder>` collects them from the sources below. It stops if a list is suspiciously short; compare the counts it prints with last time.
+1. `cargo run --release -p content-filter-agent --example build_lists <new folder>` collects them from the sources below and adds our own few sites from `blocklists/`. It stops if a list is suspiciously short; compare the counts it prints with last time.
 2. `release-sign lists <key file> <folder> <year.month.day>`
 3. Upload every `.txt` file, `lists.json` and `lists.json.sig` to the latest GitHub release. Every later release needs them too, because PCs read from the latest one.
 
@@ -236,7 +229,7 @@ WFP (Windows Filtering Platform) is a kernel-integrated firewall framework built
 
 ### Our WFP sublayer
 
-We create a persistent sublayer with a fixed GUID and weight `0x0F00`. All our filter rules live in this sublayer. The sublayer persists across service restarts.
+We create a persistent sublayer with a fixed GUID and weight `0x8000`. All our filter rules live in this sublayer. The sublayer persists across service restarts.
 
 ### Default rules
 
@@ -247,13 +240,7 @@ Installed atomically in a WFP transaction on startup:
 | Permit DNS to the filter | 53 UDP/TCP, loopback | **PERMIT** (weight 15) | Let programs reach our resolver |
 | Permit own process DNS | 53 UDP/TCP | **PERMIT** (weight 15) | Let our agent forward DNS queries |
 | Block all DNS | 53 UDP/TCP | BLOCK | Prevent direct DNS to external resolvers |
-| Block DoH (8.8.8.8) | 443 TCP | BLOCK | Google DNS over HTTPS |
-| Block DoH (8.8.4.4) | 443 TCP | BLOCK | Google DNS over HTTPS |
-| Block DoH (1.1.1.1) | 443 TCP | BLOCK | Cloudflare DNS over HTTPS |
-| Block DoH (1.0.0.1) | 443 TCP | BLOCK | Cloudflare DNS over HTTPS |
-| Block DoH (9.9.9.9) | 443 TCP | BLOCK | Quad9 DNS over HTTPS |
-| Block DoH (208.67.222.222) | 443 TCP | BLOCK | OpenDNS over HTTPS |
-| Block DoH (208.67.220.220) | 443 TCP | BLOCK | OpenDNS over HTTPS |
+| Block DoH, one rule per address | 443 TCP | BLOCK | Encrypted DNS servers of 11 providers, IPv4 and IPv6 (`DOH_SERVERS` in `rules.rs`) |
 | Block DoT | 853 TCP | BLOCK | DNS over TLS |
 | Block OpenVPN | 1194 UDP/TCP | BLOCK | OpenVPN protocol |
 | Block WireGuard | 51820 UDP | BLOCK | WireGuard protocol |
@@ -261,7 +248,23 @@ Installed atomically in a WFP transaction on startup:
 | Block PPTP | 1723 TCP | BLOCK | PPTP VPN |
 | Block IKEv2 | 500, 4500 UDP | BLOCK | IPsec/IKEv2 VPN |
 | Block SOCKS | 1080 TCP | BLOCK | SOCKS proxy |
-| Block Tor | 9050 TCP | BLOCK | Tor SOCKS proxy |
+| Block Tor | 9050, 9150 TCP | BLOCK | Tor SOCKS proxy |
+| Block SSH | 22 TCP | BLOCK | SSH tunnels |
+| Block WARP | 2408 UDP | BLOCK | Cloudflare WARP |
+| Block web proxies | 8080, 3128 TCP | BLOCK | HTTP and Squid proxies |
+
+**`allow_work_tools`** (off unless the server sends it) leaves out the rules for SSH (22), IKEv2 (500, 4500) and L2TP (1701), for git over SSH and a VPN from work. The other rules stay, and connections still only go to addresses our DNS server handed out. The price: with SSH or such a VPN, a person who has a server elsewhere can go around the filter. Use it for someone who needs these tools for work, not for a child.
+
+### What the list of encrypted DNS addresses adds
+
+While the agent runs, the list adds little. Programs can only connect to addresses our DNS server handed out (next section), and it does not hand out names on the Proxy list (when that category is on) or on the built-in list of encrypted DNS names. The list matters in two cases:
+
+- **The agent is not running.** The limit on addresses ends with it, but these rules stay. Encrypted DNS servers that are not on the list can then be reached.
+- **Someone points an ordinary name at such a server.** Our DNS server would hand out the address, and this block still wins.
+
+It covers TCP only. HTTP/3 to these servers uses UDP 443, which only the limit on addresses stops.
+
+The list is part of the program, so it changes only with an update. Before a release, run `cargo test -p content-filter-agent -- --ignored encrypted_dns_addresses`. It looks up each provider and names any address that is missing. NextDNS answers with a different server in each place, so only its shared addresses are listed.
 
 ### Connections only to addresses from our DNS
 
@@ -275,8 +278,10 @@ When a site becomes blocked or a pause ends, addresses used only by blocked site
 Limits:
 
 - A blocked site that shares an address with an allowed site in use can still be reached by a program that skips DNS. Separating them needs a signed kernel driver.
-- UDP on other ports is not limited, because calls in Zoom, Teams and browsers use it by address. A VPN that only uses UDP on an unusual port is not stopped by this.
+- UDP on other ports is not limited, because calls in Zoom, Teams and browsers and many games use it by address. A VPN that only uses UDP on an unusual port is not stopped by this, unless its program is known (Layer 3) or `strict_udp` is on.
 - Programs that connect to built-in addresses without DNS stop working. Telegram Desktop is a likely example; not tested.
+
+**`strict_udp`** (off unless the server sends it) limits UDP on every port the same way. DNS, the local network and getting an address from the router keep working. Calls by address stop, or fall back to TCP if the program can, and many online games stop. It is meant for a PC where a VPN of this kind was found. Known VPN ports are blocked either way.
 
 ### Persistence and auto-repair
 
@@ -290,6 +295,35 @@ Limits:
 
 All WFP API calls (`FwpmEngineOpen0`, `FwpmFilterAdd0`, etc.) are wrapped in safe Rust abstractions using the `windows` crate. Error codes are converted to `Result<_, windows::core::Error>`. The engine handle is closed on `Drop`.
 
+### What still looks at fixed times, and why
+
+| What | How often | Why not a message from Windows |
+|---|---|---|
+| Firewall rules | 15 seconds | `FwpmFilterSubscribeChanges0` exists, but it would also report every address the agent itself permits, many a minute. Only an administrator can change the rules, and it can only be tested by changing a PC's firewall |
+| Running programs | 2 seconds | Without polling this needs either a signed kernel driver or event tracing, which an administrator can stop without a trace. Reading the list of programs is quick, and each program is examined only once |
+| Hosts file | 3 seconds | One small file. Reading it costs less than watching the folder |
+| Browser proxy policies | 10 seconds | Part of the loop that also follows pauses and the list of banks |
+
+---
+
+## Windows commands that are still used
+
+Most work goes through the Windows API. These places still start a Windows program, on purpose:
+
+| Program | Where | Why it stays |
+|---|---|---|
+| `netsh` | `agent/src/dns/netcfg.rs`: DNS servers of an adapter | The API for this (`SetInterfaceDnsSettings`) needs Windows 10 version 2004 or newer. This way is tested in the VM, and a mistake cuts the PC's internet |
+| `ipconfig /flushdns` | `agent/src/dns/netcfg.rs` | Windows has no documented API for it |
+| `ipconfig` | `agent/src/console.rs` | Its text is what the manager wants to read |
+| `shutdown` | `agent/src/console.rs`: restart from the dashboard | It shows the notice and counts down. Only testable by restarting a PC |
+| `sc` | Setup: create, start, stop, delete and query services, and set recovery | Updates and going back to the old version depend on it. Tested in the VM |
+| `icacls` | Setup: permissions of the data folder | It resets a whole folder that another user may have prepared. The agent's own lock (`agent/src/lockdown.rs`) uses the API |
+| `reg` | Setup: uninstall entry, tray start, browser policies | Can only be tested by changing a PC's registry, and would gain nothing |
+| `dism` | Setup: Windows features | The API is a separate library that is loaded at run time, for no gain |
+| `taskkill` | Setup: the tray, and a service that does not stop by itself | Only used after a normal stop failed, or for the tray |
+| `cmd` | Setup: deletes the install folder after setup has closed. Tray: opens a web page | A program cannot delete itself. Opening a page has no risk |
+| `icacls` | `release-sign`: the private key file | Runs only on the PC where releases are signed |
+
 ---
 
 ## Layer 3: Process Monitoring
@@ -302,7 +336,9 @@ Detects and kills applications that could be used to bypass the filter.
 2. For each running process, check against the blocked app list:
    - **Name match** (case-insensitive): e.g., `tor.exe`
    - **Path match**: e.g., contains `\Tor Browser\`
-   - **SHA-256 hash match**: catches renamed executables
+   - **Original name**: the name the maker put inside the file, so renaming `openvpn.exe` does not help
+   - **Maker**: part of the company name in the file's signature, for example `Psiphon`
+   - **Contents**: Tor and its helpers are recognised by a text inside the file
 3. If matched: `TerminateProcess` immediately
 4. Log the blocked launch (app name, process name, PID, path, reason)
 
@@ -323,10 +359,6 @@ Detects and kills applications that could be used to bypass the filter.
 | Stubby | `stubby.exe` | DNS-over-TLS client |
 | Cloudflared | `cloudflared.exe` | Cloudflare DNS tunnel |
 
-### File hashing
-
-The `AppHasher` computes SHA-256 of executable files using the `sha2` crate. Hashes are cached in a `HashMap<PathBuf, String>` and invalidated if the file's modification time changes. This catches renamed executables — if someone renames `tor.exe` to `browser.exe`, the hash still matches.
-
 ---
 
 ## Layer 4: Registry & Hosts Guard
@@ -344,8 +376,8 @@ Prevents bypassing the filter by changing system network settings.
 ### How it works
 
 1. **On startup**, capture known-good values for all monitored settings
-2. **Every 3 seconds**, poll and compare current values against baseline
-3. **If changed:** revert immediately by writing the known-good values back
+2. **When something under `HKLM\SOFTWARE\Policies` changes**, Windows tells the agent, which compares the browser policies a second later. It also looks every 15 seconds by itself. The hosts file is read every 3 seconds
+3. **If changed:** revert immediately by writing the known-good values back. Values that are already right are not written or logged
 4. **Hosts file:** stored as a SHA-256 hash + content backup in memory; if the hash changes, the file is overwritten with the backup
 5. **Proxy settings** are policies written every 10 seconds, so there is nothing per user to watch. A PC that needs a proxy to reach the internet must have it set for the whole PC by an administrator. Uninstalling removes the policies
 
@@ -355,7 +387,7 @@ The watchdog also puts back the hosts file, on its own. It does not watch the re
 
 The agent's `dns::netcfg` module handles Windows adapter DNS:
 
-1. **Every 3 seconds** it checks that every connected adapter uses the filter for IPv4 and IPv6, and corrects any that does not. This covers networks joined later and settings changed by hand. No other component sets DNS.
+1. **When an adapter or a DNS setting changes**, Windows tells the agent (`NotifyIpInterfaceChange` and `RegNotifyChangeKeyValue`), and a second later, or every 15 seconds in any case, it checks that every connected adapter uses the filter for IPv4 and IPv6, and corrects any that does not. This covers networks joined later and settings changed by hand. No other component sets DNS.
 2. **Before the first change** to an adapter, its original setting is saved to `C:\ProgramData\ContentFilter\dns_backup.json`
 3. **When the service stops**, adapters keep pointing at the filter. Without it running there is no DNS, so the PC has no internet rather than an unfiltered one
 4. **On uninstall:** every adapter that points at the filter gets its original setting back, or automatic DNS if none was saved. Adapters that are unplugged are restored too.
@@ -375,7 +407,7 @@ When a domain is blocked, the DNS resolver returns `127.0.0.1`. The browser then
 - Returns a branded page with:
   - Shield icon and "Access Blocked" header
   - The blocked domain name
-  - The category (Adult, Gambling, Malware, etc.)
+  - The category (Adult, Gambling, Malware, etc.), or "Blocked by the manager"
   - A timestamp
   - A **Request Unblock** link pointing to `filter.shalomkarr.com/request-unblock?domain=...`
   - A **Report a problem** form
@@ -397,10 +429,20 @@ The page uses `@media (prefers-color-scheme: dark)` CSS to automatically switch 
 
 HTTPS-only sites would show "connection refused" instead of a block page because the HTTP server on :80 can't serve HTTPS. The TLS block page solves this:
 
-1. **Self-signed CA** — On first run, generates a CA certificate ("ShalomKarr Filter CA") and installs it in the Windows Trusted Root store via `certutil -addstore Root`
+1. **Self-signed CA** — On first run, generates a CA certificate ("ShalomKarr Filter CA") and adds it to the PC's list of trusted roots (`agent/src/blockpage/ca_store.rs`)
 2. **Per-domain certs** — When a TLS connection arrives on 127.0.0.1:443, the server peeks at the ClientHello to extract the SNI (Server Name Indication) domain, then generates a certificate for that domain signed by the CA
 3. **Block page over HTTPS** — Serves the same styled block page with category label over the TLS connection
-4. **CA persistence** — CA cert and key are stored at `C:\ProgramData\ContentFilter\ca.crt` and `ca.key`, reused across service restarts
+4. **CA persistence** — CA cert and key are stored at `C:\ProgramData\ContentFilter\ca.crt` and `ca-key.dat`, reused across service restarts. Each start puts the certificate back in the list of trusted roots if it is missing
+5. **Period** — From 2026-01-01 until 10 years after it was made. In the last year, or if it was made before version 0.5.0 (valid from 1975 to 4096), it is made again with the same key. Browsers then accept our pages by the old and by the new certificate, so nothing breaks while they are open
+
+What the certificate may sign:
+
+- **Limited:** only certificates for websites (`serverAuth`), and no further authorities (path length 0). A stolen key cannot sign programs that Windows would trust.
+- **Not limited to certain sites** (name constraints). The block page needs a certificate for any site that may be blocked, and web page checking needs one for almost every site. A list of allowed names would break both. A list of excluded names would only cover the built-in private sites, because the bank list and the manager's own private sites change all the time, and those sites would lose their block page when a manager blocks them. The key is different on every PC, so a stolen one is of use against that PC only.
+
+Who can read the key: SYSTEM only, like everything in the data folder, plus administrators from setup until the first lock and after an accepted uninstall code. The file is also encrypted by Windows for SYSTEM, with the limits described under [Who can read it](#who-can-read-it). Versions before 0.5.0 kept it unencrypted in `ca.key`, which is removed 150 seconds after a start, like the old settings file.
+
+The key is made at the first start and not at the first blocked page. Firefox reads the list of trusted roots when it starts, and other open browsers may not notice a new entry at once either. A certificate made at the moment of a block could then show an error instead of the block page until the browser is restarted.
 
 This means `https://blocked-site.com` shows a proper block page with the correct domain and category, not a browser error.
 
@@ -443,7 +485,7 @@ Each service gives a sign of life every 5 seconds through a Windows event, and c
 |----------|-------|----------|
 | Runtime | tokio (async) | std threads (no runtime) |
 | Dependencies | Many (DNS, WFP, SQLite, crypto) | Minimal (Win32 API, sha2) |
-| Binary size | ~5-8 MB | ~1-2 MB |
+| Binary size | 11.3 MB | 0.6 MB |
 | Attack surface | Larger | Minimal |
 
 The watchdog is intentionally minimal. Even if an attacker finds a way to crash the agent (through a malformed DNS packet, for example), the watchdog has almost no attack surface and will start the agent again.
@@ -480,7 +522,7 @@ The agent and the watchdog each revert changes to the hosts file. DNS and proxy 
 
 ### Config file
 
-Stored at `C:\ProgramData\ContentFilter\config.enc`.
+Stored at `C:\ProgramData\ContentFilter\config.dat`.
 
 **Contents (before encryption):**
 
@@ -501,20 +543,19 @@ Stored at `C:\ProgramData\ContentFilter\config.enc`.
 }
 ```
 
-### Encryption scheme
+### Who can read it
 
-1. **Hardware fingerprint** = SHA-256 of (CPU ProcessorId + disk SerialNumber + motherboard SerialNumber), collected via WMI
-2. **Key derivation** = PBKDF2-SHA256(fingerprint, SHA-256(app-salt + fingerprint), 600,000 iterations) → 256-bit key
-3. **Encryption** = AES-256-GCM (authenticated encryption)
-4. **File format** = `[12-byte nonce][ciphertext + 16-byte auth tag]`
+What protects the file is the folder: only SYSTEM may open it (see Service hardening). An administrator who takes ownership, or runs a program as SYSTEM, can read everything in it.
 
-This means the config can only be decrypted on the same hardware. Copying the file to another machine won't work.
+The file is also encrypted by Windows (DPAPI) for the SYSTEM account of this PC (`agent/src/secret.rs`). That helps only when the file leaves the folder, for example in a backup. It is no protection against someone who has the whole disk, because Windows keeps its keys there too, unless the disk is encrypted with BitLocker.
+
+Versions before 0.5.0 wrote `config.enc`, encrypted with a key made from the serial numbers of the processor, disk and mainboard. Any program can read those, so that added nothing once the file was out of the folder. The agent still reads such a file and writes the new one at once. The previous version knows only the old file, so the agent removes it only when no update can still be undone: at least 150 seconds after a start, and never while an update is unfinished.
 
 ### Plaintext fallback
 
 The installer writes `config.json` (plaintext) to the install directory. On first boot, the agent:
-1. Tries to load `config.enc` (encrypted config)
-2. If missing, tries `config.json` (plaintext from installer)
+1. Tries to load `config.enc`, then `config.dat` (encrypted config)
+2. If both are missing, tries `config.json` (plaintext from installer)
 3. Parses the JSON, encrypts it via `save()`, and deletes the plaintext file
 
 This bridges the gap between installer (writes plaintext) and agent (reads encrypted).
@@ -574,7 +615,7 @@ An optional per-device mode where **all** domains are blocked by default, and on
 Native Win32 GUI built in Rust using the `windows` crate (0.58). Statically linked CRT (no VC++ runtime dependency). Three-screen flow:
 
 1. **Key entry screen** — auto-focused text field for 32-character hex activation key; supports keyboard input and `/KEY=` command-line pre-fill
-2. **Progress screen** — validates key format, calls activation API, installs services, seeds blocklists
+2. **Progress screen** — validates key format, calls activation API, installs services, writes a first gambling list
 3. **Done screen** — shows success with link to `filter.shalomkarr.com/account`
 
 ### Activation key flow
@@ -606,7 +647,7 @@ The activation key is single-use — once consumed, it's set to NULL in the data
 1. **Create install directory** — `C:\Program Files\ShalomKarr Filter\`
 2. **Write config** — `config.json` with device_id, account_id, device_token, api_endpoint
 3. **Download programs** — agent, watchdog and tray from the latest GitHub release, checked against the signed `update.json`, into the install directory
-4. **Seed blocklists** — Writes curated blocklist files (adult.txt, gambling.txt, malware.txt) from embedded data to `C:\ProgramData\ContentFilter\blocklists\`
+4. **First gambling list** — Writes the 10 sites of `blocklists/gambling.txt` to `C:\ProgramData\ContentFilter\blocklists\`. It matters only until the agent has downloaded the full lists, or while it cannot. The DNS server the agent asks (1.1.1.3) already blocks adult and malware sites, but not gambling
 5. **Install services** — `sc.exe create` for both services as LocalSystem, auto-start
 6. **Start services** — `sc.exe start` for both
 7. **Register uninstaller** — Writes to `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter` for Add/Remove Programs
@@ -811,14 +852,13 @@ rate_limits         (key TEXT PK, attempts, first_attempt, last_attempt, locked_
 
 ### Local storage
 
-SQLite database at `C:\ProgramData\ContentFilter\logs.db` with six tables:
+SQLite database at `C:\ProgramData\ContentFilter\logs.db` with five tables:
 
 | Table | Columns | What it logs |
 |-------|---------|-------------|
-| `dns_queries` | timestamp, domain, category, action (blocked/allowed), source_app | Every DNS lookup |
-| `blocked_connections` | timestamp, ip, port, protocol, app_path, rule_id | WFP-blocked connections |
-| `blocked_apps` | timestamp, process_name, process_path, matched_rule, reason | Killed processes |
-| `bypass_attempts` | timestamp, attempt_type, details | Detected tamper attempts |
+| `dns_queries` | timestamp, domain, query_type, result (the category), blocked | Blocked sites, once in five minutes each |
+| `blocked_apps` | timestamp, exe_name, reason | Closed programs. `exe_path` and `sha256` exist but stay empty |
+| `bypass_attempts` | timestamp, attempt_type, details, reverted | Detected tamper attempts |
 | `service_events` | timestamp, event_type, message | Service start/stop/errors |
 | `reports` | id, created_at, kind, domain, message, version | Problem reports that are not sent yet, at most 20 |
 
@@ -949,7 +989,7 @@ node --test extension/crx.test.js extension/extension.test.js
 
 - **Chromium browsers:** `<extension ID>;https://filter.shalomkarr.com/updates.xml` in the first free number under `HKLM\SOFTWARE\Policies\<browser>\ExtensionInstallForcelist`, where `<browser>` is `Google\Chrome`, `Microsoft\Edge`, `BraveSoftware\Brave`, `Vivaldi` or `Opera Software\Opera`
 - **Firefox and Zen:** our entry (`shalomkarr-filter@shalomkarr.com`) in the `ExtensionSettings` JSON under `Policies\Mozilla\Firefox` and `Policies\Zen\Zen`
-- **Encrypted DNS** is turned off in all of them. The agent checks this every 3 seconds
+- **Encrypted DNS** is turned off in all of them. The agent puts it back when it changes
 
 Entries of other products stay. Setup and updates replace an entry that has our old ID (before 0.5.0), and uninstall removes both.
 
@@ -987,21 +1027,21 @@ The installer disables Windows features that provide isolated network stacks cap
 
 ---
 
-## Advantages Over .NET-Based Filters
+## Summary
 
-| Feature | Typical .NET Filter | ShalomKarr Filter |
-|---------|---------------------|-------------------|
-| **Language** | C# (trivially decompilable with ILSpy/dnSpy) | Rust (compiled to native code, hard to reverse-engineer) |
-| **Network filtering** | WFP + LSP (LSP is deprecated since Vista, unreliable) | WFP only (modern, kernel-integrated, reliable, IPv4+IPv6) |
-| **DNS bypass protection** | Limited | Blocks DoH (21 providers), DoT, browser policies enforced, all external DNS |
-| **VPN blocking** | Varies | Blocks OpenVPN, WireGuard, L2TP, PPTP, IKEv2, SSH, SOCKS, WARP, Tor |
-| **Self-healing** | Basic watchdog | Two services that restart each other when stopped or hung + WFP auto-repair + registry revert |
-| **File integrity** | Rare | Agent program compared every 30 seconds and put back if changed |
-| **Config encryption** | Varies | AES-256-GCM with hardware-bound key (PBKDF2, 600K rounds on device) |
-| **Block page** | Basic | Branded (filter.shalomkarr.com) with dark mode + PIN API |
-| **Backend** | Proprietary | Open source Cloudflare Workers API with D1 database |
-| **Source code** | Closed source | Open source (MIT license) |
-| **Binary size** | ~10 MB installer + .NET runtime | ~7 MB standalone (no runtime needed) |
-| **Memory footprint** | ~50-100 MB (.NET GC) | ~2-5 MB (no garbage collector) |
-| **Installer** | Commercial packaging | Native Win32 GUI EXE (ShalomKarrFilterSetup.exe) |
-| **Cost** | Subscription | Free (Cloudflare free tier) |
+Each line can be checked in the code. Other filters were not measured, so there is no comparison with them.
+
+| Subject | What this filter does | Where |
+|---|---|---|
+| **Language** | Rust, compiled to native programs. No runtime to install | `agent/`, `watchdog/`, `installer/`, `tray/` |
+| **Network filtering** | Windows Filtering Platform, IPv4 and IPv6 | `agent/src/wfp/` |
+| **Encrypted DNS** | Known servers blocked by name (Proxy list) and by address (11 providers), DNS over TLS by port, and turned off in browsers by policy | `agent/src/wfp/rules.rs`, `agent/src/registry/` |
+| **VPN and proxy ports** | OpenVPN, WireGuard, L2TP, PPTP, IKEv2, SSH, SOCKS, WARP, Tor. `allow_work_tools` opens SSH, L2TP and IKEv2 | `agent/src/wfp/rules.rs` |
+| **Repair** | Agent and watchdog restart each other. Firewall rules, DNS settings, browser policies and the hosts file are put back | `watchdog/`, `agent/src/wfp/manager.rs`, `agent/src/registry/` |
+| **Agent program** | The watchdog compares its SHA-256 every 30 seconds and puts a changed or removed program back | `watchdog/src/file_integrity.rs` |
+| **Settings file** | In a folder only SYSTEM can open, and encrypted by Windows | `agent/src/secret.rs`, `agent/src/lockdown.rs` |
+| **Block page** | On the PC itself, with dark mode and pausing by PIN | `agent/src/blockpage/` |
+| **Server** | Cloudflare Workers and D1. The source is in this repository | `workers/` |
+| **Size** | Agent 11.3 MB, watchdog 0.6 MB, tray 0.3 MB, setup 5.5 MB (build of 2026-12-23) | |
+
+Memory use has not been measured.

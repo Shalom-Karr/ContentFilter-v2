@@ -153,6 +153,11 @@ async fn follow(shared: &SharedConfig) {
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
     report_last_outcome();
+    // The previous version can only read the old files, and setup may still put it back.
+    if !is_unfinished() {
+        crate::config::FilterConfig::remove_old_file();
+        crate::blockpage::tls::remove_old_key();
+    }
     loop {
         let asked = tokio::select! {
             _ = tokio::time::sleep_until(next) => false,

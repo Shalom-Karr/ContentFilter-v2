@@ -26,44 +26,44 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 
 | # | Issue | Status |
 |---|---|---|
-| D1 | Token in localStorage; awaiting.html logout did not clear it | DOING (agent a02ecb50) |
-| D2 | Inline `<script>`, `document.write`, inline on* handlers (breaks a strict CSP) | DOING (agent a02ecb50) |
-| D3 | Two login UIs (login.html, account.html) | DOING (agent a02ecb50) |
-| D4 | "Resend code" said "Code sent!" even on failure | DONE 767ee5c (account.html) / DOING login.html (agent a02ecb50) |
-| D5 | Toasts "Partner denyd" / "suspendd" | DOING (agent a02ecb50) |
-| D6 | PIN toggles "whitelist"/"uninstall" did nothing | DONE 9acba5f server-side (only `pause` kept); DOING remove from UI |
-| D7 | Work-tools and strict-UDP switches need a UI | DOING (agent a02ecb50) |
+| D1 | Token in localStorage; awaiting.html logout did not clear it | DONE 264160d |
+| D2 | Inline `<script>`, `document.write`, inline on* handlers (breaks a strict CSP) | DONE 264160d |
+| D3 | Two login UIs (login.html, account.html) | DONE 264160d |
+| D4 | "Resend code" said "Code sent!" even on failure | DONE 767ee5c (account.html), 264160d (login.html) |
+| D5 | Toasts "Partner denyd" / "suspendd" | DONE 264160d |
+| D6 | PIN toggles "whitelist"/"uninstall" did nothing | DONE 9acba5f server-side (only `pause` kept), 2dd03c0 in the UI |
+| D7 | Work-tools and strict-UDP switches need a UI | DONE 264160d |
 
 ## Agent / PC
 
 | # | Issue | Status |
 |---|---|---|
-| A1 | Admin could stop/disable/delete the services | DOING. sc stop/disable/delete/sdset all denied and killed processes recover (PROOF Run F). NOT yet PROTECTED: `takeown` on the data folder succeeded and the follow-through (grant+read+delete, program folder, registry keys, simultaneous/repeated kills, recovery timing, filtering-after-recovery) is untested. Real fix is DPAPI-SYSTEM config/key encryption (cleanup branch, merging) plus deny PROCESS_TERMINATE to Administrators; then rerun the hard admin.ps1 |
-| A2 | Integrity check only logged a changed binary | DOING (commit 5c13482 in worktree ae79abd9, not yet merged/pushed) |
-| A3 | Heartbeat manual-reset events never reset | DOING (commit 5c13482 in worktree ae79abd9, not yet merged/pushed) |
-| A4 | No rollback if power is lost mid-update | DOING (agent ae79abd9) |
-| A5 | Config key derived from readable serials | DOING (agent ade16f8b, DPAPI) |
-| A6 | Everything polled where Windows has change notifications | DOING (agent ade16f8b) |
-| A7 | UDP open on ports other than 443 | DOING (agent ade16f8b, opt-in strict_udp) |
-| A8 | SSH/IKEv2/L2TP blocked for everyone, no work-tools switch | DOING (agent ade16f8b, allow_work_tools) |
-| A9 | Seed malware list blocked security-research sites | DOING (agent ade16f8b) |
+| A1 | Admin could stop/disable/delete the services | DOING. sc stop/disable/delete/sdset all denied and killed processes recover (PROOF Run F). NOT yet PROTECTED: `takeown` on the data folder succeeded and the follow-through (grant+read+delete, program folder, registry keys, simultaneous/repeated kills, recovery timing, filtering-after-recovery) is untested. Encrypting the config and key for SYSTEM does not close this, because an administrator can run as SYSTEM. Next: rerun the harder admin.ps1 and record each gap |
+| A2 | Integrity check only logged a changed binary | DOING. Merged, unit tests only. Not run in the VM yet (5c13482) |
+| A3 | Heartbeat manual-reset events never reset | DOING. Merged, unit tests only. Not run in the VM yet (5c13482) |
+| A4 | No rollback if power is lost mid-update | DOING. Merged, unit tests only. Not run in the VM yet (8aaeda7) |
+| A5 | Config key derived from readable serials | DOING. Merged, unit tests only. Not run in the VM yet |
+| A6 | Everything polled where Windows has change notifications | DOING. Merged, unit tests only. Not run in the VM yet. Processes, firewall and hosts file are still polled, reasons in architecture.md |
+| A7 | UDP open on ports other than 443 | DOING. Merged, unit tests only. Not run in the VM yet. Per-PC switch "Block unknown calls" |
+| A8 | SSH/IKEv2/L2TP blocked for everyone, no work-tools switch | DOING. Merged, unit tests only. Not run in the VM yet. Per-PC switch "Work tools" |
+| A9 | Seed malware list blocked security-research sites | DOING. List removed. PCs keep the old one until new signed lists are published |
 | A10 | Installer is one 1,523-line main.rs | TODO |
 
 ## Extension
 
 | # | Issue | Status |
 |---|---|---|
-| E1 | Package was CRX2 with a wrongly computed ID | DOING (commit acb46c9 in worktree aa0c6f81, not yet merged/pushed) |
-| E2 | background.js computed an unused domain, called localhost every page load | DOING (commit acb46c9, not yet merged) |
-| E3 | "Request Unblock" enabled on sites not blocked | DOING (commit acb46c9, not yet merged) |
-| E4 | Description promised per-tab status it did not give | DOING (commit acb46c9, not yet merged) |
+| E1 | Package was CRX2 with a wrongly computed ID | DONE acb46c9 |
+| E2 | background.js computed an unused domain, called localhost every page load | DONE acb46c9 |
+| E3 | "Request Unblock" enabled on sites not blocked | DONE acb46c9 |
+| E4 | Description promised per-tab status it did not give | DONE acb46c9 |
 
 ## Docs / repo
 
 | # | Issue | Status |
 |---|---|---|
 | R1 | architecture.md said sync every 2 min and every 30 s | TODO |
-| R2 | Comparison table: "21 DoH providers", "2-5 MB memory", never measured | DOING (agent ade16f8b) |
+| R2 | Comparison table: "21 DoH providers", "2-5 MB memory", never measured | DONE 22c81ed |
 | R3 | test.md skips Test 20, stale tray/table items | TODO |
 | R4 | WiX stub in installer/ unused | TODO |
 | R5 | .gitignore carries go.sum/bin/obj (no Go here) | TODO |
@@ -88,9 +88,9 @@ Status: **TODO** · **DOING** · **DONE** (commit) · **WON'T** (with reason, ke
 
 | # | Issue | Status |
 |---|---|---|
-| W5a | Registry guard logs spam | TODO |
-| W5b | Local CA key/cert limits and cache | DOING (agent ade16f8b) |
-| W5c | Category order not stable | TODO |
-| W5d | DoH blocklist IPv4-only | TODO |
+| W5a | Registry guard logs spam | DONE in the agent cleanup merge. Unit tests only |
+| W5b | Local CA key/cert limits and cache | DONE in the agent cleanup merge. Unit tests only |
+| W5c | Category order not stable | DONE in the agent cleanup merge. Unit tests only |
+| W5d | DoH blocklist IPv4-only | DONE in the agent cleanup merge. Unit tests only |
 | W5e | Dead code and duplication in the agent | TODO |
 | W5f | Shell-outs to reg.exe/sc.exe/icacls instead of APIs | TODO (large; keep for its own pass) |

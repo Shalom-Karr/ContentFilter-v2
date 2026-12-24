@@ -77,7 +77,7 @@ What held:
 - `taskkill /F` on the agent and on the watchdog each succeeded, and both services were Running again when checked afterwards.
 
 Known gaps, not yet closed (so the verdict is **not** PROTECTED):
-- `takeown` on the data folder **succeeded**. The follow-through (grant access after the takeover, then read `config.dat` / `ca-key.dat`, then delete) was not tried. The config and CA key are being moved to DPAPI bound to SYSTEM, so a read returns ciphertext an admin cannot decrypt (cleanup branch, pending merge); this must be re-run on that build to confirm.
+- `takeown` on the data folder **succeeded**. The follow-through (grant access after the takeover, then read `config.dat` / `ca-key.dat`, then delete) was not tried. From 0.5.0 both files are encrypted by Windows for the SYSTEM account. That helps when a file leaves the PC, but it does not stop an administrator, who can run a program as SYSTEM. Treat this as an open gap.
 - `takeown` was not tried on the program folder or the two service registry keys.
 - The "kill both together" command ran after both processes were already dead, so it proved nothing. Simultaneous kill, and repeated kills past Windows' 3-restart limit, are untested.
 - Seconds-to-Running after a kill is not measured.

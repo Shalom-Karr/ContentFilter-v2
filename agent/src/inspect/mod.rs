@@ -4,8 +4,9 @@
 //! out, are passed through untouched: the browser must see the real certificate and decide itself.
 
 mod browsers;
+mod recent;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -36,11 +37,14 @@ use crate::pause::PauseManager;
 use crate::shared_config::SharedConfig;
 
 pub use browsers::cleanup;
+use recent::Recent;
 
 pub const PROXY_ADDR: &str = "127.0.0.1:17443";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const CHECK_INTERVAL: Duration = Duration::from_secs(10);
 const LIST_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// Sites whose certificate is kept, and sites recorded in watch-only mode.
+const REMEMBERED: usize = 1000;
 const LISTS_DIR: &str = r"C:\ProgramData\ContentFilter\blocklists";
 pub const BANKS: &str = "banks.txt";
 pub const BANKS_URL: &str = "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/bank/domains";
@@ -248,9 +252,9 @@ pub struct Inspector {
     ca: Arc<CaAuthority>,
     upstream_tls: Arc<ClientConfig>,
     rules: Mutex<Arc<Rules>>,
-    site_certs: Mutex<HashMap<String, Arc<ServerConfig>>>,
+    site_certs: Mutex<Recent<String, Arc<ServerConfig>>>,
     /// Sites and reasons already recorded in watch-only mode.
-    recorded: Mutex<HashSet<(String, &'static str)>>,
+    recorded: Mutex<Recent<(String, &'static str), ()>>,
     passing: AtomicBool,
 }
 
@@ -263,7 +267,14 @@ struct Site {
 
 impl Inspector {
     pub fn new(ca: Arc<CaAuthority>, upstream_tls: Arc<ClientConfig>, rules: Rules) -> Self {
-        Self { ca, upstream_tls, rules: Mutex::new(Arc::new(rules)), site_certs: Mutex::default(), recorded: Mutex::default(), passing: AtomicBool::new(false) }
+        Self {
+            ca,
+            upstream_tls,
+            rules: Mutex::new(Arc::new(rules)),
+            site_certs: Mutex::new(Recent::new(REMEMBERED)),
+            recorded: Mutex::new(Recent::new(REMEMBERED)),
+            passing: AtomicBool::new(false),
+        }
     }
 
     pub fn set_rules(&self, rules: Rules) {
@@ -373,9 +384,6 @@ impl Inspector {
             return Ok(config.clone());
         }
         let config = self.ca.server_config(host)?;
-        if certs.len() >= 1000 {
-            certs.clear();
-        }
         certs.insert(host.to_string(), config.clone());
         Ok(config)
     }
@@ -392,15 +400,9 @@ impl Inspector {
 
     /// False in watch-only mode, which records the site instead. Never the page: its address is private.
     fn refuses(&self, rules: &Rules, site: &Site, reason: &'static str) -> bool {
-        if rules.watch_only {
-            let mut recorded = self.recorded.lock().unwrap();
-            if recorded.len() >= 1000 {
-                recorded.clear();
-            }
-            if recorded.insert((site.host.clone(), reason)) {
-                if let Some(logger) = crate::logging::logger() {
-                    logger.log_would_block("would_block", &site.host, reason);
-                }
+        if rules.watch_only && self.recorded.lock().unwrap().insert((site.host.clone(), reason), ()) {
+            if let Some(logger) = crate::logging::logger() {
+                logger.log_would_block("would_block", &site.host, reason);
             }
         }
         !rules.watch_only

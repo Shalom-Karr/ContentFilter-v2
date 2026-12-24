@@ -216,7 +216,7 @@ async fn handle_tcp_client(
             return Ok(());
         }
         let msg_len = u16::from_be_bytes(len_buf) as usize;
-        if msg_len < DNS_HEADER_LEN || msg_len > MAX_DNS_PACKET {
+        if !(DNS_HEADER_LEN..=MAX_DNS_PACKET).contains(&msg_len) {
             return Ok(());
         }
 
@@ -225,7 +225,7 @@ async fn handle_tcp_client(
 
         let response = handle_query(&msg, blocklist, blocked_cache, pause, primary, secondary)
             .await
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
 
         let resp_len = (response.len() as u16).to_be_bytes();
         stream.write_all(&resp_len).await?;
@@ -596,6 +596,18 @@ mod tests {
         assert!(own_lookup("no-such-name.invalid").await.is_empty());
         let reply = download_client(Duration::from_secs(20)).get("https://github.com/robots.txt").send().await.unwrap();
         assert!(reply.status().is_success());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the internet"]
+    async fn the_encrypted_dns_addresses_are_current() {
+        for (name, listed) in crate::wfp::rules::DOH_SERVERS.iter().filter(|(name, _)| !name.contains(' ')) {
+            let found = own_lookup(name).await;
+            assert!(!found.is_empty(), "{name} was not found");
+            for ip in found {
+                assert!(listed.contains(&ip.to_string().as_str()), "{name} now also uses {ip}");
+            }
+        }
     }
 
     #[test]

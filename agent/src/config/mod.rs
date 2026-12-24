@@ -1,12 +1,10 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use pbkdf2::pbkdf2_hmac;
-use rand::rngs::OsRng;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use tracing::{info, warn};
@@ -23,7 +21,9 @@ use windows::Win32::System::Wmi::{
 };
 
 const CONFIG_DIR: &str = r"C:\ProgramData\ContentFilter";
-const CONFIG_FILE: &str = "config.enc";
+const CONFIG_FILE: &str = "config.dat";
+/// From versions before 0.5.0, encrypted with a key made from this PC's serial numbers.
+const OLD_CONFIG_FILE: &str = "config.enc";
 const PLAINTEXT_FILE: &str = "config.json";
 const PBKDF2_ROUNDS: u32 = 600_000;
 const NONCE_LEN: usize = 12;
@@ -54,6 +54,12 @@ pub struct FilterConfig {
     /// Never saved: after a restart the PC blocks until the server says otherwise.
     #[serde(skip)]
     pub watch_only: bool,
+    /// Leave out the firewall rules for SSH, IKEv2 and L2TP, for git and a VPN from work.
+    #[serde(default)]
+    pub allow_work_tools: bool,
+    /// Also stop UDP to addresses our DNS server did not hand out. Breaks most calls and many games.
+    #[serde(default)]
+    pub strict_udp: bool,
     /// Changes when someone presses "Check for updates" on the dashboard.
     #[serde(default)]
     pub update_requested: Option<String>,
@@ -74,7 +80,7 @@ pub struct FilterConfig {
     pub revision: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PauseState {
     pub active: bool,
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -101,23 +107,28 @@ impl Schedule {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Why a site is blocked. A site on several lists is reported under the first of them here, so the order
+/// matters: most harmful first, general topics last. Malware leads because the public adult, gambling and
+/// social media lists repeat the whole malware list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum FilterCategory {
+    Malware,
     Adult,
     Gambling,
-    Malware,
-    SocialMedia,
-    Streaming,
-    Gaming,
     Drugs,
     Violence,
     Proxy,
     Dating,
     Chat,
+    SocialMedia,
+    Gaming,
+    Streaming,
     /// Blocked because it is a no-internet hour, not because of a list.
     OffHours,
     /// Blocked because only listed sites are allowed.
     NotListed,
+    /// On the manager's own list of blocked sites.
+    BlockedByManager,
 }
 
 fn on() -> bool {
@@ -152,6 +163,8 @@ impl FilterConfig {
             safe_search: true,
             whitelist_only: false,
             watch_only: false,
+            allow_work_tools: false,
+            strict_udp: false,
             update_requested: None,
             inspect_https: false,
             blocked_pages: Vec::new(),
@@ -170,33 +183,37 @@ impl FilterConfig {
         self.schedules.iter().any(|s| s.covers(day, minute))
     }
 
-    pub fn config_path() -> PathBuf {
-        Path::new(CONFIG_DIR).join(CONFIG_FILE)
-    }
-
-    fn plaintext_path() -> PathBuf {
-        Path::new(CONFIG_DIR).join(PLAINTEXT_FILE)
-    }
-
     pub fn load() -> Result<Self, ConfigError> {
-        let enc_path = Self::config_path();
-        if enc_path.exists() {
-            let data = fs::read(&enc_path).map_err(|e| ConfigError::Io(e.to_string()))?;
-            let key = derive_key()?;
-            let json = decrypt(&data, &key)?;
-            let config: Self = serde_json::from_slice(&json)
-                .map_err(|e| ConfigError::Parse(e.to_string()))?;
-            return Ok(config);
+        Self::load_from(Path::new(CONFIG_DIR))
+    }
+
+    fn load_from(dir: &Path) -> Result<Self, ConfigError> {
+        // First, because it is only there while an update can still be undone, or after it was. The version
+        // that was put back may then have changed it.
+        if dir.join(OLD_CONFIG_FILE).exists() {
+            match Self::load_old(dir) {
+                Ok(config) => {
+                    if let Err(e) = config.save_to(dir) {
+                        warn!("Using the old config file, the new one failed: {e}");
+                    }
+                    return Ok(config);
+                }
+                Err(e) => warn!("The old config file cannot be read: {e}"),
+            }
         }
 
-        let plain_path = Self::plaintext_path();
+        let path = dir.join(CONFIG_FILE);
+        if path.exists() {
+            let json = crate::secret::read(&path).map_err(|e| ConfigError::Io(e.to_string()))?;
+            return serde_json::from_slice(&json).map_err(|e| ConfigError::Parse(e.to_string()));
+        }
+
+        let plain_path = dir.join(PLAINTEXT_FILE);
         if plain_path.exists() {
             let data = fs::read(&plain_path).map_err(|e| ConfigError::Io(e.to_string()))?;
-            let config: Self = serde_json::from_str(
-                &String::from_utf8(data).map_err(|e| ConfigError::Parse(e.to_string()))?
-            ).map_err(|e| ConfigError::Parse(e.to_string()))?;
+            let config: Self = serde_json::from_slice(&data).map_err(|e| ConfigError::Parse(e.to_string()))?;
             // Losing encryption is recoverable; dropping the policy would silently unfilter the PC.
-            match config.save() {
+            match config.save_to(dir) {
                 Ok(()) => {
                     info!("Encrypted plaintext config from installer");
                     let _ = fs::remove_file(&plain_path);
@@ -209,13 +226,34 @@ impl FilterConfig {
         Err(ConfigError::Io("No config file found".into()))
     }
 
+    fn load_old(dir: &Path) -> Result<Self, ConfigError> {
+        let data = fs::read(dir.join(OLD_CONFIG_FILE)).map_err(|e| ConfigError::Io(e.to_string()))?;
+        let json = decrypt(&data, &derive_key()?)?;
+        serde_json::from_slice(&json).map_err(|e| ConfigError::Parse(e.to_string()))
+    }
+
     pub fn save(&self) -> Result<(), ConfigError> {
-        fs::create_dir_all(CONFIG_DIR).map_err(|e| ConfigError::Io(e.to_string()))?;
+        self.save_to(Path::new(CONFIG_DIR))
+    }
+
+    fn save_to(&self, dir: &Path) -> Result<(), ConfigError> {
+        fs::create_dir_all(dir).map_err(|e| ConfigError::Io(e.to_string()))?;
         let json = serde_json::to_vec(self).map_err(|e| ConfigError::Parse(e.to_string()))?;
-        let key = derive_key()?;
-        let encrypted = encrypt(&json, &key)?;
-        fs::write(Self::config_path(), encrypted).map_err(|e| ConfigError::Io(e.to_string()))?;
-        Ok(())
+        crate::secret::write(&dir.join(CONFIG_FILE), &json).map_err(|e| ConfigError::Io(e.to_string()))
+    }
+
+    /// Call once this version will not be replaced by the previous one, which can only read the old file.
+    pub fn remove_old_file() {
+        Self::remove_old_file_in(Path::new(CONFIG_DIR));
+    }
+
+    fn remove_old_file_in(dir: &Path) {
+        let old = dir.join(OLD_CONFIG_FILE);
+        if old.exists() && crate::secret::read(&dir.join(CONFIG_FILE)).is_ok() {
+            if let Err(e) = fs::remove_file(old) {
+                warn!("Could not remove the old config file: {e}");
+            }
+        }
     }
 
     pub fn ensure_device_id(&mut self) -> Result<bool, ConfigError> {
@@ -276,26 +314,7 @@ pub enum ConfigError {
     Wmi(String),
 }
 
-// --- Encryption / Decryption ---
-
-fn encrypt(plaintext: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, ConfigError> {
-    let cipher = Aes256Gcm::new_from_slice(key)
-        .map_err(|e| ConfigError::Crypto(e.to_string()))?;
-
-    let mut nonce_bytes = [0u8; NONCE_LEN];
-    OsRng.fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
-
-    let ciphertext = cipher
-        .encrypt(nonce, plaintext)
-        .map_err(|e| ConfigError::Crypto(e.to_string()))?;
-
-    // Format: nonce || ciphertext
-    let mut out = Vec::with_capacity(NONCE_LEN + ciphertext.len());
-    out.extend_from_slice(&nonce_bytes);
-    out.extend_from_slice(&ciphertext);
-    Ok(out)
-}
+// --- Reading the config of versions before 0.5.0 ---
 
 fn decrypt(data: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, ConfigError> {
     if data.len() < NONCE_LEN {
@@ -461,6 +480,44 @@ mod tests {
         assert!(!at("2026-12-22T11:00:00Z"));
         assert!(!at("2026-12-23T03:00:00Z"));
         assert!(!at("2026-12-21T06:00:00Z"));
+    }
+
+    /// How versions before 0.5.0 wrote the file.
+    fn encrypt(plaintext: &[u8], key: &[u8; 32]) -> Vec<u8> {
+        let nonce: [u8; NONCE_LEN] = rand::random();
+        let cipher = Aes256Gcm::new_from_slice(key).unwrap();
+        [nonce.to_vec(), cipher.encrypt(Nonce::from_slice(&nonce), plaintext).unwrap()].concat()
+    }
+
+    #[test]
+    fn the_config_of_an_older_version_moves_to_the_new_file() {
+        let dir = std::env::temp_dir().join(format!("config-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut config = FilterConfig::safe_defaults();
+        config.device_token = "token-of-this-pc".into();
+        let write_old = |config: &FilterConfig| {
+            fs::write(dir.join(OLD_CONFIG_FILE), encrypt(&serde_json::to_vec(config).unwrap(), &derive_key().unwrap())).unwrap();
+        };
+        write_old(&config);
+        let token = || FilterConfig::load_from(&dir).unwrap().device_token;
+        assert_eq!(token(), "token-of-this-pc");
+        assert!(dir.join(OLD_CONFIG_FILE).exists(), "the previous version needs it if the update is undone");
+
+        // The update was undone, and the previous version saved something newer.
+        config.device_token = "newer".into();
+        write_old(&config);
+        assert_eq!(token(), "newer");
+
+        FilterConfig::remove_old_file_in(&dir);
+        assert!(!dir.join(OLD_CONFIG_FILE).exists());
+        assert_eq!(token(), "newer");
+
+        // Never removed while it is the only one that can be read.
+        write_old(&config);
+        fs::write(dir.join(CONFIG_FILE), "damaged").unwrap();
+        FilterConfig::remove_old_file_in(&dir);
+        assert_eq!(token(), "newer");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

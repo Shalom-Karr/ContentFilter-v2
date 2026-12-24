@@ -64,15 +64,8 @@ impl ActivityLogger {
                 blocked INTEGER NOT NULL DEFAULT 0,
                 uploaded INTEGER NOT NULL DEFAULT 0
             );
-            CREATE TABLE IF NOT EXISTS blocked_connections (
-                id INTEGER PRIMARY KEY,
-                timestamp TEXT NOT NULL DEFAULT (datetime('now')),
-                remote_ip TEXT NOT NULL,
-                remote_port INTEGER,
-                process_name TEXT,
-                reason TEXT,
-                uploaded INTEGER NOT NULL DEFAULT 0
-            );
+            -- Made by versions before 0.5.0, which never put anything in it.
+            DROP TABLE IF EXISTS blocked_connections;
             CREATE TABLE IF NOT EXISTS blocked_apps (
                 id INTEGER PRIMARY KEY,
                 timestamp TEXT NOT NULL DEFAULT (datetime('now')),
@@ -122,20 +115,14 @@ impl ActivityLogger {
         }
     }
 
-    pub fn log_blocked_app(
-        &self,
-        exe_name: &str,
-        exe_path: Option<&str>,
-        sha256: Option<&str>,
-        reason: &str,
-    ) {
+    pub fn log_blocked_app(&self, exe_name: &str, reason: &str) {
         let Ok(conn) = self.conn.lock() else {
             error!("Logger lock poisoned");
             return;
         };
         if let Err(e) = conn.execute(
-            "INSERT INTO blocked_apps (exe_name, exe_path, sha256, reason) VALUES (?1, ?2, ?3, ?4)",
-            params![exe_name, exe_path, sha256, reason],
+            "INSERT INTO blocked_apps (exe_name, reason) VALUES (?1, ?2)",
+            params![exe_name, reason],
         ) {
             warn!("Failed to log blocked app: {e}");
         }
@@ -269,7 +256,6 @@ impl ActivityLogger {
         let cutoff = format!("-{RETENTION_DAYS} days");
         for table in &[
             "dns_queries",
-            "blocked_connections",
             "blocked_apps",
             "bypass_attempts",
             "service_events",
@@ -351,6 +337,25 @@ mod tests {
         let rest = logger.pending_uploads(10);
         assert_eq!(rest.len(), 1);
         assert!(rest[0].details.contains("later.example"));
+    }
+
+    #[test]
+    fn a_database_from_an_older_version_still_works() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE blocked_connections (id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL, remote_ip TEXT NOT NULL);
+            CREATE TABLE blocked_apps (id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL DEFAULT (datetime('now')), exe_name TEXT NOT NULL,
+                exe_path TEXT, sha256 TEXT, reason TEXT, uploaded INTEGER NOT NULL DEFAULT 0);
+            INSERT INTO blocked_apps (exe_name, reason) VALUES ('old.exe', 'blocked exe name');",
+        )
+        .unwrap();
+        ActivityLogger::create_tables(&conn).unwrap();
+        let tables = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'blocked_connections'";
+        assert_eq!(conn.query_row(tables, [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        let logger = ActivityLogger { conn: Mutex::new(conn) };
+        logger.log_blocked_app("new.exe", "blocked exe name");
+        logger.cleanup_old_records();
+        assert_eq!(logger.pending_uploads(10).len(), 2);
     }
 
     #[test]

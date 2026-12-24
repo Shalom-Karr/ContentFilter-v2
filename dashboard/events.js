@@ -13,6 +13,11 @@ const EVENT_NAMES = {
   firewall_changed: 'Firewall was changed', hosts_file_tamper: 'Hosts file was changed',
 };
 
+// Reasons a PC gives as one word. Others, such as Adult, already read well.
+const REASONS = {
+  BlockedByManager: 'blocked by you', OffHours: 'no-internet hours', NotListed: 'not an allowed site', SocialMedia: 'Social media',
+};
+
 function eventName(type) {
   return EVENT_NAMES[type] || String(type || '').replace(/_/g, ' ');
 }
@@ -24,7 +29,7 @@ function eventDetails(details) {
     if (p === null || typeof p !== 'object') return String(p);
     if (p.type) return [eventName(p.type), p.details].filter(Boolean).join(': ');
     if (p.app) return [p.app, p.reason].filter(Boolean).join(': ');
-    if (p.domain && p.reason) return `${p.domain}: ${p.reason}`;
+    if (p.domain && p.reason) return `${p.domain}: ${REASONS[p.reason] || p.reason}`;
     return p.domain || p.url || p.hostname || p.message ||
       Object.entries(p).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(', ');
   } catch { return details || ''; }

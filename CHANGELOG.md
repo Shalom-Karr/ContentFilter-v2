@@ -44,6 +44,15 @@
 - The agent and the watchdog now notice when the other one hangs, not only when it stops. After a minute without a sign of life it is ended and started again. Before, the sign of life stayed on forever once given.
 - A changed or removed agent program is put back within 30 seconds, and an agent started from a changed file is restarted. Before, a change was only noted.
 - A power loss during an update no longer leaves old and new programs mixed. At the next start the update is checked again or undone.
+- Sites the manager blocked are reported as blocked by the manager, not as malware. A site on several lists always shows the same category.
+- Changed DNS settings, new networks and changed browser policies are noticed through Windows within about a second, instead of by looking every 3 seconds.
+- Our own list of 10 malware sites is gone. It held only websites that security researchers use. PCs drop them when the next signed lists are published.
+- The key of the filter's own certificate is encrypted by Windows too.
+- The settings file is encrypted by Windows for the SYSTEM account. The old key was made from serial numbers that any program can read.
+- Known encrypted DNS servers are blocked by IPv6 address too, and the IPv4 list was checked and corrected.
+- The filter's own certificate now has a period of 10 years and can only sign websites. PCs that have the old one get a new one with the same key.
+- With web page checking on, opening more than 1000 sites no longer makes every site's certificate again.
+- The log names browser policies only when one had to be set, instead of every 3 seconds.
 
 ### Fixed
 
@@ -53,6 +62,8 @@
 
 ### Known limits
 
+- Git over SSH and work VPNs with IKEv2 or L2TP are blocked, unless **Work tools** is on for the PC.
+- A VPN that uses only UDP on an unusual port, from a program the filter does not know, still connects, unless **Block unknown calls** is on for the PC. That breaks most calls and many games.
 - Watch-only mode lists sites and programs. Connections that only the firewall blocks, such as VPN ports, are not listed.
 - Watch-only mode ends by itself when the PC has not reached our server for 10 minutes, and comes back when it does.
 - Videos on learning sites that come from YouTube do not play with the child preset.

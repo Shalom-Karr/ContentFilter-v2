@@ -17,7 +17,7 @@ use windows_service::service::{
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 use windows_service::{define_windows_service, service_dispatcher};
 
-use crate::{hidden_command, run_sc, set_recovery, stop_service, DATA_DIR, DOWNLOAD_BASE, INSTALL_DIR, UNINSTALL_KEY};
+use crate::{reg_add, run_sc, set_recovery, stop_service, DATA_DIR, DOWNLOAD_BASE, INSTALL_DIR, UNINSTALL_KEY};
 
 /// Exists only while an update is not finished.
 pub const RESUME_SERVICE: &str = "ContentFilterUpdate";
@@ -230,9 +230,7 @@ fn go_back(folder: &Path, journal: &mut Journal, reason: String) -> Result<Optio
 /// The result comes first: a journal that is still there after it is known to be finished.
 fn finish(folder: &Path, version: &str, error: Option<String>) {
     if error.is_none() {
-        let _ = hidden_command("reg")
-            .args(["add", UNINSTALL_KEY, "/v", "DisplayVersion", "/t", "REG_SZ", "/d", version, "/f"])
-            .output();
+        reg_add(UNINSTALL_KEY, "DisplayVersion", "REG_SZ", version);
         // The extension ID can change between versions.
         let _ = crate::install_extension_policy();
     }

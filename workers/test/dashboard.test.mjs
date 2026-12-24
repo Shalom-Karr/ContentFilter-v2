@@ -207,3 +207,12 @@ test('a code that could not be sent again is not called sent', async () => {
     assert.deepEqual(page.calls.at(-1).body, { email: 'casey@example.test', purpose: 'login', challenge: 'c1' });
   }
 });
+
+test('reasons from a PC are shown in plain words', () => {
+  const context = vm.createContext({});
+  vm.runInContext(read('events.js'), context);
+  const shown = reason => context.eventDetails(JSON.stringify({ domain: 'example.com', reason }));
+  assert.equal(shown('NotListed'), 'example.com: not an allowed site');
+  assert.equal(shown('BlockedByManager'), 'example.com: blocked by you');
+  assert.equal(shown('Adult'), 'example.com: Adult');
+});

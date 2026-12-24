@@ -180,7 +180,7 @@
   var domain = params.get('domain') || host;
   var category = params.get('category') || 'Restricted';
   document.getElementById('blocked-domain').textContent = domain;
-  var plainNames = { SocialMedia: 'Social media', OffHours: 'No-internet hours', NotListed: 'Not on the allowed list' };
+  var plainNames = { SocialMedia: 'Social media', OffHours: 'No-internet hours', NotListed: 'Not on the allowed list', BlockedByManager: 'Blocked by the manager' };
   document.getElementById('blocked-category').textContent = plainNames[category] || category;
   document.getElementById('blocked-time').textContent = new Date().toLocaleString();
   var btn = document.getElementById('unblock-btn');

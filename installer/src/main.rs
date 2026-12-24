@@ -228,10 +228,12 @@ fn activate_key(key: &str) -> Result<ActivateResponse, String> {
 }
 
 fn make_font(height: i32, weight: i32) -> HFONT {
-    let mut lf = LOGFONTW::default();
-    lf.lfHeight = height;
-    lf.lfWeight = weight;
-    lf.lfQuality = FONT_QUALITY(5); // CLEARTYPE_QUALITY
+    let mut lf = LOGFONTW {
+        lfHeight: height,
+        lfWeight: weight,
+        lfQuality: FONT_QUALITY(5), // CLEARTYPE_QUALITY
+        ..Default::default()
+    };
     let face = wide("Segoe UI");
     let n = face.len().min(32);
     lf.lfFaceName[..n].copy_from_slice(&face[..n]);
@@ -271,6 +273,7 @@ fn is_elevated() -> bool {
 // UI creation helpers
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn create_static(
     parent: HWND,
     inst: HMODULE,
@@ -300,6 +303,7 @@ unsafe fn create_static(
     .unwrap_or_default()
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn create_owner_button(
     parent: HWND,
     inst: HMODULE,
@@ -624,9 +628,8 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
     post_step(hwnd_raw, WM_STEP_BEGIN, 5);
     // First, so the filter can be removed even if a later step fails.
     register_uninstaller()?;
-    create_start_menu_shortcut().unwrap_or_else(|e| {
-        tracing_note(&format!("Warning: failed to create Start Menu entry: {e}"));
-    });
+    // The filter works without it.
+    let _ = create_start_menu_shortcut();
     install_services()?;
     post_step(hwnd_raw, WM_STEP_DONE, 5);
 
@@ -636,17 +639,9 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<(), String> {
     // Register tray app to run at login for all users
     let tray_path = format!(r"{}\ShalomKarrFilterTray.exe", INSTALL_DIR);
     if Path::new(&tray_path).exists() {
-        let _ = hidden_command("reg").args([
-            "add", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
-            "/v", "ShalomKarrFilter",
-            "/t", "REG_SZ",
-            "/d", &format!("\"{}\"", tray_path),
-            "/f",
-        ]).output();
+        reg_add(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "ShalomKarrFilter", "REG_SZ", &format!("\"{tray_path}\""));
     }
-    install_extension_policy().unwrap_or_else(|e| {
-        tracing_note(&format!("Warning: failed to set extension policy: {e}"));
-    });
+    let _ = install_extension_policy();
     disable_bypass_features();
     post_step(hwnd_raw, WM_STEP_DONE, 6);
 
@@ -760,22 +755,19 @@ fn register_uninstaller() -> Result<(), String> {
     }
     let uninstall_cmd_installed = format!("\"{}\" /uninstall", dest);
 
-    let key_path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter";
-    let output = hidden_command("reg")
-        .args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayName", "/t", "REG_SZ", "/d", "ShalomKarr Filter", "/f"])
-        .output()
-        .map_err(|e| format!("reg add failed: {e}"))?;
-    if !output.status.success() {
+    if !reg_add(UNINSTALL_KEY, "DisplayName", "REG_SZ", "ShalomKarr Filter") {
         return Err("Failed to register DisplayName".into());
     }
-
-    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "UninstallString", "/t", "REG_SZ", "/d", &uninstall_cmd_installed, "/f"]).output();
-    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayIcon", "/t", "REG_SZ", "/d", &dest, "/f"]).output();
-    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "Publisher", "/t", "REG_SZ", "/d", "ShalomKarr", "/f"]).output();
-    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "DisplayVersion", "/t", "REG_SZ", "/d", filter_release::VERSION, "/f"]).output();
-    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "NoModify", "/t", "REG_DWORD", "/d", "1", "/f"]).output();
-    let _ = hidden_command("reg").args(["add", &format!("HKLM\\{}", key_path), "/v", "NoRepair", "/t", "REG_DWORD", "/d", "1", "/f"]).output();
-
+    for (name, kind, value) in [
+        ("UninstallString", "REG_SZ", uninstall_cmd_installed.as_str()),
+        ("DisplayIcon", "REG_SZ", &dest),
+        ("Publisher", "REG_SZ", "ShalomKarr"),
+        ("DisplayVersion", "REG_SZ", filter_release::VERSION),
+        ("NoModify", "REG_DWORD", "1"),
+        ("NoRepair", "REG_DWORD", "1"),
+    ] {
+        reg_add(UNINSTALL_KEY, name, kind, value);
+    }
     Ok(())
 }
 
@@ -799,7 +791,7 @@ fn authorize_uninstall(code: &str) -> Result<(), String> {
 
 fn stop_service(name: &str, exe: &str) -> Result<(), String> {
     let stopped = || {
-        hidden_command("sc").args(["query", name]).output().map_or(false, |o| {
+        hidden_command("sc").args(["query", name]).output().is_ok_and(|o| {
             let text = String::from_utf8_lossy(&o.stdout).into_owned();
             text.contains("STOPPED") || text.contains("1060")
         })
@@ -816,6 +808,12 @@ fn stop_service(name: &str, exe: &str) -> Result<(), String> {
     let _ = hidden_command("taskkill").args(["/F", "/IM", exe]).output();
     thread::sleep(Duration::from_secs(2));
     if stopped() { Ok(()) } else { Err(format!("{name} could not be stopped.")) }
+}
+
+/// Returns whether it worked.
+fn reg_add(key: &str, name: &str, kind: &str, value: &str) -> bool {
+    let output = hidden_command("reg").args(["add", key, "/v", name, "/t", kind, "/d", value, "/f"]).output();
+    output.is_ok_and(|o| o.status.success())
 }
 
 fn reg_delete(args: &[&str]) {
@@ -926,10 +924,6 @@ fn remove_extension_policy() {
         reg_delete(&[&format!(r"{key}\DNSOverHTTPS")]);
         remove_empty_keys(key);
     }
-}
-
-fn tracing_note(_msg: &str) {
-    // Logging stub — messages are ignored in the GUI installer
 }
 
 fn install_extension_policy() -> Result<(), String> {
@@ -1406,7 +1400,7 @@ fn get_key_from_args() -> Option<String> {
     for arg in &args[1..] {
         let upper = arg.to_uppercase();
         if upper.starts_with("/KEY=") || upper.starts_with("--KEY=") {
-            return Some(arg.splitn(2, '=').nth(1)?.trim().to_string());
+            return Some(arg.split_once('=')?.1.trim().to_string());
         }
     }
     // Check for --uninstall flag
