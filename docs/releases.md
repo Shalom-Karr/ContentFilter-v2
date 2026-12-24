@@ -2,6 +2,15 @@
 
 One record per release: what was built, from which commit, what was tested, and what was not. New releases go on top.
 
+## Live server
+
+What runs at filter.shalomkarr.com. Newest on top. The commit is the one whose server and dashboard files were deployed.
+
+| Time (UTC) | Commit | Database | Backup before | Checked afterwards |
+|---|---|---|---|---|
+| 2026-12-24 07:29:27 | `00f5c5d` (0.5.0) | 0005 to 0011 applied, tried on a copy first; no row was lost in the copy | Full export, 07:29 | Pages load, a wrong password is refused, no access without signing in. That a PC on 0.4.0 still syncs is **not checked yet** |
+| 2026-12-24 00:36:29 | Not recorded | 0001 to 0004 | Not recorded | Not recorded |
+
 ## v0.5.0 (2026-12-24)
 
 | | |

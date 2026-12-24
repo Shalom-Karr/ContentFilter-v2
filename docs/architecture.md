@@ -1042,7 +1042,7 @@ By hand:
 3. Add the signed category lists to the same release (see [Category lists](#category-lists)).
 4. Upload the four programs, `update.json`, `update.json.sig`, `lists.json`, `lists.json.sig` and every `.txt` list to the GitHub release, and mark it as latest.
 
-Keep the private key off GitHub and in more than one safe place. Without it, installed PCs cannot be updated.
+The private key is in the environment `release` on GitHub, which only a workflow on `main` can use, and in other safe places. Never put it in a file of the repo, a log or a repository-wide secret. Without it, installed PCs cannot be updated. Whoever has it, or can change `main`, can install any program on every PC with the filter, so the GitHub account needs two-factor sign-in.
 
 ---
 

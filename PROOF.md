@@ -6,12 +6,14 @@ Points are taken from the phase headings of the build plan.
 | # | Acceptance point | Status | Date | Build | Evidence |
 |---|---|---|---|---|---|
 | 1 | Signed install, no warnings | Not done | | | |
-| 2 | Dashboard control within 2 minutes | Windows 11 partly, Windows 10 not run | 2026-12-23 | 39e2837 | Run A below |
-| 3 | Holds against a non-admin user | Windows 11 partly, Windows 10 not run | 2026-12-23 | 18ae80b | Runs B, C and D below |
-| 4 | Uninstall needs a code and leaves nothing behind | Windows 11 run, Windows 10 not run | 2026-12-23 | ca5509a | Runs B to E below |
-| 5 | Signed self-update with rollback | Windows 11 partly, Windows 10 not run | 2026-12-23 | ca5509a | Run E below |
-| 6 | Every README feature works | Not done | | | |
+| 2 | Dashboard control within 2 minutes | Windows 11 passed, with a test server. Windows 10 not run | 2026-12-24 | 00f5c5d | Runs A and M |
+| 3 | Holds against a non-admin user | Windows 11 passed for the attempts in the runs. An administrator still gets through (run J). Windows 10 not run | 2026-12-24 | 00f5c5d | Runs B, C, D, L and M |
+| 4 | Uninstall needs a code and leaves nothing behind | Windows 11 passed, except after a power cut in the middle (V44, V47). Windows 10 not run | 2026-12-24 | 00f5c5d | Runs L and M |
+| 5 | Signed self-update with rollback | Windows 11 passed with a test key. An update from one published release to the next, and a release with a changed file, not run. Windows 10 not run | 2026-12-24 | 86d7ef4, 00f5c5d | Runs E, K, L and M |
+| 6 | Every README feature works | Partly. Not run: office and home names, work tools, unknown calls, the browser extension, a real printer | 2026-12-24 | 00f5c5d | Run M and the gap list |
 | 7 | 5 PCs, 14 days, no failures | Not started | | | |
+
+Every run so far used a build with a test key and a local server. The published 0.5.0 programs come from the same commit as run M, but have not had a run of their own yet.
 
 ## VM runs
 
