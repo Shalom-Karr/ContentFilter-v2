@@ -89,7 +89,7 @@
     font-weight: 600;
   }
   .footer {
-    padding: 16px 24px;
+    padding: 4px 24px;
     border-top: 1px solid var(--border);
     text-align: center;
   }
@@ -98,6 +98,8 @@
     text-decoration: none;
     font-size: 13px;
     font-weight: 600;
+    display: inline-block;
+    padding: 14px;
   }
   .footer a:hover { text-decoration: underline; }
   .brand {
@@ -140,15 +142,6 @@
     Protected by <a href="https://filter.shalomkarr.com">ShalomKarr Filter</a>
   </div>
 </div>
-<script>
-(function() {
-  var params = new URLSearchParams(location.search);
-  var domain = params.get('domain') || location.hostname;
-  var category = params.get('category') || 'Restricted';
-  document.getElementById('blocked-domain').textContent = domain;
-  document.getElementById('blocked-category').textContent = category;
-  document.getElementById('blocked-time').textContent = new Date().toLocaleString();
-})();
-</script>
+<script src="/admin/index-block.js"></script>
 </body>
 </html>

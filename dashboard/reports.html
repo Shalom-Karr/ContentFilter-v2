@@ -4,57 +4,18 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Problem Reports - ShalomKarr Filter</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="/admin/style.css">
 </head>
 <body>
 <div class="layout">
-  <script src="app.js"></script>
-  <script>document.write(sidebarHTML())</script>
   <div class="main">
-    <script>document.write(topbarHTML())</script>
     <div class="content">
       <p class="hint" style="margin-bottom:1rem">Sent by people using your PCs. Email and street addresses, phone numbers and known names are removed on the PC.</p>
       <div id="reports" aria-live="polite"><span class="spinner"></span></div>
     </div>
   </div>
 </div>
-<script>
-const KINDS = {
-  should_open: ['Should open', 'badge-yellow'],
-  should_block: ['Should be blocked', 'badge-red'],
-  other: ['Other problem', 'badge-muted'],
-};
-
-async function loadReports() {
-  const box = document.getElementById('reports');
-  try {
-    const list = await API.get('/reports');
-    box.innerHTML = list.map(r => {
-      const [kind, badge] = KINDS[r.kind] || KINDS.other;
-      return `<article class="card report ${r.done_at ? 'done' : ''}">
-        <div class="report-head"><span class="badge ${badge}">${kind}</span> <strong>${escapeHtml(r.domain || 'No site named')}</strong></div>
-        ${r.message ? `<p>${escapeHtml(r.message)}</p>` : ''}
-        <div class="report-foot"><small>${escapeHtml(r.device_name)}, ${escapeHtml(formatDate(r.created_at))}, filter ${escapeHtml(r.version)}</small>
-          <button class="btn btn-outline btn-sm" data-id="${escapeHtml(r.id)}" onclick="setDone(this, ${!r.done_at})">${r.done_at ? 'Open again' : `${Icons.check} Mark as done`}</button></div>
-      </article>`;
-    }).join('') || '<div class="card empty-state">No reports yet. People send them with "Report a problem" on the block page, the status page or the tray menu.</div>';
-  } catch (e) {
-    box.innerHTML = '<div class="card empty-state">The reports could not be loaded. Reload the page to try again.</div>';
-  }
-}
-
-async function setDone(button, done) {
-  setLoading(button, true);
-  try {
-    await API.put(`/reports/${button.dataset.id}`, { done });
-    loadReports();
-  } catch (e) {
-    ToastManager.error(e.message);
-    setLoading(button, false);
-  }
-}
-
-if (initPage('Problem Reports')) loadReports();
-</script>
+<script src="/admin/app.js"></script>
+<script src="/admin/reports.js"></script>
 </body>
 </html>

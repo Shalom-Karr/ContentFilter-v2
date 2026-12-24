@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Login - ShalomKarr Filter</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="/admin/style.css">
 </head>
 <body>
 <div class="auth-wrapper">
@@ -13,144 +13,75 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
       ShalomKarr Filter
     </div>
-    <h1>Sign in</h1>
-    <p class="subtitle">Access your filter management dashboard</p>
-    <form id="login-form">
-      <div id="cred-fields">
-        <div class="form-group">
-          <label for="email">Email</label>
-          <input type="email" id="email" class="form-input" required autocomplete="email" placeholder="you@example.com">
-        </div>
-        <div class="form-group">
-          <label for="password">Password</label>
-          <input type="password" id="password" class="form-input" required autocomplete="current-password" placeholder="Enter password">
-        </div>
+    <form id="step-login" data-action="signIn">
+      <h1>Sign in</h1>
+      <p class="subtitle">Access your filter management dashboard</p>
+      <div class="form-group">
+        <label for="email">Email</label>
+        <input type="email" id="email" class="form-input" required autocomplete="email" placeholder="you@example.com">
       </div>
-      <div id="otp-fields" style="display:none">
-        <p style="margin-bottom:.75rem;font-size:.875rem;color:var(--text-muted)">A verification code was sent to your email.</p>
-        <div class="form-group">
-          <label for="otp">Verification Code</label>
-          <input type="text" id="otp" class="form-input" placeholder="Enter 6-digit code" maxlength="6" autocomplete="one-time-code" inputmode="numeric">
-        </div>
+      <div class="form-group">
+        <label for="password">Password</label>
+        <input type="password" id="password" class="form-input" required autocomplete="current-password" placeholder="Enter password">
       </div>
-      <div id="verify-fields" style="display:none">
-        <p style="margin-bottom:.75rem;font-size:.875rem;color:var(--text-muted)">Please verify your email. A verification code was sent.</p>
-        <div class="form-group">
-          <label for="verify-code">Verification Code</label>
-          <input type="text" id="verify-code" class="form-input" placeholder="Enter 6-digit code" maxlength="6" autocomplete="one-time-code" inputmode="numeric">
-        </div>
+      <p class="auth-message" role="status"></p>
+      <button type="submit" class="btn btn-primary">Sign in</button>
+      <div class="auth-links">
+        <button type="button" class="link-btn" data-action="showStep" data-arg="forgot">Forgot password?</button>
+        <a href="/admin/register.html">Register as IT Partner</a>
       </div>
-      <div id="error" class="form-error" style="margin-bottom:.75rem;display:none"></div>
-      <button type="submit" class="btn btn-primary" style="width:100%" id="submit-btn">Sign in</button>
     </form>
-    <p style="text-align:center;margin-top:1rem;font-size:.875rem">
-      <a href="register.html">Register as IT Partner</a>
-    </p>
+
+    <form id="step-code" data-action="checkCode" hidden>
+      <h1 id="code-title"></h1>
+      <p class="subtitle">We sent a 6-digit code to <span id="code-email"></span></p>
+      <div class="form-group">
+        <label for="code">Verification Code</label>
+        <input type="text" id="code" class="form-input" required placeholder="6 digits" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code" inputmode="numeric">
+      </div>
+      <p class="auth-message" role="status"></p>
+      <button type="submit" class="btn btn-primary">Verify</button>
+      <div class="auth-links">
+        <button type="button" class="link-btn" data-action="showStep" data-arg="login">Back to sign in</button>
+        <button type="button" class="link-btn" data-action="resendCode">Resend code</button>
+      </div>
+    </form>
+
+    <form id="step-forgot" data-action="sendResetCode" hidden>
+      <h1>Reset Password</h1>
+      <p class="subtitle">We'll send a code to your email</p>
+      <div class="form-group">
+        <label for="forgot-email">Email</label>
+        <input type="email" id="forgot-email" class="form-input" required autocomplete="email" placeholder="you@example.com">
+      </div>
+      <p class="auth-message" role="status"></p>
+      <button type="submit" class="btn btn-primary">Send Reset Code</button>
+      <div class="auth-links">
+        <button type="button" class="link-btn" data-action="showStep" data-arg="login">Back to sign in</button>
+      </div>
+    </form>
+
+    <form id="step-reset" data-action="resetPassword" hidden>
+      <h1>Reset Password</h1>
+      <p class="subtitle">If that email has an account, a code is on its way.</p>
+      <div class="form-group">
+        <label for="reset-code">Code from the email</label>
+        <input type="text" id="reset-code" class="form-input" required placeholder="8 digits" maxlength="8" pattern="[0-9]{8}" inputmode="numeric" autocomplete="one-time-code">
+      </div>
+      <div class="form-group">
+        <label for="reset-password">New password</label>
+        <input type="password" id="reset-password" class="form-input" required minlength="8" autocomplete="new-password" placeholder="Minimum 8 characters">
+      </div>
+      <p class="auth-message" role="status"></p>
+      <button type="submit" class="btn btn-primary">Save New Password</button>
+      <div class="auth-links">
+        <button type="button" class="link-btn" data-action="showStep" data-arg="login">Back to sign in</button>
+        <button type="button" class="link-btn" data-action="showStep" data-arg="forgot">Send a new code</button>
+      </div>
+    </form>
   </div>
 </div>
-<script>
-const API_BASE = '/api';
-let loginState = 'credentials';
-let loginChallenge = '';
-let loginEmail = '';
-
-function showError(msg) {
-  const err = document.getElementById('error');
-  err.textContent = msg;
-  err.style.display = 'block';
-}
-
-function resetBtn(text) {
-  const btn = document.getElementById('submit-btn');
-  btn.disabled = false;
-  btn.textContent = text || 'Sign in';
-}
-
-function handleToken(data) {
-  localStorage.setItem('sk_token', data.token);
-  localStorage.setItem('sk_user', JSON.stringify(data.account));
-  const exp = new Date(); exp.setTime(exp.getTime() + 7*86400000);
-  document.cookie = 'sk_token=' + encodeURIComponent(data.token) + ';expires=' + exp.toUTCString() + ';path=/;SameSite=Strict;Secure';
-  document.cookie = 'sk_user=' + encodeURIComponent(JSON.stringify(data.account)) + ';expires=' + exp.toUTCString() + ';path=/;SameSite=Strict;Secure';
-  if (data.account.status === 'pending') {
-    window.location.href = 'awaiting.html';
-  } else {
-    window.location.href = 'index.html';
-  }
-}
-
-document.getElementById('login-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const btn = document.getElementById('submit-btn');
-  const err = document.getElementById('error');
-  err.style.display = 'none';
-  btn.disabled = true;
-
-  try {
-    if (loginState === 'credentials') {
-      btn.textContent = 'Signing in...';
-      loginEmail = document.getElementById('email').value;
-      const res = await fetch(API_BASE + '/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: loginEmail, password: document.getElementById('password').value })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Login failed');
-
-      if (data.requires_otp) {
-        loginChallenge = data.challenge;
-        loginState = 'otp';
-        document.getElementById('cred-fields').style.display = 'none';
-        document.getElementById('otp-fields').style.display = 'block';
-        btn.textContent = 'Verify';
-        btn.disabled = false;
-        document.getElementById('otp').focus();
-        return;
-      }
-      if (data.requires_verification) {
-        loginState = 'verify';
-        document.getElementById('cred-fields').style.display = 'none';
-        document.getElementById('verify-fields').style.display = 'block';
-        btn.textContent = 'Verify Email';
-        btn.disabled = false;
-        document.getElementById('verify-code').focus();
-        return;
-      }
-      if (data.token) { handleToken(data); return; }
-      throw new Error('Unexpected response');
-
-    } else if (loginState === 'otp') {
-      btn.textContent = 'Verifying...';
-      const code = document.getElementById('otp').value.trim();
-      if (!code) { showError('Enter the verification code'); resetBtn('Verify'); return; }
-      const res = await fetch(API_BASE + '/auth/verify-login-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: loginEmail, code, challenge: loginChallenge })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Verification failed');
-      handleToken(data);
-
-    } else if (loginState === 'verify') {
-      btn.textContent = 'Verifying...';
-      const code = document.getElementById('verify-code').value.trim();
-      if (!code) { showError('Enter the verification code'); resetBtn('Verify Email'); return; }
-      const res = await fetch(API_BASE + '/auth/verify-email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: loginEmail, code })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Verification failed');
-      handleToken(data);
-    }
-  } catch (ex) {
-    showError(ex.message);
-    resetBtn(loginState === 'otp' ? 'Verify' : loginState === 'verify' ? 'Verify Email' : 'Sign in');
-  }
-});
-</script>
+<script src="/admin/app.js"></script>
+<script src="/admin/login.js"></script>
 </body>
 </html>

@@ -4,15 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Dashboard - ShalomKarr Filter</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="/admin/style.css">
 </head>
 <body>
 <div class="layout">
-  <script src="app.js"></script>
-<script src="events.js"></script>
-  <script>document.write(sidebarHTML())</script>
   <div class="main">
-    <script>document.write(topbarHTML())</script>
     <div class="content">
       <div class="stats" id="stats">
         <div class="stat-card">
@@ -37,7 +33,7 @@
       <div class="card" style="margin-bottom:1.5rem">
         <div class="card-header">
           <h2>Recent Activity</h2>
-          <a href="logs.html" class="btn btn-ghost btn-sm">View all</a>
+          <a href="/admin/logs.html" class="btn btn-ghost btn-sm">View all</a>
         </div>
         <div class="table-wrap">
           <table>
@@ -50,7 +46,7 @@
       <div class="card" data-role="super_admin">
         <div class="card-header">
           <h2>Pending Partner Applications</h2>
-          <a href="partners.html" class="btn btn-ghost btn-sm">Manage</a>
+          <a href="/admin/partners.html" class="btn btn-ghost btn-sm">Manage</a>
         </div>
         <div class="table-wrap">
           <table>
@@ -62,82 +58,8 @@
     </div>
   </div>
 </div>
-<script>
-(async () => {
-  if (!initPage('Dashboard')) return;
-
-  try {
-    const stats = await API.get('/dashboard/stats');
-    document.getElementById('stat-total').textContent = stats.total_devices ?? 0;
-    document.getElementById('stat-active').textContent = stats.active_devices ?? 0;
-    document.getElementById('stat-blocked').textContent = stats.blocked_today ?? 0;
-    document.getElementById('stat-unblock').textContent = stats.pending_unblocks ?? 0;
-  } catch {
-    document.querySelectorAll('.stat-card .value').forEach(el => el.textContent = '0');
-  }
-
-  try {
-    const logs = await API.get('/logs?limit=10');
-    const list = Array.isArray(logs) ? logs : (logs.items || []);
-    const tbody = document.getElementById('recent-logs');
-    if (!list.length) {
-      tbody.innerHTML = '<tr><td colspan="4" class="empty-state">No recent activity</td></tr>';
-    } else {
-      tbody.innerHTML = list.map(l => {
-        const badge = l.event_type === 'blocked' ? 'badge-red' : l.event_type === 'allowed' ? 'badge-green' : 'badge-muted';
-        return `<tr>
-          <td>${timeAgo(l.created_at)}</td>
-          <td>${escapeHtml(l.device_name || l.device_id || '--')}</td>
-          <td><span class="badge ${badge}">${escapeHtml(eventName(l.event_type))}</span></td>
-          <td>${escapeHtml(eventDetails(l.details))}</td>
-        </tr>`;
-      }).join('');
-    }
-  } catch {
-    document.getElementById('recent-logs').innerHTML = '<tr><td colspan="4" class="empty-state">Failed to load logs</td></tr>';
-  }
-
-  if (isSuperAdmin()) {
-    try {
-      const partners = await API.get('/partners?status=pending');
-      const list = Array.isArray(partners) ? partners : (partners.items || []);
-      const tbody = document.getElementById('pending-partners');
-      if (!list.length) {
-        tbody.innerHTML = '<tr><td colspan="4" class="empty-state">No pending applications</td></tr>';
-      } else {
-        tbody.innerHTML = list.map(p => `
-          <tr>
-            <td>${escapeHtml(p.name)}</td>
-            <td>${escapeHtml(p.organization || '--')}</td>
-            <td>${timeAgo(p.created_at)}</td>
-            <td>
-              <button class="btn btn-sm btn-primary" onclick="approvePartner('${p.id}', this)">Approve</button>
-              <button class="btn btn-sm btn-outline" onclick="denyPartner('${p.id}', this)">Deny</button>
-            </td>
-          </tr>`).join('');
-      }
-    } catch {
-      document.getElementById('pending-partners').innerHTML = '<tr><td colspan="4" class="empty-state">Failed to load</td></tr>';
-    }
-  }
-})();
-
-async function approvePartner(id, btn) {
-  setLoading(btn, true);
-  try {
-    await API.put(`/partners/${id}/approve`);
-    btn.closest('tr').remove();
-    ToastManager.success('Partner approved');
-  } catch (e) { ToastManager.error(e.message); setLoading(btn, false); }
-}
-async function denyPartner(id, btn) {
-  setLoading(btn, true);
-  try {
-    await API.put(`/partners/${id}/deny`);
-    btn.closest('tr').remove();
-    ToastManager.success('Partner denied');
-  } catch (e) { ToastManager.error(e.message); setLoading(btn, false); }
-}
-</script>
+<script src="/admin/app.js"></script>
+<script src="/admin/events.js"></script>
+<script src="/admin/index.js"></script>
 </body>
 </html>

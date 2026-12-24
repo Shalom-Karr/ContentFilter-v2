@@ -1,37 +1,45 @@
-function getCookie(name) {
-  const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
-  return m ? decodeURIComponent(m[1]) : null;
-}
-function setCookie(name, value, days) {
-  const d = new Date(); d.setTime(d.getTime() + days * 86400000);
-  document.cookie = name + '=' + encodeURIComponent(value) + ';expires=' + d.toUTCString() + ';path=/;SameSite=Strict;Secure';
-}
-function deleteCookie(name) {
-  document.cookie = name + '=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/;SameSite=Strict;Secure';
+// Versions before 0.5.0 kept the session where scripts could read it. It is now a cookie only the server sees.
+for (const name of ['sk_token', 'sk_user']) {
+  localStorage.removeItem(name);
+  document.cookie = `${name}=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/;SameSite=Strict;Secure`;
 }
 
 const API = {
-  base: '/api',
-  token: localStorage.getItem('sk_token') || getCookie('sk_token'),
   user: null,
 
-  headers() {
-    const h = { 'Content-Type': 'application/json' };
-    if (this.token) h['Authorization'] = `Bearer ${this.token}`;
-    return h;
+  /** Gives the answer and its headers, or throws { status, message }. Never leaves the page. */
+  async fetch(method, path, body) {
+    const opts = { method, headers: {} };
+    // The server refuses changes without this header, which other sites cannot send.
+    if (method !== 'GET') opts.headers['X-Filter-Dashboard'] = '1';
+    if (body) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetch('/api' + path, opts)
+      .catch(() => { throw { status: 0, message: 'The server could not be reached. Check your internet and try again.' }; });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw { status: res.status, message: data.error || 'Something went wrong. Try again.' };
+    return { data, headers: res.headers };
   },
 
   async request(method, path, body) {
-    const opts = { method, headers: this.headers() };
-    if (body) opts.body = JSON.stringify(body);
-    const res = await fetch(this.base + path, opts);
-    if (res.status === 401) {
-      this.logout();
-      return;
-    }
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw { status: res.status, message: data.error || res.statusText, data };
-    return data;
+    return (await this.signedIn(this.fetch(method, path, body))).data;
+  },
+
+  /** One page of a list, and how many rows there are in all. */
+  async page(path) {
+    const { data, headers } = await this.signedIn(this.fetch('GET', path));
+    return { list: data, total: Number(headers.get('X-Total-Count')) || 0 };
+  },
+
+  /** Without a session the sign-in page opens, and whoever was waiting for the answer waits until then. */
+  signedIn(answer) {
+    return answer.catch(e => {
+      if (e.status !== 401) throw e;
+      window.location.href = '/admin/login.html';
+      return new Promise(() => {});
+    });
   },
 
   get(path) { return this.request('GET', path); },
@@ -39,73 +47,51 @@ const API = {
   put(path, body) { return this.request('PUT', path, body); },
   delete(path) { return this.request('DELETE', path); },
 
-  setToken(token) {
-    this.token = token;
-    localStorage.setItem('sk_token', token);
-    setCookie('sk_token', token, 7);
-  },
-
-  logout() {
-    this.token = null;
-    this.user = null;
-    localStorage.removeItem('sk_token');
-    localStorage.removeItem('sk_user');
-    deleteCookie('sk_token');
-    deleteCookie('sk_user');
-    window.location.href = '/admin/login.html';
-  },
-
-  parseJWT(token) {
+  async logout() {
     try {
-      const payload = token.split('.')[1];
-      return JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
-    } catch { return null; }
-  },
-
-  isExpired() {
-    if (!this.token) return true;
-    const p = this.parseJWT(this.token);
-    return !p || (p.exp && p.exp * 1000 < Date.now());
+      await this.post('/auth/logout');
+      window.location.href = '/admin/login.html';
+    } catch (e) {
+      ToastManager.error(`You are still signed in. ${e.message}`);
+    }
   }
 };
 
-// Auth guard
-function requireAuth() {
-  if (!API.token) API.token = localStorage.getItem('sk_token') || getCookie('sk_token');
-  if (!API.token || API.isExpired()) {
-    API.logout();
-    return false;
-  }
-  try {
-    API.user = JSON.parse(localStorage.getItem('sk_user') || getCookie('sk_user'));
-  } catch { /* ignore */ }
-  return true;
+// What buttons, switches and forms do. A page adds its own with registerActions(). In the HTML,
+// data-action names the action and data-arg is passed to it, followed by the element.
+const ACTIONS = {
+  logout: () => API.logout(),
+  openModal: id => openModal(id),
+};
+function registerActions(actions) { Object.assign(ACTIONS, actions); }
+
+function runAction(event) {
+  const el = event.target.closest('[data-action]');
+  if (!el || event.type !== (el.matches('form') ? 'submit' : el.matches('input, select') ? 'change' : 'click')) return;
+  // A click on a switch or tick box inside a clickable row is not a click on the row.
+  if (event.type === 'click' && event.target.closest('label, input')) return;
+  if (event.type === 'submit') event.preventDefault();
+  if (Object.hasOwn(ACTIONS, el.dataset.action)) ACTIONS[el.dataset.action](el.dataset.arg, el);
 }
+['click', 'change', 'submit'].forEach(type => document.addEventListener(type, runAction));
 
-// Role checks
-function isSuperAdmin() { return API.user && API.user.role === 'super_admin'; }
-function isApproved() { return API.user && API.user.status === 'approved'; }
+function isSuperAdmin() { return API.user?.role === 'super_admin'; }
 
-function applyRoleGuards() {
-  document.querySelectorAll('[data-role="super_admin"]').forEach(el => {
-    el.style.display = isSuperAdmin() ? '' : 'none';
+function showUser() {
+  document.body.classList.toggle('super-admin', isSuperAdmin());
+  document.querySelectorAll('.user-name').forEach(el => el.textContent = API.user.name || API.user.email);
+  document.querySelectorAll('.user-role').forEach(el => {
+    el.textContent = isSuperAdmin() ? 'Super Admin' : 'IT Partner';
+    el.className = 'user-role badge ' + (isSuperAdmin() ? 'badge-blue' : 'badge-green');
   });
-  if (API.user) {
-    document.querySelectorAll('.user-name').forEach(el => el.textContent = API.user.name || API.user.email);
-    document.querySelectorAll('.user-role').forEach(el => {
-      el.textContent = isSuperAdmin() ? 'Super Admin' : 'IT Partner';
-      el.className = 'badge ' + (isSuperAdmin() ? 'badge-blue' : 'badge-green');
-    });
-  }
 }
 
 // Sidebar
 function initSidebar() {
-  const path = window.location.pathname;
+  // The server may drop ".html" from the address.
+  const pageName = path => path.split('/').pop().replace('.html', '').replace(/^(admin)?$/, 'index');
   document.querySelectorAll('.sidebar-nav a').forEach(a => {
-    if (a.getAttribute('href') === path.split('/').pop() || a.getAttribute('href') === path) {
-      a.classList.add('active');
-    }
+    if (pageName(a.getAttribute('href')) === pageName(window.location.pathname)) a.classList.add('active');
   });
   const menuBtn = document.querySelector('.menu-btn');
   const sidebar = document.querySelector('.sidebar');
@@ -217,12 +203,12 @@ function escapeHtml(str) {
 
 function setLoading(btn, loading) {
   if (loading) {
-    btn.dataset.origText = btn.textContent;
+    btn.dataset.origHtml = btn.innerHTML;
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner"></span>';
   } else {
     btn.disabled = false;
-    btn.textContent = btn.dataset.origText || 'Submit';
+    btn.innerHTML = btn.dataset.origHtml;
   }
 }
 
@@ -278,14 +264,15 @@ function sidebarHTML() {
   <div class="sidebar" id="sidebar">
     <div class="sidebar-brand"><div class="brand">${Icons.shield} ShalomKarr Filter</div></div>
     <nav class="sidebar-nav">
-      <a href="index.html">${Icons.dashboard} Dashboard</a>
-      <a href="devices.html">${Icons.monitor} Devices</a>
-      <a href="partners.html" data-role="super_admin">${Icons.users} Partners</a>
-      <a href="logs.html">${Icons.list} Logs</a>
-      <a href="unblock-requests.html">${Icons.unlock} Unblock Requests</a>
-      <a href="reports.html">${Icons.alert} Problem Reports</a>
-      <a href="audit.html" data-role="super_admin">${Icons.shield} Audit Log</a>
-      <a href="setup.html">${Icons.monitor} Setup Device</a>
+      <a href="/admin/index.html">${Icons.dashboard} Dashboard</a>
+      <a href="/admin/devices.html">${Icons.monitor} Devices</a>
+      <a href="/admin/partners.html" data-role="super_admin">${Icons.users} Partners</a>
+      <a href="/admin/logs.html">${Icons.list} Logs</a>
+      <a href="/admin/unblock-requests.html">${Icons.unlock} Unblock Requests</a>
+      <a href="/admin/reports.html">${Icons.alert} Problem Reports</a>
+      <a href="/admin/audit.html" data-role="super_admin">${Icons.shield} Audit Log</a>
+      <a href="/admin/setup.html">${Icons.monitor} Setup Device</a>
+      <a href="/account">${Icons.settings} My Account</a>
     </nav>
     <div class="sidebar-footer">ShalomKarr Filter v2</div>
   </div>
@@ -296,29 +283,44 @@ function topbarHTML() {
   return `
   <div class="topbar">
     <div class="topbar-left">
-      <button class="menu-btn" id="menu-btn">${Icons.menu}</button>
+      <button class="menu-btn" id="menu-btn">${Icons.menu} Menu</button>
       <h1 class="page-title" id="page-title"></h1>
     </div>
     <div class="topbar-right">
       <button class="btn btn-ghost btn-sm" id="theme-toggle" title="Light or dark colours">${Icons.sun} Theme</button>
       <span class="user-name"></span>
       <span class="user-role badge badge-blue"></span>
-      <button class="btn btn-ghost btn-sm" onclick="API.logout()" title="Log out">${Icons.logout} Log out</button>
+      <button class="btn btn-ghost btn-sm" data-action="logout" title="Log out">${Icons.logout} Log out</button>
     </div>
   </div>`;
 }
 
-// Init common page elements
-function initPage(title) {
-  if (!requireAuth()) return false;
-  if (API.user && API.user.status === 'pending') {
-    window.location.href = '/admin/awaiting.html';
-    return false;
-  }
-  document.getElementById('page-title').textContent = title;
-  applyRoleGuards();
+// Pages with a sidebar
+const layoutMain = document.querySelector('.layout > .main');
+if (layoutMain) {
+  layoutMain.insertAdjacentHTML('beforebegin', sidebarHTML());
+  layoutMain.insertAdjacentHTML('afterbegin', topbarHTML());
   initSidebar();
   initTheme();
   initModals();
+}
+
+/** Asks the server who is signed in. False when the page cannot be used. */
+async function initPage(title) {
+  document.getElementById('page-title').textContent = title;
+  try {
+    API.user = await API.get('/account/profile');
+  } catch (e) {
+    const card = document.createElement('div');
+    card.className = 'card empty-state';
+    card.textContent = e.message;
+    document.querySelector('.content').replaceChildren(card);
+    return false;
+  }
+  if (API.user.status === 'pending') {
+    window.location.href = '/admin/awaiting.html';
+    return false;
+  }
+  showUser();
   return true;
 }

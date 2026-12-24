@@ -4,15 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Device Setup - ShalomKarr Filter</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="/admin/style.css">
 </head>
 <body>
 <div class="layout">
-  <script src="app.js"></script>
-  <script src="presets.js"></script>
-  <script>document.write(sidebarHTML())</script>
   <div class="main">
-    <script>document.write(topbarHTML())</script>
     <div class="content">
 
       <!-- Step 1: Device Info -->
@@ -36,7 +32,7 @@
           <h3 style="margin:1.5rem 0 .25rem">What to block</h3>
           <p class="hint">Pick a preset, then change anything you like. These settings are saved when you register the device.</p>
           <div id="preset-box" style="margin-bottom:1.5rem"></div>
-          <button class="btn btn-primary" id="register-btn" onclick="registerDevice()">Register Device</button>
+          <button class="btn btn-primary" id="register-btn" data-action="registerDevice">Register Device</button>
         </div>
       </div>
 
@@ -52,7 +48,7 @@
           <p style="color:var(--text-muted);font-size:.875rem;margin-bottom:.75rem">Copy this key and paste it into the installer:</p>
           <div style="display:flex;gap:.5rem;align-items:center;margin-bottom:1.5rem">
             <code id="activation-key-display" style="flex:1;padding:.75rem 1rem;background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;font-size:1.125rem;word-break:break-all;user-select:all;text-align:center;letter-spacing:.05em"></code>
-            <button class="btn btn-primary btn-sm" onclick="copyKey()" id="copy-btn">Copy</button>
+            <button class="btn btn-primary btn-sm" data-action="copyKey" id="copy-btn">Copy</button>
           </div>
 
           <h3 style="margin-bottom:.75rem">Install the Filter</h3>
@@ -72,89 +68,15 @@
             <span class="spinner" style="margin-right:.5rem"></span>
             Waiting for device to connect...
           </div>
-          <button class="btn btn-outline" onclick="checkConnection()" style="margin-top:1rem">Check Now</button>
+          <button class="btn btn-outline" data-action="checkConnection" style="margin-top:1rem">Check Now</button>
         </div>
       </div>
 
     </div>
   </div>
 </div>
-<script>
-let deviceData = null;
-let presets = null;
-
-async function registerDevice() {
-  if (!initPage('Device Setup')) return;
-  const name = document.getElementById('device-name').value.trim();
-  if (!name) { ToastManager.error('Device name is required'); return; }
-
-  let settings;
-  try { settings = presets.read(); } catch (e) { return ToastManager.error(e.message); }
-  const btn = document.getElementById('register-btn');
-  setLoading(btn, true);
-
-  try {
-    const deviceId = 'dev-' + Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, '0')).join('');
-    deviceData = await API.post('/devices', { device_id: deviceId, name, settings });
-
-    const pin = document.getElementById('device-pin').value.trim();
-    const maxPause = parseInt(document.getElementById('max-pause').value) || 30;
-    if (pin || maxPause !== 30) {
-      const pinBody = { max_pause_minutes: maxPause, pin_permissions: JSON.stringify(['pause']) };
-      if (pin) pinBody.pin = pin;
-      await API.put(`/devices/${deviceData.id}/pin`, pinBody);
-    }
-
-    showInstallStep();
-  } catch (e) {
-    ToastManager.error(e.message || 'Failed to register device');
-    setLoading(btn, false);
-  }
-}
-
-function showInstallStep() {
-  document.getElementById('step-1').style.display = 'none';
-  document.getElementById('step-2').style.display = 'block';
-  document.getElementById('step-3').style.display = 'block';
-
-  document.getElementById('activation-key-display').textContent = deviceData.activation_key || '(no key)';
-  pollConnection(deviceData.id);
-}
-
-function copyKey() {
-  const key = document.getElementById('activation-key-display').textContent;
-  navigator.clipboard.writeText(key).then(() => {
-    const btn = document.getElementById('copy-btn');
-    btn.textContent = 'Copied!';
-    setTimeout(() => btn.textContent = 'Copy', 2000);
-  });
-}
-
-let pollTimer = null;
-function pollConnection(deviceId) {
-  if (pollTimer) clearInterval(pollTimer);
-  pollTimer = setInterval(() => checkConnection(deviceId), 10000);
-}
-
-async function checkConnection(deviceId) {
-  if (!deviceId && deviceData) deviceId = deviceData.id;
-  if (!deviceId) return;
-  try {
-    const device = await API.get('/devices/' + deviceId);
-    if (device.last_heartbeat) {
-      if (pollTimer) clearInterval(pollTimer);
-      document.getElementById('verify-status').innerHTML =
-        '<div style="color:var(--link);font-size:1.25rem;font-weight:700;margin-bottom:.5rem">Connected!</div>' +
-        '<div style="color:var(--text-muted);font-size:.875rem">Device is online and filtering is active.<br>Last heartbeat: ' + timeAgo(device.last_heartbeat) + '</div>' +
-        '<a href="devices.html" class="btn btn-primary" style="margin-top:1rem">Go to Devices</a>';
-    }
-  } catch { /* keep polling */ }
-}
-
-(function() {
-  if (!initPage('Device Setup')) return;
-  presets = presetForm(document.getElementById('preset-box'), {});
-})();
-</script>
+<script src="/admin/app.js"></script>
+<script src="/admin/presets.js"></script>
+<script src="/admin/setup.js"></script>
 </body>
 </html>

@@ -669,7 +669,19 @@ Without a code, administrators cannot stop or delete the services either (see [S
 - **Email:** Resend API (free tier, 3K emails/month) for OTP codes and notifications
 - **Deployment:** `npx wrangler deploy` from repo root (config in `wrangler.jsonc`) to `filter.shalomkarr.com`
 - **Dashboard assets:** served from `dashboard/` directory via Cloudflare Assets binding at `/admin/*`
-- **Public pages:** `/download` (installer download), `/account` (device management), `/` (block page)
+- **Public pages:** `/download` (installer download), `/` (block page)
+- **Account page:** `/account` (name, organization, password). People who are not signed in go to the sign-in page
+
+### Dashboard pages
+
+Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the helpers it needs and its own script, for example `devices.html` and `devices.js`.
+
+- **Policy:** pages have no inline scripts, no `on...` attributes and no `document.write`, so they work under `script-src 'self'`. Links to scripts, styles and pages start with `/admin/`, because the same page can be served from `/account`, `/login` or `/admin/login.html`.
+- **Buttons, switches and forms:** the HTML names an action, `data-action="removeApp" data-arg="2"`. The page lists its actions with `registerActions({ removeApp })`, and one listener in `app.js` runs them as `action(arg, element)`. A name that is not in the list does nothing.
+- **Session:** the server sets a cookie that scripts cannot read. `app.js` asks `/api/account/profile` who is signed in; nothing about the account is stored in the browser. Every request that changes something sends `X-Filter-Dashboard: 1`. An answer of 401 opens the sign-in page.
+- **Signing in:** `login.html` is the only place. It has the sign-in form, the code from the email with "Resend code", and the password reset. `register.html` sends new people there to confirm their email.
+- **Lists:** `/api/logs` filters on the server. The header `X-Total-Count` gives the number of matching rows, for the page buttons.
+- **Tests:** `workers/test/dashboard.test.mjs` runs the page scripts with a small stand-in for the browser. It does not replace looking at the pages in a browser.
 
 ### Endpoints
 
@@ -678,7 +690,8 @@ Without a code, administrators cannot stop or delete the services either (see [S
 | `POST` | `/api/auth/register` | None | Create IT partner account (pending email verify) |
 | `POST` | `/api/auth/login` | None | Login → password check → sends OTP email |
 | `POST` | `/api/auth/verify-email` | None | Verify email with 6-digit code → status becomes `pending` (admin approval) |
-| `POST` | `/api/auth/verify-login-otp` | None | Complete login with email OTP → JWT |
+| `POST` | `/api/auth/verify-login-otp` | None | Complete login with email OTP → session cookie |
+| `POST` | `/api/auth/logout` | None | End the session |
 | `POST` | `/api/auth/resend-otp` | None | Send a new code. For a login code it needs the challenge from `/api/auth/login` |
 | `POST` | `/api/auth/forgot-password` | None | Send password reset code |
 | `POST` | `/api/auth/reset-password` | None | Reset password with code |
@@ -686,7 +699,7 @@ Without a code, administrators cannot stop or delete the services either (see [S
 | `PUT` | `/api/account/profile` | JWT | Update profile |
 | `POST` | `/api/account/change-password` | JWT | Change password |
 | `GET` | `/api/dashboard/stats` | JWT | Dashboard stats (device count, active, blocked today, pending unblocks) |
-| `GET` | `/api/logs` | JWT | Global activity logs with device_id/event_type filtering |
+| `GET` | `/api/logs` | JWT | Global activity logs, filtered by device_id, event_type, from and before. `X-Total-Count` gives the number of matching rows |
 | `GET` | `/api/devices` | JWT | List user's devices |
 | `POST` | `/api/devices` | JWT | Create device → returns activation_key |
 | `POST` | `/api/devices/activate` | None | Installer activates with key → gets device_id, account_id and device_token |

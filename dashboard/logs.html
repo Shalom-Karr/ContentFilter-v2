@@ -4,15 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Logs - ShalomKarr Filter</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="/admin/style.css">
 </head>
 <body>
 <div class="layout">
-  <script src="app.js"></script>
-<script src="events.js"></script>
-  <script>document.write(sidebarHTML())</script>
   <div class="main">
-    <script>document.write(topbarHTML())</script>
     <div class="content">
       <h2 class="page-title">Activity Logs</h2>
 
@@ -43,7 +39,7 @@
           </select>
         </div>
         <div class="form-group" style="display:flex;align-items:flex-end">
-          <button class="btn btn-primary" onclick="applyFilters()">Filter</button>
+          <button class="btn btn-primary" data-action="applyFilters">Filter</button>
         </div>
       </div>
 
@@ -59,95 +55,8 @@
     </div>
   </div>
 </div>
-<script>
-let logOffset = 0;
-const LOG_LIMIT = 50;
-
-(async () => {
-  if (!initPage('Logs')) return;
-  loadDeviceFilter();
-  loadLogs();
-})();
-
-async function loadDeviceFilter() {
-  try {
-    const devices = await API.get('/devices');
-    const list = Array.isArray(devices) ? devices : (devices.items || []);
-    const sel = document.getElementById('filter-device');
-    list.forEach(d => {
-      const opt = document.createElement('option');
-      opt.value = d.id;
-      opt.textContent = d.name || d.device_id || d.id;
-      sel.appendChild(opt);
-    });
-  } catch { /* ignore */ }
-}
-
-function getFilterParams() {
-  const params = new URLSearchParams();
-  const device = document.getElementById('filter-device').value;
-  const event = document.getElementById('filter-event').value;
-  if (device) params.set('device_id', device);
-  if (event) params.set('event_type', event);
-  // Days as this browser's time zone sees them; the end day is included.
-  const day = (id, days) => {
-    const [y, m, d] = document.getElementById(id).value.split('-').map(Number);
-    return y ? new Date(y, m - 1, d + days).toISOString() : '';
-  };
-  const from = day('filter-start', 0), before = day('filter-end', 1);
-  if (from) params.set('from', from);
-  if (before) params.set('before', before);
-  return params.toString();
-}
-
-function applyFilters() {
-  logOffset = 0;
-  loadLogs();
-}
-
-async function loadLogs() {
-  const tbody = document.getElementById('log-list');
-  tbody.innerHTML = '<tr class="loading-row"><td colspan="4"><span class="spinner"></span></td></tr>';
-  try {
-    const filters = getFilterParams();
-    const sep = filters ? '&' : '';
-    const logs = await API.get(`/logs?limit=${LOG_LIMIT}&offset=${logOffset}${sep}${filters}`);
-    const list = Array.isArray(logs) ? logs : (logs.items || []);
-    if (!list.length) {
-      tbody.innerHTML = '<tr><td colspan="4" class="empty-state">No logs found</td></tr>';
-      document.getElementById('log-pagination').innerHTML = '';
-      return;
-    }
-    tbody.innerHTML = list.map(l => {
-      let badge = 'badge-muted';
-      if (l.event_type === 'blocked') badge = 'badge-red';
-      else if (l.event_type === 'allowed') badge = 'badge-green';
-      else if (l.event_type === 'pause') badge = 'badge-yellow';
-      return `<tr>
-        <td style="white-space:nowrap">${formatDate(l.created_at)}</td>
-        <td>${escapeHtml(l.device_name || l.device_id || '--')}</td>
-        <td><span class="badge ${badge}">${escapeHtml(eventName(l.event_type))}</span></td>
-        <td>${escapeHtml(eventDetails(l.details))}</td>
-      </tr>`;
-    }).join('');
-    const pag = document.getElementById('log-pagination');
-    pag.innerHTML = '';
-    if (logOffset > 0) {
-      const prev = document.createElement('button');
-      prev.textContent = 'Prev';
-      prev.addEventListener('click', () => { logOffset = Math.max(0, logOffset - LOG_LIMIT); loadLogs(); });
-      pag.appendChild(prev);
-    }
-    if (list.length === LOG_LIMIT) {
-      const next = document.createElement('button');
-      next.textContent = 'Next';
-      next.addEventListener('click', () => { logOffset += LOG_LIMIT; loadLogs(); });
-      pag.appendChild(next);
-    }
-  } catch {
-    tbody.innerHTML = '<tr><td colspan="4" class="empty-state">Failed to load logs</td></tr>';
-  }
-}
-</script>
+<script src="/admin/app.js"></script>
+<script src="/admin/events.js"></script>
+<script src="/admin/logs.js"></script>
 </body>
 </html>

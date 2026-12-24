@@ -27,6 +27,14 @@ a:hover{text-decoration:underline}
 .auth-card h1{font-size:1.5rem;margin-bottom:.25rem}
 .auth-card .subtitle{color:var(--text-muted);margin-bottom:1.5rem;font-size:.875rem}
 
+.auth-card form .btn-primary{width:100%}
+.auth-links{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.25rem 1rem;margin-top:.75rem;font-size:.875rem}
+.auth-message{font-size:.8125rem;color:var(--danger);margin-bottom:.75rem}
+.auth-message[data-kind=success]{color:var(--success)}
+.auth-message:empty{margin:0}
+.link-btn{background:none;border:0;padding:0;font:inherit;color:var(--link);cursor:pointer}
+.link-btn:hover{text-decoration:underline}
+
 /* Brand */
 .brand{display:flex;align-items:center;gap:.5rem;font-weight:700;font-size:1.125rem;color:var(--text)}
 .brand svg{width:28px;height:28px;flex-shrink:0}
@@ -47,7 +55,10 @@ a:hover{text-decoration:underline}
 .topbar{display:flex;align-items:center;justify-content:space-between;padding:.75rem 1.5rem;border-bottom:1px solid var(--border);background:var(--card);position:sticky;top:0;z-index:30;gap:1rem}
 .topbar-left{display:flex;align-items:center;gap:.75rem}
 .topbar-right{display:flex;align-items:center;gap:.75rem}
-.menu-btn{display:none;background:none;border:none;color:var(--text);cursor:pointer;padding:.25rem}
+.topbar .page-title{margin:0}
+/* Hidden until the server has said that this is the owner. */
+body:not(.super-admin) [data-role="super_admin"]{display:none}
+.menu-btn{display:none;align-items:center;gap:.375rem;font:inherit;background:none;border:none;color:var(--text);cursor:pointer;padding:.25rem}
 .menu-btn svg{width:24px;height:24px}
 .content{padding:1.5rem;flex:1}
 .page-title{font-size:1.25rem;font-weight:700;margin-bottom:1.25rem}
@@ -72,6 +83,7 @@ tbody td{padding:.75rem 1rem;border-bottom:1px solid var(--border);vertical-alig
 tbody tr{transition:background .1s}
 tbody tr:hover{background:var(--card-hover)}
 tbody tr.clickable{cursor:pointer}
+.pick-cell{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;margin:-.75rem -.5rem}
 
 /* Badges */
 .badge{display:inline-flex;align-items:center;padding:.125rem .5rem;border-radius:999px;font-size:.75rem;font-weight:600;white-space:nowrap}
@@ -110,8 +122,9 @@ textarea.form-input{resize:vertical;min-height:80px}
 
 /* Toggles */
 .toggle{position:relative;display:inline-flex;align-items:center;gap:.5rem;cursor:pointer;font-size:.875rem}
-.toggle input{display:none}
-.toggle-track{width:36px;height:20px;background:var(--border);border-radius:10px;transition:background .2s;flex-shrink:0}
+.toggle input{position:absolute;opacity:0;pointer-events:none;width:36px;height:20px}
+.toggle input:focus-visible+.toggle-track{outline:2px solid var(--link);outline-offset:2px}
+.toggle-track{position:relative;width:36px;height:20px;background:var(--border);border-radius:10px;transition:background .2s;flex-shrink:0}
 .toggle input:checked+.toggle-track{background:var(--accent)}
 .toggle-track::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;background:#fff;border-radius:50%;transition:transform .2s}
 .toggle input:checked+.toggle-track::after{transform:translateX(16px)}
@@ -135,7 +148,7 @@ textarea.form-input{resize:vertical;min-height:80px}
 
 /* Toast */
 .toast-container{position:fixed;top:1rem;right:1rem;z-index:200;display:flex;flex-direction:column;gap:.5rem;pointer-events:none}
-.toast{pointer-events:auto;padding:.75rem 1rem;border-radius:var(--radius);font-size:.875rem;display:flex;align-items:center;gap:.5rem;animation:toast-in .3s ease;min-width:260px;max-width:400px;box-shadow:0 4px 12px rgba(0,0,0,.3)}
+.toast{pointer-events:auto;padding:.75rem 1rem;border-radius:var(--radius);font-size:.875rem;display:flex;align-items:center;gap:.5rem;animation:toast-in .3s ease;min-width:260px;max-width:min(400px,calc(100vw - 2rem));box-shadow:0 4px 12px rgba(0,0,0,.3)}
 .toast-success{background:#166534;color:#bbf7d0}
 .toast-error{background:#991b1b;color:#fecaca}
 .toast-info{background:#1e40af;color:#bfdbfe}
@@ -204,6 +217,11 @@ textarea.form-input{resize:vertical;min-height:80px}
   .filters{flex-direction:column;align-items:stretch}
   .filters .form-input{min-width:0;width:100%}
 }
+@media(max-width:768px){
+  .btn,.link-btn,.menu-btn,.tab-btn,.pagination button,.form-input,.sidebar-nav a,.auth-links a,.toggle{min-height:44px}
+  .sidebar-nav a,.auth-links a{display:flex;align-items:center}
+  .pagination button{min-width:44px}
+}
 @media(max-width:480px){
   .stats{grid-template-columns:1fr}
   .auth-card{padding:1.5rem}
@@ -219,7 +237,7 @@ textarea.form-input{resize:vertical;min-height:80px}
 .preset-hours-row{display:flex;flex-wrap:wrap;gap:.75rem;align-items:flex-end;padding:.75rem 0;border-bottom:1px solid var(--border);margin-bottom:.75rem}
 .preset-hours-row fieldset{border:0;padding:0;display:flex;flex-wrap:wrap;gap:.25rem .75rem;flex-basis:100%}
 .preset-hours-row legend{font-size:.8125rem;color:var(--text-muted);margin-bottom:.25rem}
-.preset-hours-row fieldset label{display:inline-flex;align-items:center;gap:.25rem;min-height:32px}
+.preset-hours-row fieldset label{display:inline-flex;align-items:center;gap:.25rem;min-height:44px}
 .preset-sites{display:block;font-size:.875rem;color:var(--text-muted)}
 .preset-sites textarea{margin-top:.375rem;width:100%;resize:vertical}
 #preset-box h4{margin:1.25rem 0 .5rem}
@@ -234,5 +252,4 @@ textarea.form-input{resize:vertical;min-height:80px}
 .report-foot svg{width:16px;height:16px}
 .hint{font-size:.875rem;color:var(--text-muted);margin-bottom:.5rem}
 .rule{display:flex;align-items:flex-start;gap:.75rem;min-height:44px;padding:.375rem 0}
-.rule .toggle-track{position:relative}
 .rule small{display:block;color:var(--text-muted);font-size:.8125rem}

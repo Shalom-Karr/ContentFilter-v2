@@ -13,6 +13,7 @@
 - A login code works only in the browser that gave the right password.
 - Wrong passwords are also counted per account, from all addresses together.
 - One address cannot make the server send emails without limit.
+- The dashboard keeps no sign-in token where scripts can read it, and removes the ones older versions stored. Its pages contain no inline scripts, so the browser can refuse any script that is not ours.
 - On a new server, the owner's account needs a secret set with the deploy. Before, the first person to sign up became the owner.
 
 ### New
@@ -23,10 +24,20 @@
 
 ### Changed
 
+- There is one sign-in page, with "Resend code" and the password reset. "Code sent" appears only when a code was sent; otherwise the reason is shown.
+- After signing up you enter the code from the email at once. Before, the sign-up page did not ask for it.
+- The account page has only your name, organization and password, and the same menu as the other pages. PCs and logs are under Devices and Logs, which already did the same.
+- The logs page shows how many pages there are, and a filter covers all of them.
+- Buttons are large enough for a finger on phones, and switches can be used with the keyboard.
 - The download page shows the newest version by itself.
 - Dating and violence are blocked by default, for every PC whose categories were never changed.
 - With "Allowed sites only" on, no-internet hours now close the allowed sites too. Without it, allowed sites stay open during those hours, as before.
 - A website that gives its own name this PC's address is refused.
+
+### Fixed
+
+- Signing out on the approval page did not end the session.
+- Typing a wrong current password on the account page signed you out.
 
 ### Known limits
 
