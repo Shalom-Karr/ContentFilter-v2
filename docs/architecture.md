@@ -679,7 +679,7 @@ Without a code, administrators cannot stop or delete the services either (see [S
 | `POST` | `/api/auth/login` | None | Login → password check → sends OTP email |
 | `POST` | `/api/auth/verify-email` | None | Verify email with 6-digit code → status becomes `pending` (admin approval) |
 | `POST` | `/api/auth/verify-login-otp` | None | Complete login with email OTP → JWT |
-| `POST` | `/api/auth/resend-otp` | None | Resend the code that confirms a new account's email. A new login code comes from `/api/auth/login` |
+| `POST` | `/api/auth/resend-otp` | None | Send a new code. For a login code it needs the challenge from `/api/auth/login` |
 | `POST` | `/api/auth/forgot-password` | None | Send password reset code |
 | `POST` | `/api/auth/reset-password` | None | Reset password with code |
 | `GET` | `/api/account/profile` | JWT | Get user profile |
@@ -725,7 +725,20 @@ Without a code, administrators cannot stop or delete the services either (see [S
 
 ### Rate limiting
 
-D1-backed rate limiting: 5 attempts per 15-min window per IP+email, 30-min lockout. Applied to all auth endpoints.
+Counts are kept in D1.
+
+- **Per address:** 5 wrong tries in 15 minutes lock that address out of the action for 30 minutes. For signing up, asking for a new code and asking for a password reset, every request counts.
+- **Per account, from all addresses together:** 30 wrong passwords, 5 codes of each kind an hour.
+- **Per code:** 5 wrong guesses, then the code is dead. A new code cancels the older ones, and every code works once.
+
+An hourly cron job removes old counts.
+
+### Signing in
+
+1. `/api/auth/login` checks the password, sends a 6-digit code by email and returns a random `challenge`. The server keeps only its hash.
+2. `/api/auth/verify-login-otp` needs the code and that challenge, so a code is worthless without the password. Asking for a new code needs the challenge too.
+
+A forgotten password is replaced with an 8-digit code from an email. Someone who can read a manager's mailbox can therefore still take over the account.
 
 ### User roles and registration flow
 
@@ -735,7 +748,7 @@ D1-backed rate limiting: 5 attempts per 15-min window per IP+email, 30-min locko
 | `it_partner` | Manage own devices, view own device logs and unblock requests |
 
 **Registration flow:**
-1. First account → `super_admin`, `approved` immediately (skip email verification)
+1. The owner's account → `super_admin`, approved at once. It needs the server's `BOOTSTRAP_SECRET` and is refused once there is an owner
 2. All other accounts → `it_partner`, `pending_verification`
 3. User verifies email with 6-digit code → status becomes `pending`
 4. Super admin approves → status becomes `approved`, notification email sent
@@ -759,7 +772,7 @@ blocklist_entries   (id TEXT PK, category, domain, added_by, created_at)
 unblock_requests    (id TEXT PK, device_id FK, domain, reason, status DEFAULT 'pending',
                      reviewed_by, reviewed_at, created_at)
 problem_reports     (id TEXT PK, device_id FK, kind, domain, message, version, created_at, received_at, done_at)
-email_otps          (id TEXT PK, account_id FK, code, purpose, expires_at, used DEFAULT 0, created_at)
+email_otps          (id TEXT PK, account_id FK, code, purpose, expires_at, used DEFAULT 0, created_at, challenge_hash)
 password_resets     (id TEXT PK, account_id FK, code, expires_at, used DEFAULT 0, created_at)
 rate_limits         (key TEXT PK, attempts, first_attempt, last_attempt, locked_until)
 ```

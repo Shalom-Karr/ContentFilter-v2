@@ -78,7 +78,7 @@ The person using the filtered device. No dashboard access.
      → Cannot log in
 ```
 
-The first account ever made becomes the Super Admin and is approved at once.
+The Super Admin's own account is made with the secret set when the server was deployed (see the README). There can be only one made this way.
 
 ### Login (all roles, 2FA required)
 
@@ -112,7 +112,7 @@ POST   /api/auth/register              — Create account (pending_verification)
 POST   /api/auth/login                 — Password check → sends OTP
 POST   /api/auth/verify-email          — Verify the email code → waits for approval
 POST   /api/auth/verify-login-otp      — Verify login OTP → JWT
-POST   /api/auth/resend-otp            — Resend the code for a new account
+POST   /api/auth/resend-otp            — Send a new code
 POST   /api/auth/forgot-password       — Send password reset code
 POST   /api/auth/reset-password        — Reset password with code
 ```

@@ -246,6 +246,16 @@ npx wrangler d1 migrations apply shalomkarr-filter --remote            # Before 
 npx wrangler deploy                                                    # API and dashboard together
 ```
 
+On a new installation, make the owner's account once. Set a long random secret, then use it:
+
+```bash
+npx wrangler secret put JWT_SECRET
+npx wrangler secret put BOOTSTRAP_SECRET
+curl https://<your server>/api/auth/register -H 'Content-Type: application/json' \
+  -d '{"name":"...","email":"...","password":"...","bootstrap_secret":"..."}'
+npx wrangler secret delete BOOTSTRAP_SECRET
+```
+
 ## Block Page
 
 When a site is blocked, the user sees a branded page at **filter.shalomkarr.com** showing:

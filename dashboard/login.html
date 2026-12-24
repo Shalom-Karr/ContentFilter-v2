@@ -51,6 +51,7 @@
 <script>
 const API_BASE = '/api';
 let loginState = 'credentials';
+let loginChallenge = '';
 let loginEmail = '';
 
 function showError(msg) {
@@ -98,6 +99,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
       if (!res.ok) throw new Error(data.error || 'Login failed');
 
       if (data.requires_otp) {
+        loginChallenge = data.challenge;
         loginState = 'otp';
         document.getElementById('cred-fields').style.display = 'none';
         document.getElementById('otp-fields').style.display = 'block';
@@ -125,7 +127,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
       const res = await fetch(API_BASE + '/auth/verify-login-otp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: loginEmail, code })
+        body: JSON.stringify({ email: loginEmail, code, challenge: loginChallenge })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Verification failed');

@@ -1,6 +1,8 @@
 export interface Env {
   DB: D1Database;
   JWT_SECRET: string;
+  /** Needed once, to create the owner's account on a new server. */
+  BOOTSTRAP_SECRET?: string;
   RESEND_API_KEY: string;
   ASSETS?: { fetch: (request: Request) => Promise<Response> };
 }

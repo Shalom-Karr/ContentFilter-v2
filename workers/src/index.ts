@@ -1,3 +1,4 @@
+import { cleanupExpiredEntries } from './ratelimit';
 import { Env } from './types';
 import { jsonResponse, corsHeaders, handleCors } from './middleware';
 import { login, register, verifyEmail, verifyLoginOtp, resendOtp, forgotPassword, resetPassword, changePassword, getProfile, updateProfile } from './auth';
@@ -185,5 +186,9 @@ export default {
       if (blockResponse.status !== 404) return blockResponse;
     }
     return jsonResponse({ error: 'Not found' }, 404);
+  },
+
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    await cleanupExpiredEntries(env);
   },
 };

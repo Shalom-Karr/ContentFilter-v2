@@ -9,6 +9,12 @@
 - The dashboard now has the form for entering a reset code, which was missing.
 - Server errors no longer show internal details.
 
+### Security (server, new in 0.5.0)
+- A login code works only in the browser that gave the right password.
+- Wrong passwords are also counted per account, from all addresses together.
+- One address cannot make the server send emails without limit.
+- On a new server, the owner's account needs a secret set with the deploy. Before, the first person to sign up became the owner.
+
 ### New
 
 - **Watch-only mode.** One switch per PC. It blocks nothing and lists what would have been blocked, for finding wrong blocks on a new PC. Only the manager can turn it on, in the dashboard. The dashboard, the PC's status page and the tray say the PC is not protected.
@@ -17,6 +23,7 @@
 
 ### Changed
 
+- The download page shows the newest version by itself.
 - Dating and violence are blocked by default, for every PC whose categories were never changed.
 - With "Allowed sites only" on, no-internet hours now close the allowed sites too. Without it, allowed sites stay open during those hours, as before.
 - A website that gives its own name this PC's address is refused.

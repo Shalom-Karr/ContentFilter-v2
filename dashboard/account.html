@@ -459,6 +459,7 @@ function toggleSidebar() {
 // --- Auth ---
 
 let pendingEmail = '';
+let loginChallenge = '';
 let otpPurpose = '';
 
 function hideAllViews() {
@@ -536,6 +537,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
       return;
     }
     if (data.requires_otp) {
+      loginChallenge = data.challenge;
       showOtp('login', data.email, 'Two-factor authentication', 'We sent a 6-digit code to ' + data.email);
       return;
     }
@@ -604,7 +606,7 @@ document.getElementById('otp-form').addEventListener('submit', async (e) => {
     const res = await fetch(API + endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: pendingEmail, code })
+      body: JSON.stringify({ email: pendingEmail, challenge: loginChallenge, code })
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Verification failed');
@@ -627,11 +629,10 @@ async function handleResendOtp() {
   const link = document.getElementById('resend-link');
   link.textContent = 'Sending...';
   try {
-    const login = otpPurpose === 'login';
-    const res = await fetch(API + (login ? '/auth/login' : '/auth/resend-otp'), {
+    const res = await fetch(API + '/auth/resend-otp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: pendingEmail, ...(login ? { password: document.getElementById('login-password').value } : { purpose: otpPurpose }) })
+      body: JSON.stringify({ email: pendingEmail, purpose: otpPurpose, challenge: loginChallenge })
     });
     if (!res.ok) throw new Error();
     link.textContent = 'Code sent!';
