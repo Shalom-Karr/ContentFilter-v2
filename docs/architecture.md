@@ -748,7 +748,7 @@ The activation key works for one PC. Setup makes the device token itself and sav
 
 The same EXE handles uninstall when invoked with `/uninstall` or `--uninstall`:
 
-1. Asks for the uninstall code and has it checked (see Uninstall code below)
+1. Asks for the uninstall code and has it checked (see Uninstall code below). If Windows says that the agent's service does not exist, any text is accepted: an earlier uninstall had the right code and was cut off after step 4, for example by a power failure. Step 4 also deletes the hash of the recovery code, so there is nothing left to check against
 2. Stops the watchdog, then the agent, and ends the tray app
 3. Cleans up by itself, so a damaged agent program does not matter: original DNS back, firewall rules and certificate removed
 4. Deletes both services

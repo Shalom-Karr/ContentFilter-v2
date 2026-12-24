@@ -864,6 +864,12 @@ fn register_uninstaller() -> Result<(), String> {
     Ok(())
 }
 
+/// An uninstall that was cut off after it deleted the services has already had the right code, and nothing is left
+/// that could check one. While the filter is there, only Windows itself can delete its services.
+fn may_uninstall<T, E>(agent: Result<Option<T>, E>, check_code: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    if matches!(agent, Ok(None)) { Ok(()) } else { check_code() }
+}
+
 fn authorize_uninstall(code: &str) -> Result<(), String> {
     let resp = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
@@ -932,7 +938,9 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<String, String> {
     // Codes work once, so a retry after a later step failed must not ask the server again.
     static AUTHORIZED: AtomicBool = AtomicBool::new(false);
     if !AUTHORIZED.load(Ordering::SeqCst) {
-        if recovery::is_recovery_code(code) { recovery::unlock(code) } else { authorize_uninstall(code) }?;
+        may_uninstall(health::service("ContentFilterAgent"), || {
+            if recovery::is_recovery_code(code) { recovery::unlock(code) } else { authorize_uninstall(code) }
+        })?;
         AUTHORIZED.store(true, Ordering::SeqCst);
     }
     next(hwnd_raw);
@@ -1529,6 +1537,15 @@ unsafe fn run_gui() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_uninstall_that_was_cut_off_goes_on_without_a_code() {
+        let refused = || Err("wrong code".to_string());
+        assert!(may_uninstall(Ok::<Option<()>, ()>(None), refused).is_ok(), "the services are gone already");
+        assert!(may_uninstall(Ok::<_, ()>(Some(())), refused).is_err(), "the filter is there");
+        assert!(may_uninstall(Err::<Option<()>, _>(()), refused).is_err(), "Windows does not say");
+        assert!(may_uninstall(Ok::<_, ()>(Some(())), || Ok(())).is_ok());
+    }
 
     #[test]
     fn says_protected_only_when_blocking_was_seen() {

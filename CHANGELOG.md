@@ -52,6 +52,8 @@
 - The watchdog no longer waits forever when the agent program hangs while it locks the filter. It ends it after 30 seconds and goes on watching.
 - The built-in SQLite, which keeps the log on the PC, goes from 3.45.0 to 3.55.0.
 - Uninstalling also removes the filter window's own data from each Windows user's folder.
+- An uninstall that was cut off halfway, for example by a power failure, can be started again and finishes. Before, no code was accepted any more and the leftovers stayed.
+- When the server cannot check an uninstall code, the message now also names the recovery code.
 - Google Translate's page proxy and the Wayback Machine are on the VPNs and proxies list. They show other sites' pages.
 - Safe search also covers Brave Search and Yandex. Startpage is sent to its safe address, but it is not confirmed that this hides explicit results.
 

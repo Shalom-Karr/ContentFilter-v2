@@ -456,7 +456,7 @@ async fn handle_uninstall(request: &str, config: &FilterConfig) -> String {
         Ok(200) => json_response(200, r#"{"authorized":true}"#),
         Ok(403) => json_response(403, r#"{"error":"That code is wrong or has expired."}"#),
         Ok(429) => json_response(403, r#"{"error":"Too many wrong codes. Try again in 30 minutes."}"#),
-        Ok(status) => json_response(502, &format!(r#"{{"error":"The server could not check the code (HTTP {status})."}}"#)),
+        Ok(status) => json_response(502, &format!(r#"{{"error":"The server could not check the code (HTTP {status}). Try again, or use the recovery code from the page of this PC in your dashboard."}}"#)),
         Err(_) => json_response(502, r#"{"error":"Could not reach the server. Check the internet connection and try again."}"#),
     }
 }
