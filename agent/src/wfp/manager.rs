@@ -98,7 +98,8 @@ pub async fn run(shared: &SharedConfig, shutdown: &mut tokio::sync::watch::Recei
         tokio::select! {
             _ = config.changed() => interval.reset_immediately(),
             _ = interval.tick() => {
-                if config.borrow_and_update().watch_only {
+                let wanted = config.borrow_and_update().clone();
+                if wanted.watch_only {
                     super::set_unprotected(true);
                     super::gate::open_wide();
                     expected = 0;
@@ -124,7 +125,7 @@ pub async fn run(shared: &SharedConfig, shutdown: &mut tokio::sync::watch::Recei
                         expected = 0;
                     }
                 }
-                if super::gate::ensure() && expected > 0 {
+                if super::gate::ensure(wanted.strict_udp) && expected > 0 {
                     super::set_unprotected(false);
                 }
             }

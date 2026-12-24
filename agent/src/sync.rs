@@ -41,6 +41,8 @@ struct Policy {
     #[serde(default)]
     watch_only: bool,
     #[serde(default)]
+    strict_udp: bool,
+    #[serde(default)]
     schedules: Vec<Schedule>,
     #[serde(default)]
     utc_offset_minutes: i32,
@@ -74,6 +76,7 @@ fn merge(current: &FilterConfig, revision: String, policy: Policy) -> FilterConf
         blocked_apps: policy.blocked_apps,
         whitelist_only: policy.whitelist_only,
         watch_only: policy.watch_only,
+        strict_udp: policy.strict_udp,
         schedules: policy.schedules,
         utc_offset_minutes: policy.utc_offset_minutes,
         safe_search: policy.safe_search.unwrap_or(true),
@@ -323,6 +326,10 @@ mod tests {
         assert_eq!(merged.categories, [FilterCategory::Adult, FilterCategory::SocialMedia]);
         assert_eq!(merged.max_pause_minutes, 30);
         assert!(!merged.watch_only, "a server that does not know watch-only must not turn it on");
+        assert!(!merged.strict_udp);
+        let strict = RESPONSE.replacen("\"policy\": {", "\"policy\": { \"strict_udp\": true,", 1);
+        let resp: SyncResponse = serde_json::from_str(&strict).unwrap();
+        assert!(merge(&current, resp.revision, resp.policy).strict_udp);
         assert_eq!((merged.schedules[0].start, merged.utc_offset_minutes, merged.safe_search), (1320, -300, false));
     }
 }

@@ -54,6 +54,9 @@ pub struct FilterConfig {
     /// Never saved: after a restart the PC blocks until the server says otherwise.
     #[serde(skip)]
     pub watch_only: bool,
+    /// Also stop UDP to addresses our DNS server did not hand out. Breaks most calls and many games.
+    #[serde(default)]
+    pub strict_udp: bool,
     /// Changes when someone presses "Check for updates" on the dashboard.
     #[serde(default)]
     pub update_requested: Option<String>,
@@ -157,6 +160,7 @@ impl FilterConfig {
             safe_search: true,
             whitelist_only: false,
             watch_only: false,
+            strict_udp: false,
             update_requested: None,
             inspect_https: false,
             blocked_pages: Vec::new(),

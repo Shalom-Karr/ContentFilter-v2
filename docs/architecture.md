@@ -273,8 +273,10 @@ When a site becomes blocked or a pause ends, addresses used only by blocked site
 Limits:
 
 - A blocked site that shares an address with an allowed site in use can still be reached by a program that skips DNS. Separating them needs a signed kernel driver.
-- UDP on other ports is not limited, because calls in Zoom, Teams and browsers use it by address. A VPN that only uses UDP on an unusual port is not stopped by this.
+- UDP on other ports is not limited, because calls in Zoom, Teams and browsers and many games use it by address. A VPN that only uses UDP on an unusual port is not stopped by this, unless its program is known (Layer 3) or `strict_udp` is on.
 - Programs that connect to built-in addresses without DNS stop working. Telegram Desktop is a likely example; not tested.
+
+**`strict_udp`** (off unless the server sends it) limits UDP on every port the same way. DNS, the local network and getting an address from the router keep working. Calls by address stop, or fall back to TCP if the program can, and many online games stop. It is meant for a PC where a VPN of this kind was found. Known VPN ports are blocked either way.
 
 ### Persistence and auto-repair
 
