@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 (not released yet)
+## 0.5.0 (2026-12-24)
 
 ### Security (server, live since 2026-12-23)
 - Password reset codes could be guessed without limit. A code now has 8 digits, works once, and stops after 5 wrong tries from any address.
@@ -21,10 +21,10 @@
 ### New
 
 - **Watch-only mode.** One switch per PC. It blocks nothing and lists what would have been blocked, for finding wrong blocks on a new PC. Only the manager can turn it on, in the dashboard. The dashboard, the PC's status page and the tray say the PC is not protected.
-- **Full Internet Block.** One switch per PC. No program gets online except the filter itself, not even to allowed sites, and network printers keep working. You choose which programs can be opened; every other one is closed about 2 seconds after it starts. If you choose none, no program is closed. A pause opens the internet and all programs until it ends. It cannot be on together with watch-only mode. Covered by unit tests and tests of the dashboard, not yet tried in a VM or with a real printer.
+- **Full Internet Block.** One switch per PC. No program gets online except the filter itself, not even to allowed sites, and network printers keep working. You choose which programs can be opened; every other one is closed about 2 seconds after it starts. If you choose none, no program is closed. A pause opens the internet and all programs until it ends. It cannot be on together with watch-only mode. Tested in a Windows 11 VM with a stand-in for a printer, not with a real one.
 - **Report a problem** on the block page, the status page and the tray. Reports wait on the PC while there is no internet. The manager sees them under Problem Reports.
 - **A desktop window.** The tray icon opens it. It shows whether the filter is on and what is blocked, and has buttons to ask for a site, report a problem, pause and look for updates. Pausing says first that it needs a PIN from the person who manages the PC. "Manage this PC" opens the dashboard and forgets the sign-in when it closes. Tested against a stand-in for the filter, not yet in a VM.
-- **A better start page and activity page.** The start page lists what needs attention, charts what was blocked and shows what every PC does now. "Logs" is now "Activity", with search, several filters, live refresh and a CSV download. A blocked site can be allowed from its entry. Apply migration 0011 before deploying.
+- **A better start page and activity page.** The start page lists what needs attention, charts what was blocked and shows what every PC does now. "Logs" is now "Activity", with search, several filters, live refresh and a CSV download. A blocked site can be allowed from its entry.
 - **The page of a PC has tabs:** Overview, Blocking, Sites, Hours, Pause and PIN, Activity and Tools. Each has its own address, and Back works. The overview says what the PC blocks and what happened last. Whether the filter is on, and pausing, stay in view on every tab. "Remove Device" is under Tools.
 - The list of PCs shows a super admin the name of each PC's manager instead of an account id.
 - **Work tools** and **Block unknown calls**: two switches per PC, both off at first. The first allows SSH and work VPNs, the second also blocks programs that connect without looking up a name.

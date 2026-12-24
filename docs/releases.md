@@ -2,6 +2,26 @@
 
 One record per release: what was built, from which commit, what was tested, and what was not. New releases go on top.
 
+## v0.5.0 (2026-12-24)
+
+| | |
+|---|---|
+| Commit | `00f5c5d36906c630eeedefd91c14b689facd2858` |
+| Published | 2026-12-24 07:33:31 UTC |
+| CI | [Green](https://github.com/Shalom-Karr/ContentFilter-v2/actions/runs/51515900162) |
+| Database | Migrations 0001 to 0011, applied to the live server before the release |
+| Lists | Version 2026.12.24, 36 categories and the banks. `streaming.txt` is only for PCs still on 0.4.0 |
+| Windows code signature | None. Updates and lists are signed with our own key |
+| Tests | [PROOF.md](../PROOF.md), run M, with a test build of the same commit. All 46 published files were downloaded again and are the same as the build |
+| Not tested | Windows 10, a real printer. Installing the published download on a fresh PC was still being tested at the time of publishing |
+
+| Program | SHA-256 |
+|---|---|
+| `content-filter-agent.exe` | `6593c09a38f6e9924c3c0a1d58c4521f98ff9ad6e3e67c5fa80292daf52a2498` |
+| `content-filter-watchdog.exe` | `6ef462a0073caace4e0cc88fe6e4d243c280797cc17a37ffb693f4c7e0d22417` |
+| `ShalomKarrFilterSetup.exe` | `6f4ead50e08962433b80ce045d9fbaea4286d36f72307fc5ab24e06545effd0a` |
+| `ShalomKarrFilterTray.exe` | `82ad04c4911c1ba8f12ffb8f193eaae0c58669a33de65194f8429a95a4ec5c85` |
+
 ## v0.4.0 (2026-12-23)
 
 | | |

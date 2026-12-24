@@ -172,7 +172,28 @@ Windows 11 VM, test key, local test server. Saved output: private repo, `tests/v
 - **Comparison with the PC before the install:** what remains are two empty policy keys, Windows' own proxy values and, in most runs, a public root certificate of SSL.com, probably added by Windows itself.
 - **Not shown:** a power cut while the services are being stopped (the script missed the moment), a hanging agent on a PC without internet, and lists of the new categories, which were not on the test server.
 
-## Gap list (2026-12-23, updated for 0.4.0)
+### Run M: 0.5.0, the release commit (2026-12-24, build 00f5c5d)
+
+Fresh Windows 11 VM, test key, local test server. The same code as the release, with other addresses and another key built in.
+
+- **Update 0.4.0 to 0.5.0:** the categories, blocked site and blocked app chosen on 0.4.0 still worked, also after a restart without internet.
+- **Watch-only mode:** in use 34 seconds after the switch, and still after a restart. A gambling site, a blocked site and a blocked program opened, no rule of ours was left in the firewall, and all three were listed as "would have been blocked". The window says "this PC is NOT protected". Switched off, everything was blocked again after 27 and 29 seconds (the limit is 2 minutes).
+- **Watch-only without our server:** blocking came back by itself after 593 seconds, and watch-only 25 seconds after the server did.
+- **A standard user** could not turn it on: the attempts were refused or changed nothing, the settings files could not be read or replaced, and the service could not be stopped.
+- **Report a problem:** kept on the PC without internet, on the dashboard 16 seconds after plugging in, with the name, email address, phone number and street address taken out. The button was seen in the tray menu, on the block page and on the status page. The reports themselves were sent by the test script, not by clicking.
+- **Presets, saved by clicking in the dashboard:** Work opened LinkedIn, Zoom and YouTube and blocked Facebook, Twitch, Spotify and Roblox. Teen opened learning, news, sports and shopping sites and blocked Facebook, Roblox, gambling and an unknown site. Adult blocked gambling and the manager's own blocked site. Child closed everything during its hours; without them, five learning sites opened, and Google, YouTube, Amazon, Roblox and an unknown site did not.
+- **Uninstall:** wrong codes of both kinds were refused, the right one removed everything, also the folder of the filter's window. After a power cut in the middle, the second try finished. **Fault found:** that second try did not put back a Firefox proxy policy that was there before (V47).
+- **Full Internet Block:**
+  - Traffic was recorded at the VM's network card. With the block on, and with both services killed before each packet, no packet went to or came from an outside address. The same test packets did leave, and clock, call and QUIC servers answered, in watch-only mode.
+  - Web, ping, DNS and Edge were blocked. A page reached a stand-in for a network printer, and a normal program could not use that port.
+  - Programs not on the list were closed after 0.8 to 2 seconds.
+  - A pause of 4 minutes opened everything and ended by itself.
+  - An update during the block took 235 seconds, with 761 tries to get out and no answer. The block held after a restart, and signing in worked.
+- **Not shown:** IPv6 has no test of its own (outside IPv6 traffic was recorded with the block off and none with it on), a real printer, WiFi, Office, and Windows 10. Uninstalling during the block was still running when this was written.
+
+The VM stood still for 15 minutes once, a fault of VirtualBox. The checks it touched were repeated.
+
+## Gap list (2026-12-24, updated for 0.5.0)
 
 ### 1. Install
 - No code signing anywhere. The installer and all programs are unsigned, so Windows may warn. Needs a certificate.
@@ -195,7 +216,7 @@ Windows 11 VM, test key, local test server. Saved output: private repo, `tests/v
 
 ### 6. Product
 - No feature has been proven on Windows 10.
-- Full Internet Block has only unit tests and tests of the dashboard in Chrome. No PC or VM has run it, and no printer was tried.
+- Full Internet Block was tested in a VM (run M), not with a real printer, WiFi or Office.
 - The browser extension has not been seen to install by itself in any browser.
 
 ## Fixed
