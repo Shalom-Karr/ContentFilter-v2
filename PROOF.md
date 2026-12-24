@@ -191,7 +191,10 @@ Fresh Windows 11 VM, test key, local test server. The same code as the release, 
   - Programs not on the list were closed after 0.8 to 2 seconds.
   - A pause of 4 minutes opened everything and ended by itself.
   - An update during the block took 235 seconds, with 761 tries to get out and no answer. The block held after a restart, and signing in worked.
-- **Not shown:** IPv6 has no test of its own (outside IPv6 traffic was recorded with the block off and none with it on), a real printer, WiFi, Office, and Windows 10. Uninstalling during the block was still running when this was written.
+  - IPv6: with the block off Windows exchanged traffic with public IPv6 addresses. With it on, also while killed, updating or restarting, no packet went to or came from one.
+  - Uninstalling during the block with the code took 18 seconds and left no firewall rule of ours.
+  - Blocked sites are not recorded during the block, on purpose. Closed programs are, and the Activity page showed them.
+- **Not run:** a real printer, WiFi, Office, Windows 10, typing a password at the sign-in screen during the block, and sending a report by clicking.
 
 The VM stood still for 15 minutes once, a fault of VirtualBox. The checks it touched were repeated.
 
