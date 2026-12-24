@@ -11,8 +11,7 @@ async function registerDevice() {
   setLoading(btn, true);
 
   try {
-    const deviceId = 'dev-' + Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, '0')).join('');
-    deviceData = await API.post('/devices', { device_id: deviceId, name, settings });
+    deviceData = await API.post('/devices', { name, settings });
 
     const pin = document.getElementById('device-pin').value.trim();
     const maxPause = parseInt(document.getElementById('max-pause').value) || 30;

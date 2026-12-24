@@ -28,6 +28,8 @@
 - After signing up you enter the code from the email at once. Before, the sign-up page did not ask for it.
 - The account page has only your name, organization and password, and the same menu as the other pages. PCs and logs are under Devices and Logs, which already did the same.
 - The logs page shows how many pages there are, and a filter covers all of them.
+- Partners show their number of PCs.
+- The PIN switches "Allow whitelist" and "Allow uninstall" are gone. They did nothing.
 - Buttons are large enough for a finger on phones, and switches can be used with the keyboard.
 - The download page shows the newest version by itself.
 - Dating and violence are blocked by default, for every PC whose categories were never changed.
@@ -36,6 +38,7 @@
 
 ### Fixed
 
+- Messages said "Partner denyd" and "Partner suspendd".
 - Signing out on the approval page did not end the session.
 - Typing a wrong current password on the account page signed you out.
 

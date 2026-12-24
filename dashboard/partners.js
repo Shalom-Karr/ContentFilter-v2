@@ -50,7 +50,7 @@ async function loadPartners(status) {
         tbody.innerHTML = list.map(p => `<tr>
           <td>${escapeHtml(p.name)}</td>
           <td>${escapeHtml(p.email)}</td>
-          <td>--</td>
+          <td>${Number(p.device_count) || 0}</td>
           <td><button class="btn btn-sm btn-outline" data-action="suspend" data-arg="${escapeHtml(p.id)}">Suspend</button></td>
           <td></td>
         </tr>`).join('');
@@ -67,7 +67,7 @@ async function loadPartners(status) {
         tbody.innerHTML = list.map(p => `<tr>
           <td>${escapeHtml(p.name)}</td>
           <td>${escapeHtml(p.email)}</td>
-          <td>--</td>
+          <td>${Number(p.device_count) || 0}</td>
           <td><button class="btn btn-sm btn-primary" data-action="activate" data-arg="${escapeHtml(p.id)}">Reactivate</button></td>
         </tr>`).join('');
         break;
@@ -81,7 +81,7 @@ async function actionPartner(id, action, btn) {
   setLoading(btn, true);
   try {
     await API.put(`/partners/${id}/${action}`);
-    ToastManager.success(`Partner ${action}d`);
+    ToastManager.success(`Partner ${DONE[action]}`);
     ['pending', 'active', 'denied', 'suspended'].forEach(s => loadPartners(s));
   } catch (e) {
     ToastManager.error(e.message);

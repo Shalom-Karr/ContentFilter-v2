@@ -152,6 +152,15 @@ test('a click on a tick box in a row does not open the row', async () => {
   assert.equal(run('opened'), 1);
 });
 
+test('partners show their number of PCs, and messages use real words', async () => {
+  const page = await open('partners.html', server({ 'GET /partners': { body: [{ id: 'p1', name: 'Blake <b>', email: 'b@example.test', device_count: 3 }] } }));
+  assert.match(page.el('list-active').innerHTML, /<td>3<\/td>/);
+  assert.match(page.el('list-active').innerHTML, /Blake &#60;b&#62;/);
+  page.run("let said = []; ToastManager.success = text => said.push(text)");
+  for (const action of ['approve', 'deny', 'suspend', 'activate']) await page.act(action, 'p1');
+  assert.deepEqual([...page.run('said')], ['Partner approved', 'Partner denied', 'Partner suspended', 'Partner reactivated']);
+});
+
 test('the server filters the logs, and says how many pages there are', async () => {
   const page = await open('logs.html', server({ 'GET /logs': { body: [], headers: { 'X-Total-Count': '120' } } }));
   page.run("let pager; renderPagination = (_, page, pages, go) => { pager = { page, pages, go } }");
@@ -165,6 +174,14 @@ test('the server filters the logs, and says how many pages there are', async () 
   await new Promise(setImmediate);
   assert.equal(page.calls.at(-1).url, '/api/logs?limit=50&offset=100&event_type=blocked');
   assert.equal(page.run('pager.page'), 3);
+});
+
+test('the server makes the device ID', async () => {
+  const page = await open('devices.html', server({}));
+  page.el('new-device-name').value = 'Office PC';
+  await page.act('addDevice');
+  assert.deepEqual(page.calls.find(c => c.method === 'POST').body, { name: 'Office PC' });
+  for (const name of scripts) assert.doesNotMatch(read(name), /getRandomValues|Math\.random/, name);
 });
 
 test('a code that could not be sent again is not called sent', async () => {

@@ -214,8 +214,6 @@ async function selectDevice(id) {
 
     document.getElementById('pause-duration').value = d.max_pause_minutes || 0;
     document.getElementById('perm-pause').checked = perms.includes('pause');
-    document.getElementById('perm-whitelist').checked = perms.includes('whitelist');
-    document.getElementById('perm-uninstall').checked = perms.includes('uninstall');
 
     document.getElementById('safe-search').checked = settings.safe_search !== false;
     document.getElementById('whitelist-only').checked = settings.whitelist_only === true;
@@ -458,7 +456,7 @@ async function toggleCategory(cat, { checked: enabled }) {
 async function savePin() {
   if (!currentDevice) return;
   const pin = document.getElementById('pin-input').value;
-  const perms = ['pause', 'whitelist', 'uninstall'].filter(name => document.getElementById(`perm-${name}`).checked);
+  const perms = document.getElementById('perm-pause').checked ? ['pause'] : [];
   const maxPause = parseInt(document.getElementById('pause-duration').value) || 0;
 
   try {
@@ -552,10 +550,9 @@ async function addDevice() {
   const btn = document.getElementById('add-device-btn');
   setLoading(btn, true);
   try {
-    const deviceId = 'dev-' + Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, '0')).join('');
     const name = document.getElementById('new-device-name').value.trim();
     if (!name) { ToastManager.error('Device name is required'); setLoading(btn, false); return; }
-    const result = await API.post('/devices', { device_id: deviceId, name });
+    const result = await API.post('/devices', { name });
     closeModal('add-device-modal');
     document.getElementById('new-device-name').value = '';
     if (result.activation_key) {
