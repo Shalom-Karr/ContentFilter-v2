@@ -630,6 +630,16 @@ mod tests {
     }
 
     #[test]
+    fn the_page_tells_of_the_full_block_beside_a_problem_and_that_a_pause_blocks_no_site() {
+        for line in [
+            "head('warn', 'The filter is on, but not all of it works', s.full_block ? 'Full Internet Block is on.' : '', 'bad')",
+            "say('blocked', s.watch_only ? 'Nothing' : s.paused ? 'No site during the pause' : s.full_block ? 'Every site' :",
+        ] {
+            assert!(STATUS_PAGE_HTML.contains(line), "{line}");
+        }
+    }
+
+    #[test]
     fn updates_are_looked_for_at_most_every_ten_minutes() {
         let (mut last, start) = (None, Instant::now());
         let minutes = |m: u64| start + Duration::from_secs(m * 60);

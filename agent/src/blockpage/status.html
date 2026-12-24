@@ -192,7 +192,7 @@
     if (s.watch_only) head('bad', 'Watch-only: this PC is NOT protected', 'Nothing is blocked. The person who manages this PC sees what would have been blocked.');
     else if (s.paused) head('warn', 'Paused until ' + clock(new Date(s.paused_until || Date.now() + s.remaining_seconds * 1000)), 'Every site opens. The filter then turns itself back on.');
     else if (!s.ready) head('warn', 'The filter is starting', 'Sites open in a moment.', 'bad');
-    else if (partly) head('warn', 'The filter is on, but not all of it works', '', 'bad');
+    else if (partly) head('warn', 'The filter is on, but not all of it works', s.full_block ? 'Full Internet Block is on.' : '', 'bad');
     else if (s.full_block) head('good', 'Full Internet Block is on', 'This PC has no internet. Printing over WiFi works. The person who manages this PC chooses which programs can be opened.');
     else head('good', 'The filter is on', s.off_hours ? 'It is a no-internet hour now, so sites do not open.' : 'This PC is protected.');
     lines('problems', 'li', problems.map(function(p) { return PROBLEMS[p] || p; }));
@@ -220,7 +220,7 @@
     var blocked = s.mode === 'all' ? names(s.categories)
       : ['Every site that is not on the allowed list' + (allowed && ' or of an allowed kind (' + allowed + ')')];
     if (s.safe_search) blocked.push('explicit search results');
-    say('blocked', s.watch_only ? 'Nothing' : s.full_block ? 'Every site' : blocked.join(', ') || 'Only sites the manager chose');
+    say('blocked', s.watch_only ? 'Nothing' : s.paused ? 'No site during the pause' : s.full_block ? 'Every site' : blocked.join(', ') || 'Only sites the manager chose');
     var zone = s.utc_offset_minutes === -new Date().getTimezoneOffset() ? '' : ' (manager\'s time)';
     lines('hours', 'span', (s.schedules || []).map(function(h) { return hoursText(h, zone); }));
     show('hours-row', (s.schedules || []).length);
