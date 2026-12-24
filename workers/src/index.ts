@@ -1,6 +1,6 @@
 import { cleanupExpiredEntries } from './ratelimit';
 import { Env } from './types';
-import { jsonResponse, fromDashboard, logout, notFromDashboard } from './middleware';
+import { jsonResponse, fromDashboard, logout, notFromDashboard, readUpTo } from './middleware';
 import { login, register, verifyEmail, verifyLoginOtp, resendOtp, forgotPassword, resetPassword, changePassword, getProfile, updateProfile } from './auth';
 import { dashboardStats, listDevices, createDevice, getDevice, updateDevice, deleteDevice, restoreDevice, syncConfig, uploadLogs, getDeviceLogs, activateDevice } from './devices';
 import { listPartners, listFamilies, approvePartner, denyPartner, suspendPartner, activatePartner, unlockCategories } from './partners';
@@ -11,7 +11,7 @@ import { createReport, listReports, updateReport } from './reports';
 import { createUninstallCode, redeemUninstallCode, showRecoveryCode } from './uninstall';
 import { createUnblockRequest, getDeviceUnblockRequests, listAllUnblockRequests, reviewUnblockRequest } from './blocklists';
 import { listAuditLogs } from './audit';
-import { dismissNotice, endLink, givePc, linkPc, listNotices } from './link';
+import { allowPartner, dismissNotice, endLink, givePc, linkPc, listNotices } from './link';
 import { getReceivedMail, listReceivedMail, listSentMail } from './mail';
 import { blockedStats, exportLogs, overview, searchLogs } from './stats';
 
@@ -75,6 +75,7 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/api\/devices\/link$/, handler: linkPc },
   { method: 'PUT', pattern: /^\/api\/devices\/([^/]+)\/partner$/, handler: givePc },
   { method: 'DELETE', pattern: /^\/api\/devices\/([^/]+)\/partner$/, handler: endLink },
+  { method: 'PUT', pattern: /^\/api\/devices\/([^/]+)\/partner\/allow$/, handler: allowPartner },
   { method: 'GET', pattern: /^\/api\/notices$/, handler: listNotices },
   { method: 'PUT', pattern: /^\/api\/notices\/([^/]+)$/, handler: dismissNotice },
   { method: 'GET', pattern: /^\/api\/devices\/([^/]+)$/, handler: getDevice },
@@ -133,6 +134,9 @@ export default {
   },
 };
 
+/** Three times what a PC sends at most: 400 events with the longest names. */
+const MAX_BODY = 1_000_000;
+
 async function handle(request: Request, env: Env): Promise<Response> {
   const path = new URL(request.url).pathname;
 
@@ -143,6 +147,12 @@ async function handle(request: Request, env: Env): Promise<Response> {
     if (path.startsWith('/api/auth/') && !fromDashboard(request)) return notFromDashboard();
 
     try {
+      if (request.method !== 'GET') {
+        // Before the handler asks who may do this: whoever sends the body decides when it arrives, and by then the answer can be another.
+        const body = await readUpTo(request, MAX_BODY);
+        if (body === null) return jsonResponse({ error: 'Too much at once' }, 413);
+        request = new Request(request, { body });
+      }
       return await route.handler(request, env, ...match.slice(1));
     } catch (err) {
       console.error(`${request.method} ${path}:`, err);

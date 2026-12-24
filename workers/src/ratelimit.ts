@@ -115,15 +115,15 @@ export async function clearRateLimit(
   await execute(env.DB, 'DELETE FROM rate_limits WHERE key = ?', [key]);
 }
 
-/** Counts an attempt at one account or code from every address together, and says how many there were this hour. */
-export async function countAttempt(env: Env, key: string): Promise<number> {
+/** Counts an attempt at one account or code from every address together, and says how many there were this hour. `by` counts an amount instead. */
+export async function countAttempt(env: Env, key: string, by = 1): Promise<number> {
   const row = await queryOne<{ attempts: number }>(
     env.DB,
-    `INSERT INTO rate_limits (key) VALUES (?) ON CONFLICT(key) DO UPDATE SET
-       attempts = CASE WHEN first_attempt < datetime('now', '-1 hour') THEN 1 ELSE attempts + 1 END,
+    `INSERT INTO rate_limits (key, attempts) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET
+       attempts = CASE WHEN first_attempt < datetime('now', '-1 hour') THEN ?2 ELSE attempts + ?2 END,
        first_attempt = CASE WHEN first_attempt < datetime('now', '-1 hour') THEN datetime('now') ELSE first_attempt END
      RETURNING attempts`,
-    [key]
+    [key, by]
   );
   return row?.attempts ?? Infinity;
 }

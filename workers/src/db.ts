@@ -2,6 +2,12 @@ export function generateId(): string {
   return crypto.randomUUID();
 }
 
+export function randomHex(byteCount: number): string {
+  const bytes = new Uint8Array(byteCount);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+
 export async function queryOne<T>(db: D1Database, sql: string, params: unknown[] = []): Promise<T | null> {
   const result = await db.prepare(sql).bind(...params).first<T>();
   return result ?? null;

@@ -18,7 +18,7 @@ async function register() {
       password: value('password'),
       ...(partner.disabled ? { account_type: 'family' } : { account_type: 'partner', organization: value('org'), application_reason: value('reason') }),
     });
-    window.location.href = '/admin/login.html' + (data.requires_verification ? `#verify=${encodeURIComponent(data.email)}` : '');
+    window.location.href = '/admin/login.html' + (data.requires_verification ? `#${new URLSearchParams({ verify: data.email, challenge: data.challenge })}` : '');
   } catch (e) {
     error.textContent = e.message;
     setLoading(btn, false);

@@ -44,14 +44,16 @@ Any approved IT partner can take charge of a PC by typing its whole device ID (3
 - **Another partner has it already:** the server answers 409, the page asks "This PC is looked after by another IT partner. Take it over?", and the same request with `take_over: true` does it
 - **Not found:** an unknown ID, a removed PC, and a PC the super admin manages give one and the same answer. Each try is in the audit log (`pc_link_refused`). 5 wrong tries lock an address for 30 minutes, and an account has 30 tries an hour
 - **What the earlier partner left stops working:** PIN, running pause, unused uninstall codes and waiting commands, and the recovery code is replaced. The PC learns of it with its next sync, so a PC without internet keeps the old PIN and recovery code until then. A PIN or pause from the super admin stays. So do settings, watch-only mode and allowed sites
+- **A no holds.** When the family or the owner ends a link, or the owner puts another partner in charge, the earlier partner cannot link this PC again (table `refused_partners`). They get the same answer as for an unknown ID, and the try is in the audit log. It holds also when another partner had the PC in between. The family lifts it with **Allow again** on the page of the PC, the owner by putting that partner in charge or with the same button. It does not apply when a partner stops by themselves, or when another partner took the PC over. It is about one account on one PC: a second account of the same person is not recognised
+- **A PC that is not installed yet** gets a new activation key when it changes hands. A family's partner does not see the family's key
 - **Everyone concerned is told** on their start page: the family, the earlier partner, and the owner when a PC changes hands. The family and the earlier partner also get an email while the day's share of emails lasts
 - **At the same moment** only one partner gets the PC. All changes are one transaction that starts from the state both had seen
 - **The super admin** can put any approved partner in charge on the page of the PC, for example to give it back
 - **A suspended partner** loses access at once. Their PIN on a PC keeps working until the link ends or someone else takes charge
 
-The device ID is no secret: whoever sits at the PC can read it. The safety is that only approved partners can use it, and that everyone concerned is told.
+The device ID is no secret: whoever sits at the PC can read it. The safety is that only approved partners can use it, that everyone concerned is told, and that a no from the family or the owner holds.
 
-Every list, number and command for "own PCs" uses `ownPcs()` in `workers/src/middleware.ts`.
+Every list, number and command for "own PCs" uses `ownPcs()` in `workers/src/middleware.ts`, and every change uses `ownNow()`, which also asks whether the account is still active.
 
 ## Roles
 
@@ -67,7 +69,7 @@ The organization owner. Full control over everything.
 | Manage all devices | View and configure any device in the org |
 | View all logs | Activity across every device |
 | Handle uninstalls | One-time uninstall codes for any device |
-| Read support mail | Mail to the support address, and a list of what was sent from it. Codes are never shown |
+| Read support mail | Mail to the support address, and a list of what was sent from it. Codes from our own emails are hidden, also when an answer quotes them. A code that someone writes in an unusual way can still be seen |
 
 ### IT Partner (Sub-Admin)
 
@@ -128,16 +130,18 @@ The person using the filtered device. No dashboard access.
 
 At most 20 sign-up and reset emails go to families each day, see [Rate limiting](architecture.md#rate-limiting).
 
+As long as nobody entered the code, anyone can sign up with the same address again. The new sign-up replaces the old one and its codes stop working. The page keeps a value from its own sign-up, so it does not confirm one that somebody else put in its place. This holds for partners too, until the owner decides about them.
+
 ### IT Partner (admin-approved)
 
 ```
 1. Person visits filter.shalomkarr.com/admin/register.html
 2. Chooses "I look after PCs for others", and fills in: name, email, password, organization, reason
 3. Account created with role: it_partner, status: pending_verification
-4. Person enters the 6-digit code from the email → status: pending
+4. Person enters the code from the email (6 digits, 8 at these domains) → status: pending
    With an address at exactly one of AUTO_PARTNER_DOMAINS (workers/src/auth.ts) → approved
-   at this moment, "Approved by address" on the Accounts page. Subdomains and unusual
-   addresses do not count. Not for an account the owner already decided about
+   at this moment, "Approved by address" on the Accounts page. Subdomains, unusual
+   addresses and those with a "+" do not count. Not for an account the owner already decided about
 5. Super Admin approves or denies on the Accounts page
 
    If APPROVED:
@@ -148,6 +152,8 @@ At most 20 sign-up and reset emails go to families each day, see [Rate limiting]
      → Account status: denied, and the partner gets an email
      → Cannot log in
 ```
+
+The "+" is left out because `name+2@` usually reaches the mailbox of `name@`, whose account may be suspended. Other second names for one mailbox (aliases) remain possible: the server cannot know them.
 
 The Super Admin's own account is made with the secret set when the server was deployed (see the README). There can be only one made this way.
 
@@ -222,6 +228,7 @@ DELETE /api/devices/:id/pin             — Remove it
 POST   /api/devices/link                — Take charge of a PC by its device ID (IT partner)
 PUT    /api/devices/:id/partner         — Put a partner in charge (super admin)
 DELETE /api/devices/:id/partner         — End a link
+PUT    /api/devices/:id/partner/allow   — Let a partner who was sent away link the PC again (family, super admin)
 GET    /api/devices/:id/logs            — View device logs
 POST   /api/devices/:id/pause           — Pause filtering
 DELETE /api/devices/:id/pause           — Resume filtering

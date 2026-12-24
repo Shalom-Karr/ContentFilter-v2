@@ -1236,6 +1236,28 @@ test('a family is told who its IT partner is, and can end it', async () => {
   await page.click('#end-link');
   await until(() => document.getElementById('partner-name').textContent === 'No IT partner');
   assert.equal(await db.prepare('SELECT partner_id FROM devices WHERE id = ?').bind(a.id).first('partner_id'), null);
+
+  const refused = () => db.prepare('SELECT COUNT(*) AS n FROM refused_partners WHERE device_id = ?').bind(a.id).first('n');
+  assert.equal(await text('refused-partners'), 'Blake Rivera cannot link this PC again. Allow again');
+  await looks('family-allow-again');
+  assert.equal(await refused(), 1);
+  await page.click('#refused-partners button');
+  await until(() => document.getElementById('refused-partners').textContent === '');
+  assert.equal(await refused(), 0);
+});
+
+test('a partner at tag.org signs up with a code of 8 digits', async () => {
+  await context.clearCookies();
+  await page.goto(`${base}/admin/register.html`);
+  await page.click('[data-arg=partner]');
+  for (const [id, value] of [['name', 'Blake Rivera'], ['email', 'blake.rivera@tag.org'], ['password', 'first password'], ['org', 'Example School'], ['reason', 'Office PCs']]) await page.fill(`#${id}`, value);
+  await page.click('#submit-btn');
+  await page.locator('#step-code').waitFor();
+  const code = await db.prepare("SELECT code FROM email_otps WHERE account_id = (SELECT id FROM accounts WHERE email = 'blake.rivera@tag.org')").first('code');
+  assert.equal(code.length, 8);
+  await page.fill('#code', code);
+  await page.click('#step-code [type=submit]');
+  await page.waitForURL('**/admin/index.html');
 });
 
 test('the owner puts a partner in charge on the page of the PC', async () => {

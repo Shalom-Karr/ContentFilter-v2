@@ -1,9 +1,11 @@
 import { Env, Device } from './types';
 import { generateId, execute, queryOne } from './db';
-import { deviceAuth, jsonResponse, ownDevice, randomCode } from './middleware';
+import { changedMeanwhile, deviceAuth, jsonResponse, ownDevice, ownNow, randomCode } from './middleware';
 import { getClientIp, logAudit } from './audit';
-import { checkRateLimit, recordFailedAttempt } from './ratelimit';
+import { checkRateLimit, countAttempt, recordFailedAttempt } from './ratelimit';
 import { hashPin } from './pin';
+
+const MAX_TRIES_PER_HOUR = 30;
 
 export async function createUninstallCode(request: Request, env: Env, deviceId: string): Promise<Response> {
   const owned = await ownDevice(request, env, deviceId);
@@ -13,11 +15,13 @@ export async function createUninstallCode(request: Request, env: Env, deviceId: 
   const code = randomCode(8);
   const expiresAt = new Date(Date.now() + 3600000).toISOString();
 
-  await env.DB.batch([
-    env.DB.prepare('UPDATE uninstall_challenges SET used = 1 WHERE device_id = ? AND used = 0').bind(device.id),
-    env.DB.prepare("INSERT INTO uninstall_challenges (id, device_id, challenge_code, response_code, expires_at) VALUES (?, ?, ?, '', ?)")
-      .bind(generateId(), device.id, code, expiresAt),
+  const own = ownNow(owned.account);
+  const [, saved] = await env.DB.batch([
+    env.DB.prepare(`UPDATE uninstall_challenges SET used = 1 WHERE device_id = ? AND used = 0 AND device_id IN (${own.sql})`).bind(device.id, ...own.params),
+    env.DB.prepare(`INSERT INTO uninstall_challenges (id, device_id, challenge_code, response_code, expires_at) SELECT ?, ?, ?, '', ? WHERE ? IN (${own.sql})`)
+      .bind(generateId(), device.id, code, expiresAt, device.id, ...own.params),
   ]);
+  if (!saved.meta.changes) return changedMeanwhile();
 
   await logAudit(env, 'uninstall_code_created', {
     accountId: owned.account.id, targetType: 'device', targetId: device.id, details: JSON.stringify({ name: device.name }), ip: getClientIp(request),
@@ -33,6 +37,8 @@ export async function redeemUninstallCode(request: Request, env: Env): Promise<R
 
   const limited = await checkRateLimit(request, env, 'uninstall', device.id);
   if (limited) return limited;
+  // From every address together, because the limit above can be passed by changing address.
+  if (await countAttempt(env, `uninstall:${device.id}`) > MAX_TRIES_PER_HOUR) return jsonResponse({ error: 'Too many attempts. Try again in an hour.' }, 429);
 
   const { code } = await request.json<{ code?: string }>();
   const redeemed = await execute(
@@ -95,9 +101,12 @@ export async function showRecoveryCode(request: Request, env: Env, deviceId: str
   const owned = await ownDevice(request, env, deviceId);
   if (owned instanceof Response) return owned;
   // One statement, so that the code that is shown is also the one that gets replaced.
+  // The earliest time stays: a code that has to be replaced, because someone else took charge, gets no new hour by being looked at.
+  const own = ownNow(owned.account);
+  const now = new Date().toISOString();
   const shown = await queryOne<Device>(env.DB,
-    `UPDATE devices SET recovery_shown_at = ? WHERE id = ? AND COALESCE(recovery_code, recovery_next_code) IS NOT NULL
-     RETURNING recovery_code, recovery_next_code`, [new Date().toISOString(), deviceId]);
+    `UPDATE devices SET recovery_shown_at = MIN(COALESCE(recovery_shown_at, ?), ?) WHERE id = ? AND COALESCE(recovery_code, recovery_next_code) IS NOT NULL
+     AND id IN (${own.sql}) RETURNING recovery_code, recovery_next_code`, [now, now, deviceId, ...own.params]);
   if (!shown) return jsonResponse({ error: 'This PC has no recovery code yet.' }, 409);
 
   await logAudit(env, 'recovery_code_shown', {

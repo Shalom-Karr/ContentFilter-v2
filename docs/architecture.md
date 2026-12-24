@@ -838,13 +838,13 @@ The admin sets a PIN of 4 to 8 digits for each device via the dashboard. The PIN
 3. The uninstaller passes the code to the agent (`POST http://127.0.0.1/api/uninstall`), which checks it with the server using the device token
 4. Only then are the services stopped, network settings restored, and files, policies and certificate removed
 
-Codes are random, work once, expire after one hour, belong to one device, and are replaced when a new one is issued. Five wrong codes lock uninstall attempts for 30 minutes. Checking a code needs an internet connection and a running agent.
+Codes are random, work once, expire after one hour, belong to one device, and are replaced when a new one is issued. Five wrong codes lock uninstall attempts for 30 minutes, and a PC has 30 tries an hour from all addresses together. Checking a code needs an internet connection and a running agent.
 
 Without a code, administrators cannot stop or delete the services either (see [Service hardening](#service-hardening)).
 
 ### Recovery code
 
-For a PC without internet, or where the agent does not run. The manager chooses **Show recovery code** on the page of the PC and types it in the uninstaller in place of the uninstall code. The PC has only a PBKDF2 hash, in `HKLM\SYSTEM\CurrentControlSet\Services\ContentFilterAgent\Recovery`, which only SYSTEM can change. Setup starts itself as the service `ContentFilterRecovery`; it checks the code as SYSTEM, and only the right one stops and unlocks the filter. A wrong code costs three seconds. The code is replaced after use, or an hour after it was shown, at the next sync. The old one stays valid until the PC confirms the new one. It does not work in Safe Mode. A PC that never synced has no code.
+For a PC without internet, or where the agent does not run. The manager chooses **Show recovery code** on the page of the PC and types it in the uninstaller in place of the uninstall code. The PC has only a PBKDF2 hash, in `HKLM\SYSTEM\CurrentControlSet\Services\ContentFilterAgent\Recovery`, which only SYSTEM can change. Setup starts itself as the service `ContentFilterRecovery`; it checks the code as SYSTEM, and only the right one stops and unlocks the filter. A wrong code costs three seconds. The code is replaced after use, or an hour after it was first shown, at the next sync. The old one stays valid until the PC confirms the new one. It does not work in Safe Mode. A PC that never synced has no code.
 
 ---
 
@@ -882,9 +882,9 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 
 | Method | Path | Auth | Purpose |
 |--------|------|------|---------|
-| `POST` | `/api/auth/register` | None | Create an account (pending email verify). `account_type: "family"` makes a family account; anything else, or nothing, an IT partner. A role in the request is not read |
+| `POST` | `/api/auth/register` | None | Create an account (pending email verify). `account_type: "family"` makes a family account; anything else, or nothing, an IT partner. A role in the request is not read. Replaces an earlier sign-up for the same address that nobody confirmed and the owner did not decide about |
 | `POST` | `/api/auth/login` | None | Login → password check → sends OTP email |
-| `POST` | `/api/auth/verify-email` | None | Verify email with 6-digit code → a partner becomes `pending` (admin approval), a family `approved` and signed in |
+| `POST` | `/api/auth/verify-email` | None | Verify email with the code (6 digits; 8 for a partner approved by address) → a partner becomes `pending` (admin approval), a family `approved` and signed in. With the `challenge` from the sign-up it answers 409 when someone signed up with this address again since |
 | `POST` | `/api/auth/verify-login-otp` | None | Complete login with the emailed code → session cookie |
 | `POST` | `/api/auth/logout` | None | End this session |
 | `POST` | `/api/auth/resend-otp` | None | Send a new code. For a login code it needs the challenge from `/api/auth/login` |
@@ -912,8 +912,8 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 | `GET` | `/api/devices/{id}/logs` | Session | Activity logs of one PC. Filters: event_type, from and before; `X-Total-Count` gives the number of all matches |
 | `GET` | `/api/devices/{id}/unblock-requests` | Session | Device-specific unblock requests |
 | `POST` | `/api/devices/sync` | Device | Send the applied revision, the pause that is running and any problems; get the current policy, its revision and any pause command. Also marks the device as seen |
-| `POST` | `/api/devices/logs` | Device | Upload activity logs. An entry with an `id` is stored once, however often it is sent. At most 1000 entries and 2 MB at once |
-| `POST` | `/api/devices/unblock-request` | Device | Ask the admin to allow a domain. 20 per hour per PC |
+| `POST` | `/api/devices/logs` | Device | Upload activity logs. An entry with an `id` is stored once, however often it is sent. At most 1000 entries at once, and 25 MB in an hour, with 300 bytes counted for each entry. Above that the answer is 429, and the PC sends them again |
+| `POST` | `/api/devices/unblock-request` | Device | Ask the admin to allow a domain. 20 per hour per PC. Whole endings are refused |
 | `POST` | `/api/devices/reports` | Device | Send a problem report. The PC picks the id, so sending twice stores it once. 20 per hour per PC |
 | `GET` | `/api/reports` | Session | Problem reports from the account's PCs |
 | `PUT` | `/api/reports/{id}` | Session | `{"done": true}` or `false` |
@@ -932,6 +932,7 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 | `POST` | `/api/devices/link` | Session (IT partner) | Take charge of the PC with this `device_id`. 409 with `taken` when another partner has it, until `take_over` is `true`. 404 for everything that cannot be linked |
 | `PUT` | `/api/devices/{id}/partner` | Super Admin | Put the partner `partner_id` in charge |
 | `DELETE` | `/api/devices/{id}/partner` | Session | End a link to a partner |
+| `PUT` | `/api/devices/{id}/partner/allow` | Session (family, super admin) | Let the partner `partner_id`, who was sent away from this PC, link it again |
 | `GET` | `/api/notices` | Session | What the account has to know, newest first |
 | `PUT` | `/api/notices/{id}` | Session | Do not show this notice again |
 | `GET` | `/api/families` | Super Admin | Family accounts, newest first. `limit`, `offset`, `X-Total-Count` |
@@ -944,21 +945,28 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 
 **Device auth:** `Authorization: Bearer <device_token>`. The token is issued once at activation and only its SHA-256 is stored. PINs are checked on the PC, so they work offline.
 
+**Checked again when it is written:** `index.ts` reads the whole body, at most 1 MB, before a handler asks who may do this, because the sender decides when the body arrives. Every change to a PC then repeats in its own SQL that the account is active and may manage this PC (`ownNow()` in `middleware.ts`). When that changed in between, nothing is written and the answer is 409.
+
+**Allowed sites:** a site needs at least two parts and may not be a shared ending such as `co.uk` or `com.au` (`isOneSite()` in `policy.ts`). This holds for allowed sites, for sites that page checking leaves alone, and for site requests, also for the owner. Endings stored earlier are left out of the policy. The list of endings is short: rarer ones, and hosts where anyone gets a name such as `github.io`, are not on it. A whole ending can still be blocked.
+
+**Longest texts:** email address 254 characters, names 100, organization 200, reason 2,000, details of an event 4,000 and of an audit entry 2,000, settings of a PC 300,000.
+
 ### Rate limiting
 
 Counts are kept in D1.
 
 - **Per address:** 5 wrong tries in 15 minutes lock that address out of the action for 30 minutes. For signing up, asking for a new code and asking for a password reset, every request counts.
 - **Per account, from all addresses together:** 30 wrong passwords, 5 codes of each kind an hour.
+- **Per PC, from all addresses together:** 30 tries of an uninstall code an hour.
 - **Per code:** 5 wrong guesses, then the code is dead. A new code cancels the older ones, and every code works once.
 - **Emails a day, whole server** (`workers/src/auth.ts`):
 
-| | Asked for without a password, and news about a PC | With sign-in codes |
+| | Anyone can cause it: sign-ups, password resets, news about a PC, and sign-in codes of accounts that are not approved | With all sign-in codes |
 |---|---|---|
 | Families | 20 | 40 |
 | Partners and the owner | 50 | No limit for the day |
 
-Anyone can make a family account, so families have their own share. Both shares together stay under the 100 emails a day of Resend's free plan, and at least 10 are left for partners and the owner to sign in. The cost: once families used their 40, for example because of an attack, no family can sign in until the count falls. People who are signed in stay signed in for 24 hours. Raise the numbers together with the mail plan.
+Anyone can make a family account, so families have their own share. The two shares together stop at 90 a day, also when an unconfirmed sign-up changes from one share to the other. Each email is counted in the statement that allows it, so requests at the same moment cannot pass together. So of the 100 emails a day of Resend's free plan, strangers and families leave at least 10 for the sign-in codes of the owner and approved partners. Two things are not counted and come out of those 10: the emails that tell someone the owner approved or denied them, and the sign-in codes of approved partners themselves, at most 5 an hour each. The cost of the shares: once families used their 40, for example because of an attack, no family can sign in until the count falls. People who are signed in stay signed in for 24 hours. Raise the numbers together with the mail plan.
 
 A family over its limit that asks for a password reset gets the same answer as an address without an account.
 
@@ -976,7 +984,7 @@ A forgotten password is replaced with an 8-digit code from an email. Someone who
 `workers/src/mail.ts` reads mail live from [Resend's API](https://resend.com/docs/api-reference/emails/list-received-emails) when a super admin opens the page. Nothing is stored in D1, so what Resend deletes after 30 days is gone here too.
 
 - **Key:** `RESEND_READ_KEY`. Resend has only "Full access" and "Sending access", and reading needs the first. So `RESEND_API_KEY` can stay a key that only sends. The key never leaves the Worker.
-- **Codes:** the server's own mail holds sign-in and reset codes. Only the list of sent mail is requested, never `GET /emails/{id}`, which answers with the text. Every run of 6 to 8 digits is masked in subjects, texts and file names, also in received mail, because an answer can quote a code. Mail that is not from or to the support address is left out.
+- **Codes:** the server's own mail holds sign-in and reset codes. Only the list of sent mail is requested, never `GET /emails/{id}`, which answers with the text. Every run of 6 to 8 digits is masked in subjects, texts and file names, also in received mail, because an answer can quote a code. So are 6 or 8 digits with spaces, dashes or entities between them, in any script, and single digits with other signs between. Other lengths stay, or phone numbers would disappear. A code in words, in a picture, or next to another number can still be seen. Mail that is not from or to the support address is left out.
 - **Strangers' mail:** the server turns HTML into text, removes invisible and direction-changing characters, and cuts texts at 100,000 characters. An answer over 5 MB is refused. The page writes all of it as text.
 - **Sender:** "checked" needs a DMARC or DKIM pass from Resend's own check. A DMARC fail is shown as probably forged. Letters outside plain ASCII in an address are pointed out.
 - **Limits:** one request to Resend per action, given up after 8 seconds and not repeated; 300 an hour for each account.
@@ -993,7 +1001,7 @@ A forgotten password is replaced with an 8-digit code from an email. Someone who
 **Registration flow:**
 1. The owner's account → `super_admin`, approved at once. It needs the server's `BOOTSTRAP_SECRET` and is refused once there is an owner
 2. "For my family" → `user`; all others → `it_partner`. Both start as `pending_verification`
-3. User verifies email with 6-digit code → a family becomes `approved` and is signed in; a partner becomes `pending`
+3. User verifies email with the code → a family becomes `approved` and is signed in; a partner becomes `pending`
 4. For a partner: super admin approves → status becomes `approved`, notification email sent
 5. Approved users can log in (password + OTP) and manage devices
 
@@ -1020,6 +1028,7 @@ email_otps          (id TEXT PK, account_id FK, code, purpose, expires_at, used 
 password_resets     (id TEXT PK, account_id FK, code, expires_at, used DEFAULT 0, created_at)
 rate_limits         (key TEXT PK, attempts, first_attempt, last_attempt, locked_until)
 notices             (id TEXT PK, account_id FK, message, created_at, mailed_at, seen_at)
+refused_partners    (device_id FK, account_id FK; both together PK)
 sessions            (token_hash TEXT PK, account_id FK, expires_at, created_at)
 audit_log           (id TEXT PK, account_id FK, action, target_type, target_id, details, ip_address, created_at)
 ```

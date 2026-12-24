@@ -1,6 +1,6 @@
 import { Env } from './types';
 import { execute, queryAll } from './db';
-import { adminAuth, jsonResponse, ownPcs } from './middleware';
+import { adminAuth, jsonResponse, ownNow, ownPcs } from './middleware';
 import { getClientIp, logAudit } from './audit';
 
 /** Events from agent/src/update.rs. */
@@ -31,7 +31,7 @@ export async function requestUpdates(request: Request, env: Env): Promise<Respon
   }
 
   const requested_at = new Date().toISOString();
-  const own = ownPcs(account);
+  const own = ownNow(account);
   let where = `${CAN_UPDATE} AND id IN (${own.sql})`;
   const params: unknown[] = [requested_at, ...own.params];
   if (ids) {

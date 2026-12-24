@@ -1,6 +1,6 @@
 import { Env, Device } from './types';
 import { generateId, queryAll, queryOne, execute } from './db';
-import { deviceAuth, jsonResponse, ownDevice } from './middleware';
+import { changedMeanwhile, deviceAuth, jsonResponse, ownDevice, ownNow } from './middleware';
 import { getClientIp, logAudit } from './audit';
 import { normalizeDomain } from './policy';
 
@@ -27,7 +27,7 @@ export async function createCommand(request: Request, env: Env, deviceId: string
     return jsonResponse({ error: `Unknown command. Use one of: ${COMMANDS.join(', ')}` }, 400);
   }
   const argument = name === 'check' ? normalizeDomain(rest.join('')) : '';
-  if (name === 'check' && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(argument)) {
+  if (name === 'check' && (argument.length > 253 || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(argument))) {
     return jsonResponse({ error: 'Add a site to check, for example: check example.com' }, 400);
   }
 
@@ -39,11 +39,13 @@ export async function createCommand(request: Request, env: Env, deviceId: string
   }
 
   const id = generateId();
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM device_commands WHERE device_id = ? AND created_at < datetime('now', '-30 days')").bind(deviceId),
-    env.DB.prepare('INSERT INTO device_commands (id, device_id, command, argument, created_by) VALUES (?, ?, ?, ?, ?)')
-      .bind(id, deviceId, name, argument, owned.account.id),
+  const own = ownNow(owned.account);
+  const [saved] = await env.DB.batch([
+    env.DB.prepare(`INSERT INTO device_commands (id, device_id, command, argument, created_by) SELECT ?, ?, ?, ?, ? WHERE ? IN (${own.sql})`)
+      .bind(id, deviceId, name, argument, owned.account.id, deviceId, ...own.params),
+    env.DB.prepare(`DELETE FROM device_commands WHERE device_id = ? AND created_at < datetime('now', '-30 days') AND device_id IN (${own.sql})`).bind(deviceId, ...own.params),
   ]);
+  if (!saved.meta.changes) return changedMeanwhile();
   await logAudit(env, 'remote_command', {
     accountId: owned.account.id, targetType: 'device', targetId: deviceId,
     details: `${name} ${argument}`.trim(), ip: getClientIp(request),

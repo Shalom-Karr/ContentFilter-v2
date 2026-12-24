@@ -30,14 +30,28 @@ Covered by unit tests and server tests. None of it has been seen in a VM yet.
 - Setup writes the tray icon's entry and the browser extension's policy before it registers the services. Before, they could be missing for good when setup was closed in its last step.
 - **Long browser settings of others.** When another product had filled the extension settings of Firefox or Zen with more than about 32,000 letters, setup could not add our extension and did not say so. It is now added beside them. Tested with a long text in the registry, not yet with a browser.
 
+### Security (server)
+
+From a security review before this release.
+
+- A change to a PC is now checked at the moment it is written. Before, a request that was already under way could still go through after the account was suspended or had lost the PC.
+- An allowed site has to be one site. Whole endings such as `com` or `co.uk` are refused for everyone, and those saved earlier no longer reach the PC. They would have opened sites in locked categories too.
+- Names, addresses and all other texts that a stranger or a PC can send have a longest length, a request can have at most 1 MB, and what one PC can store in an hour is limited. A normal PC does not come near it, and one that is refused keeps its events and sends them again.
+- Our emails to an address that is not confirmed no longer contain the name that was typed at sign-up. A name cannot contain a web address, and one sign-up takes one address.
+- A sign-up that nobody confirmed can be done again by the next person with that address, so nobody can block someone else's address.
+- Uninstall codes can be tried 30 times an hour for each PC, whatever internet address the tries come from.
+- The longest pause has the same limits everywhere.
+- Partners approved by their address get a code with 8 digits. An address with a "+" waits for the owner.
+- Support Mail also hides codes that are split by spaces or dashes. The page now says that a code written in another way can still be visible.
+
 ### Server
 
 - **Support Mail**, a page for the super admin only. It lists mail that came to support@filter.shalomkarr.com, shows its text, and lists what the server sent from that address. It is read from Resend when the page is opened, and nothing is copied to our database. Resend keeps mail for 30 days.
 - **Families can sign up alone.** Sign-up asks "For my family" or "I look after PCs for others (IT partner)". A family starts as soon as it enters the code from the email, has at most 10 PCs, and sees only its own. The basic categories are locked for it, as for a partner, until the owner unlocks one. A family cannot pause the filter, set a PIN or turn on watch-only mode: its IT partner or the owner does that. It can end a pause or watch-only mode, and remove a PIN. Partners wait for approval as before. The owner sees families under Accounts (before: Partners) and can suspend them.
 - **Partners at chosen domains are approved by their address.** Whoever signs up as an IT partner with an address at exactly `tag.org` is approved once the emailed code is confirmed. All others are approved by the owner, as before. The sign-up page says so.
-- **An IT partner can take charge of a PC by its whole device ID.** A family's PC stays in the family's list as well. The family sees who it is and can end it. If another IT partner has the PC, the page asks once and then the PC changes hands: the earlier partner loses access at once, and their PIN, pause, uninstall codes and waiting commands stop working, and the recovery code is replaced. Settings and allowed sites stay. Everyone concerned is told, and the owner can put any approved partner in charge. PCs the owner manages cannot be taken. Apply migration 0012 before deploying.
+- **An IT partner can take charge of a PC by its whole device ID.** A family's PC stays in the family's list as well. The family sees who it is and can end it. If another IT partner has the PC, the page asks once and then the PC changes hands: the earlier partner loses access at once, and their PIN, pause, uninstall codes and waiting commands stop working, and the recovery code is replaced. Settings and allowed sites stay. Everyone concerned is told, and the owner can put any approved partner in charge. A partner whom the family or the owner sent away from a PC cannot link it again until the family presses "Allow again" on the page of the PC, or the owner gives them the PC. PCs the owner manages cannot be taken. Apply migration 0012 before deploying.
 - The sign-up and privacy pages name one contact address.
-- Emails to families have a limit of their own: 40 a day, of which 20 for sign-ups and password resets. When it is reached, the owner and partners can still sign in. Signing in with an address that is not confirmed no longer sends codes past the daily limit.
+- Emails to families have a limit of their own: 40 a day, of which 20 for sign-ups and password resets. Sign-in codes for partners who are not approved now count as emails that anyone can cause. All these together stay at 90 a day, so 10 of the 100 stay for the owner and approved partners to sign in.
 - **The download page, the sign-up page and the start page say that this is a beta test.**
 - A PIN can be removed on the page of the PC.
 - History stays on the server until the PC is deleted for good, and the audit log stays after that. The privacy page says so. Uninstall codes are now deleted when they end.

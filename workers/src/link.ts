@@ -1,9 +1,9 @@
 import { Env, Account, Device } from './types';
-import { generateId, execute, queryAll, queryOne } from './db';
-import { adminAuth, jsonResponse, ownDevice } from './middleware';
+import { generateId, execute, queryAll, queryOne, randomHex } from './db';
+import { adminAuth, changedMeanwhile, jsonResponse, ownDevice, ownNow } from './middleware';
 import { getClientIp, logAudit } from './audit';
 import { checkRateLimit, countAttempt, recordFailedAttempt } from './ratelimit';
-import { mailIsUsedUp } from './auth';
+import { mailRoom } from './auth';
 import { noticeEmail, sendEmail } from './email';
 
 const MAX_LINKS_PER_HOUR = 30;
@@ -30,10 +30,13 @@ async function handOver(env: Env, request: Request, by: Account, device: Device,
   const changed = 'EXISTS (SELECT 1 FROM devices WHERE id = ? AND partner_change = ?)';
   const here = [device.id, change];
 
+  // A PC that is not installed yet gets a new activation key, because the earlier partner has the old one.
   const steps = [env.DB.prepare(
-    `UPDATE devices SET managed_by = ?1, partner_id = ?2, partner_change = ?3, request_id = CASE WHEN managed_by = ?1 THEN request_id END
-     WHERE id = ?4 AND managed_by = ?5 AND partner_id IS ?6 AND removed_at IS ?7`
-  ).bind(managedBy, family && next ? next.id : null, change, device.id, device.managed_by, device.partner_id, device.removed_at)];
+    `UPDATE devices SET managed_by = ?1, partner_id = ?2, partner_change = ?3, request_id = CASE WHEN managed_by = ?1 THEN request_id END,
+       activation_key = CASE WHEN managed_by = ?1 OR activation_key IS NULL THEN activation_key ELSE COALESCE(?10, activation_key) END
+     WHERE id = ?4 AND managed_by = ?5 AND partner_id IS ?6 AND removed_at IS ?7
+       AND NOT EXISTS (SELECT 1 FROM accounts WHERE id IN (?8, ?9) AND status != 'approved')`
+  ).bind(managedBy, family && next ? next.id : null, change, device.id, device.managed_by, device.partner_id, device.removed_at, by.id, (next ?? by).id, earlier ? randomHex(16) : null)];
 
   if (earlier) {
     steps.push(
@@ -54,6 +57,14 @@ async function handOver(env: Env, request: Request, by: Account, device: Device,
              AND datetime(p.expires_at) > datetime('now') AND p.rowid = (SELECT MAX(rowid) FROM device_pauses WHERE device_id = ?2))`
       ).bind(generateId(), device.id, new Date().toISOString(), by.id, change),
     );
+  }
+
+  // A no from the family or the owner holds until one of them allows it again. A partner who stops by themselves can come back.
+  if (earlier && by.role !== 'it_partner') {
+    steps.push(env.DB.prepare(`INSERT OR IGNORE INTO refused_partners (device_id, account_id) SELECT ?, ? WHERE ${changed}`).bind(device.id, earlier.id, ...here));
+  }
+  if (next && by.role === 'super_admin') {
+    steps.push(env.DB.prepare(`DELETE FROM refused_partners WHERE device_id = ? AND account_id = ? AND ${changed}`).bind(device.id, next.id, ...here));
   }
 
   // Everyone concerned hears of it, except the one who did it.
@@ -84,9 +95,10 @@ async function handOver(env: Env, request: Request, by: Account, device: Device,
   });
   for (const { id, to, message } of notices) {
     // The notice on the dashboard is always there. The email goes out only while the day's share lasts.
-    if (to.id !== family?.id && to.id !== earlier?.id || await mailIsUsedUp(env, to.role, true)) continue;
-    await execute(env.DB, "UPDATE notices SET mailed_at = datetime('now') WHERE id = ?", [id]);
-    await sendEmail(env, { ...noticeEmail(to.name, message), to: to.email });
+    if (to.id !== family?.id && to.id !== earlier?.id) continue;
+    const room = mailRoom(to.role, true);
+    const counted = await execute(env.DB, `UPDATE notices SET mailed_at = datetime('now') WHERE id = ? AND ${room.sql}`, [id, ...room.params]);
+    if (counted.meta.changes) await sendEmail(env, { ...noticeEmail(to.name, message), to: to.email });
   }
   return true;
 }
@@ -106,14 +118,15 @@ export async function linkPc(request: Request, env: Env): Promise<Response> {
   const typed = typeof body.device_id === 'string' ? body.device_id.trim() : '';
   const device = /^[0-9a-f]{32}$/.test(typed)
     ? await queryOne<Device>(env.DB, 'SELECT * FROM devices WHERE device_id = ?', [typed]) : null;
+  const refused = device && await queryOne(env.DB, 'SELECT 1 FROM refused_partners WHERE device_id = ? AND account_id = ?', [device.id, account.id]);
   const { manager, partner } = device ? await inCharge(env, device) : { manager: null, partner: null };
 
-  if (!device || device.removed_at || !manager || manager.role === 'super_admin') {
-    // One answer for an unknown, a removed and the owner's own PC. The owner sees which it was.
+  if (!device || device.removed_at || !manager || manager.role === 'super_admin' || refused) {
+    // One answer for an unknown, a removed and the owner's own PC, and for a partner the family or the owner sent away. The owner sees which it was.
     await recordFailedAttempt(request, env, 'link');
     await logAudit(env, 'pc_link_refused', {
       accountId: account.id, targetType: 'device', targetId: device?.id,
-      details: device ? JSON.stringify({ name: device.name }) : `unknown device ID: ${typed.slice(0, 64)}`, ip: getClientIp(request),
+      details: device ? JSON.stringify({ name: device.name, ...(refused ? { sent_away_before: true } : {}) }) : `unknown device ID: ${typed.slice(0, 64)}`, ip: getClientIp(request),
     });
     return jsonResponse({ error: 'No PC with this device ID can be linked. Check all 32 characters.' }, 404);
   }
@@ -149,6 +162,25 @@ export async function givePc(request: Request, env: Env, deviceId: string): Prom
   if ((await inCharge(env, device)).partner?.id === next.id) return jsonResponse({ success: true });
   return await handOver(env, request, account, device, next)
     ? jsonResponse({ success: true }) : jsonResponse({ error: 'This was changed at the same moment. Reload the page.' }, 409);
+}
+
+/** The family or the owner lets a partner they sent away link this PC again. */
+export async function allowPartner(request: Request, env: Env, deviceId: string): Promise<Response> {
+  const owned = await ownDevice(request, env, deviceId);
+  if (owned instanceof Response) return owned;
+  const { account, device } = owned;
+  if (account.role === 'it_partner') return jsonResponse({ error: 'Only the family or the owner can allow this' }, 403);
+
+  const { partner_id } = await request.json<{ partner_id?: unknown }>();
+  const own = ownNow(account);
+  const allowed = await execute(env.DB, `DELETE FROM refused_partners WHERE device_id = ? AND account_id = ? AND device_id IN (${own.sql})`,
+    [device.id, String(partner_id), ...own.params]);
+  if (!allowed.meta.changes) return changedMeanwhile();
+  await logAudit(env, 'pc_link_allowed', {
+    accountId: account.id, targetType: 'device', targetId: device.id, ip: getClientIp(request),
+    details: JSON.stringify({ name: device.name, partner: (await accountOf(env, String(partner_id)))?.email }),
+  });
+  return jsonResponse({ success: true });
 }
 
 export async function listNotices(request: Request, env: Env): Promise<Response> {

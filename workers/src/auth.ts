@@ -45,21 +45,33 @@ function sameText(a: string, b: string): boolean {
 const MAX_GUESSES = 5;
 const MAX_CODES_PER_HOUR = 5;
 const MAX_PASSWORDS_PER_HOUR = 30;
-/** Mail that anyone can ask for, without a password. */
+/** Mail that anyone can cause: everything asked for without a password, news about a PC, and sign-in codes of accounts that are not approved. */
 const MAX_OPEN_MAIL_PER_DAY = 50;
-/**
- * Family accounts have a share of their own, because anyone can make one. Together with the line above it stays under the
- * 100 emails a day of the mail service, so the owner and partners can always sign in.
- */
+/** Family accounts have a share of their own, because anyone can make one. */
 const MAX_FAMILY_MAIL_PER_DAY = 40;
 const MAX_OPEN_FAMILY_MAIL_PER_DAY = 20;
+/**
+ * Both shares together, also when an unconfirmed sign-up changes from one to the other. The mail service sends 100 a day, so 10
+ * stay for sign-in codes of the owner and approved partners. The owner's answers to applications are not counted and come out of those 10.
+ */
+const MAX_SHARED_MAIL_PER_DAY = 90;
+
+const MAX_EMAIL = 254;
+/** One address and nothing else: the mail service also takes "Any text <address>". */
+const isAddress = (email: string) => email.length <= MAX_EMAIL && /^[^\s@<>()",;:]+@[^\s@<>()",;:]+$/.test(email);
+const short = (value: unknown, max: number) => String(value ?? '').trim().slice(0, max);
+const MAX_NAME = 100;
+const NAME_REFUSED = 'Write your name without a web address';
 
 /** An IT partner with an address at exactly one of these is approved once the emailed code is confirmed. register.html names them too, and a test compares. */
 export const AUTO_PARTNER_DOMAINS = ['tag.org'];
 
-/** Only plain addresses: one @, no quotes, spaces or other scripts, so nothing can look like the domain and be delivered elsewhere. */
+/**
+ * Only plain addresses: one @, no quotes, spaces or other scripts, so nothing can look like the domain and be delivered elsewhere.
+ * No "+" either: the owner decides about those, because they are usually a second name for a mailbox that may have been suspended.
+ */
 const approvedByAddress = (email: string) =>
-  /^[a-z0-9._+-]+@[a-z0-9.-]+$/.test(email) && AUTO_PARTNER_DOMAINS.includes(email.slice(email.lastIndexOf('@') + 1));
+  /^[a-z0-9._-]+@[a-z0-9.-]+$/.test(email) && AUTO_PARTNER_DOMAINS.includes(email.slice(email.lastIndexOf('@') + 1));
 
 type CodeTable = 'email_otps' | 'password_resets';
 interface Code { id: string; code: string; expires_at: string; used: number; challenge_hash?: string | null }
@@ -99,20 +111,30 @@ async function tooManyCodes(env: Env, table: CodeTable, accountId: string, purpo
   return (sent?.n ?? 0) >= MAX_CODES_PER_HOUR;
 }
 
-/** `open` is mail that anyone can ask for without a password. Family accounts and all others are counted apart. */
-export async function mailIsUsedUp(env: Env, role: Account['role'], open: boolean): Promise<boolean> {
+/**
+ * True in SQL while one more email may go out. It belongs in the statement that counts the email, so that requests at the same
+ * moment cannot pass together. `open` is mail that anyone can cause. Family accounts and all others are counted apart.
+ */
+export function mailRoom(role: Account['role'], open: boolean): { sql: string; params: unknown[] } {
   const family = role === 'user';
-  const sent = await queryOne<{ all_mail: number; open_mail: number }>(
-    env.DB,
-    `SELECT COUNT(*) AS all_mail, COALESCE(SUM(m.open), 0) AS open_mail FROM (
-       SELECT account_id, purpose = 'verify_email' AS open FROM email_otps WHERE created_at > datetime('now', '-1 day')
-       UNION ALL SELECT account_id, 1 FROM password_resets WHERE created_at > datetime('now', '-1 day')
-       UNION ALL SELECT account_id, 1 FROM notices WHERE mailed_at > datetime('now', '-1 day')
-     ) m JOIN accounts a ON a.id = m.account_id WHERE (a.role = 'user') = ?`,
-    [Number(family)]
-  );
-  return (family && sent!.all_mail >= MAX_FAMILY_MAIL_PER_DAY)
-    || (open && sent!.open_mail >= (family ? MAX_OPEN_FAMILY_MAIL_PER_DAY : MAX_OPEN_MAIL_PER_DAY));
+  if (!family && !open) return { sql: '1', params: [] };
+  return {
+    sql: `(SELECT COUNT(*) < ? AND COUNT(*) FILTER (WHERE family = ?) < ? AND COUNT(*) FILTER (WHERE family = ? AND open) < ? FROM (
+       SELECT a.role = 'user' AS family, m.open OR a.status != 'approved' AS open FROM (
+         SELECT account_id, purpose = 'verify_email' AS open FROM email_otps WHERE created_at > datetime('now', '-1 day')
+         UNION ALL SELECT account_id, 1 FROM password_resets WHERE created_at > datetime('now', '-1 day')
+         UNION ALL SELECT account_id, 1 FROM notices WHERE mailed_at > datetime('now', '-1 day')
+       ) m JOIN accounts a ON a.id = m.account_id
+     ) WHERE family OR open)`,
+    params: [MAX_SHARED_MAIL_PER_DAY, Number(family), family ? MAX_FAMILY_MAIL_PER_DAY : MAX_OPEN_MAIL_PER_DAY,
+      Number(family), !open ? MAX_FAMILY_MAIL_PER_DAY : family ? MAX_OPEN_FAMILY_MAIL_PER_DAY : MAX_OPEN_MAIL_PER_DAY],
+  };
+}
+
+/** For an answer before any work is done. Only the statement that counts the email decides. */
+async function mailIsUsedUp(env: Env, role: Account['role'], open: boolean): Promise<boolean> {
+  const room = mailRoom(role, open);
+  return !(await queryOne<{ room: number }>(env.DB, `SELECT ${room.sql} AS room`, room.params))!.room;
 }
 
 const mailUsedUp = () => jsonResponse({ error: 'Too many emails were sent today. Try again tomorrow.' }, 429);
@@ -127,6 +149,8 @@ export async function login(request: Request, env: Env): Promise<Response> {
   }
 
   const email = body.email.toLowerCase();
+  // Nobody has such an address, and it would be stored below.
+  if (email.length > MAX_EMAIL) return jsonResponse({ error: 'Invalid credentials' }, 401);
   const rateLimited = await checkRateLimit(request, env, 'login', email);
   if (rateLimited) return rateLimited;
 
@@ -158,7 +182,7 @@ export async function login(request: Request, env: Env): Promise<Response> {
     const refused = refusedMail(mail);
     if (refused) return refused;
     await logAudit(env, 'login_pending_verification', { accountId: account.id, ip });
-    return jsonResponse({ requires_verification: true, email: account.email, sent: mail === 'sent' }, 200);
+    return jsonResponse({ requires_verification: true, email: account.email, challenge: await signUpChallenge(account), sent: mail === 'sent' }, 200);
   }
 
   if (account.status === 'denied' || account.status === 'suspended') {
@@ -167,7 +191,7 @@ export async function login(request: Request, env: Env): Promise<Response> {
   }
 
   if (hashCalls(account.password_hash) < HASH_CALLS) {
-    await execute(env.DB, 'UPDATE accounts SET password_hash = ? WHERE id = ?', [await hashPassword(body.password), account.id]);
+    await execute(env.DB, 'UPDATE accounts SET password_hash = ? WHERE id = ? AND password_hash = ?', [await hashPassword(body.password), account.id, account.password_hash]);
   }
   await clearRateLimit(request, env, 'login', email);
   await execute(env.DB, 'DELETE FROM rate_limits WHERE key = ?', [`password:${account.id}`]);
@@ -179,6 +203,12 @@ export async function login(request: Request, env: Env): Promise<Response> {
 
   return jsonResponse({ requires_otp: true, email: account.email, challenge, sent: mail === 'sent' });
 }
+
+/**
+ * Goes to the browser that signed up. A sign-up that nobody confirmed can be replaced by another one for the same address, and
+ * then this no longer fits. So nobody confirms, with the code from their own mailbox, a sign-up with someone else's password.
+ */
+const signUpChallenge = (account: Pick<Account, 'password_hash'>) => sha256Hex(account.password_hash);
 
 export async function register(request: Request, env: Env): Promise<Response> {
   const rateLimited = await checkRateLimit(request, env, 'register');
@@ -203,10 +233,14 @@ export async function register(request: Request, env: Env): Promise<Response> {
   }
 
   const email = body.email.toLowerCase();
+  if (!isAddress(email)) return jsonResponse({ error: 'Enter one email address, for example name@example.com' }, 400);
+  const name = short(body.name, MAX_NAME);
+  if (!name || name.includes('://')) return jsonResponse({ error: NAME_REFUSED }, 400);
   const existing = await queryOne<Account>(
-    env.DB, 'SELECT id FROM accounts WHERE email = ?', [email]
+    env.DB, 'SELECT id, status, reviewed_at FROM accounts WHERE email = ?', [email]
   );
-  if (existing) {
+  // Nobody has shown yet that this address is theirs, so the next person to sign up with it gets the same chance.
+  if (existing && (existing.status !== 'pending_verification' || existing.reviewed_at)) {
     return jsonResponse({ error: 'Email already registered' }, 409);
   }
 
@@ -219,31 +253,42 @@ export async function register(request: Request, env: Env): Promise<Response> {
   // Anything but "family" is a partner, who waits for approval. A role in the request is not read.
   const role = isOwner ? 'super_admin' : body.account_type === 'family' ? 'user' : 'it_partner';
   if (!isOwner && await mailIsUsedUp(env, role, true)) return mailUsedUp();
+  if (!isOwner && existing && await tooManyCodes(env, 'email_otps', existing.id, 'verify_email')) return codesUsedUp();
 
-  const id = generateId();
   const passwordHash = await hashPassword(body.password);
   const status = isOwner ? 'approved' : 'pending_verification';
 
-  const created = await env.DB.prepare(
-    `INSERT INTO accounts (id, email, password_hash, name, role, status, organization, application_reason)
-     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
-     WHERE ?5 != 'super_admin' OR NOT EXISTS (SELECT 1 FROM accounts WHERE role = 'super_admin')`
-  ).bind(
-    id, email, passwordHash, body.name, role, status,
-    body.organization ?? null, body.application_reason ?? null,
-  ).run();
-  if (created.meta.changes !== 1) return jsonResponse({ error: 'This server already has an owner' }, 409);
+  const organization = short(body.organization, 200) || null;
+
+  const replaceable = "status = 'pending_verification' AND reviewed_at IS NULL";
+  const cancel = (table: CodeTable) => env.DB.prepare(`UPDATE ${table} SET used = 1 WHERE account_id IN (SELECT id FROM accounts WHERE email = ? AND ${replaceable})`).bind(email);
+  const [, , created] = await env.DB.batch<{ id: string }>([
+    // Kept and not deleted, because the daily mail limit counts them.
+    cancel('email_otps'), cancel('password_resets'),
+    env.DB.prepare(
+      `INSERT INTO accounts (id, email, password_hash, name, role, status, organization, application_reason)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+       WHERE ?5 != 'super_admin' OR NOT EXISTS (SELECT 1 FROM accounts WHERE role = 'super_admin')
+       ON CONFLICT(email) DO UPDATE SET password_hash = excluded.password_hash, name = excluded.name, role = excluded.role, status = excluded.status,
+         organization = excluded.organization, application_reason = excluded.application_reason, unlocked_categories = '[]', created_at = excluded.created_at
+       WHERE accounts.status = 'pending_verification' AND accounts.reviewed_at IS NULL
+       RETURNING id`
+    ).bind(generateId(), email, passwordHash, name, role, status, organization, short(body.application_reason, 2000) || null),
+  ]);
+  const id = created.results[0]?.id;
+  if (!id) return jsonResponse({ error: isOwner ? 'This server already has an owner' : 'Email already registered' }, 409);
 
   const ip = getClientIp(request);
-  await logAudit(env, 'account_registered', { accountId: id, details: `role: ${role}, org: ${body.organization ?? 'none'}`, ip });
+  await logAudit(env, 'account_registered', { accountId: id, details: `role: ${role}, org: ${organization ?? 'none'}`, ip });
 
   if (!isOwner) {
-    await sendOtp(env, { id, email, name: body.name, role }, 'verify_email');
+    await sendOtp(env, { id, email, name, role, status }, 'verify_email');
   }
 
   return jsonResponse({
-    id, email, name: body.name, role, status,
+    id, email, name, role, status,
     requires_verification: !isOwner,
+    challenge: isOwner ? undefined : await signUpChallenge({ password_hash: passwordHash }),
   }, 201);
 }
 
@@ -251,7 +296,7 @@ export async function verifyEmail(request: Request, env: Env): Promise<Response>
   const rateLimited = await checkRateLimit(request, env, 'verify_email');
   if (rateLimited) return rateLimited;
 
-  const body = await request.json<{ email: string; code: string }>();
+  const body = await request.json<{ email: string; code: string; challenge?: unknown }>();
   if (!body.email || !body.code) {
     return jsonResponse({ error: 'Email and verification code required' }, 400);
   }
@@ -265,16 +310,19 @@ export async function verifyEmail(request: Request, env: Env): Promise<Response>
     return jsonResponse({ error: 'Invalid verification code' }, 400);
   }
 
+  if (body.challenge !== undefined && account.status === 'pending_verification' && !sameText(String(body.challenge), await signUpChallenge(account))) {
+    return jsonResponse({ error: 'This address was used for another sign-up after yours. Sign up again.' }, 409);
+  }
   if (account.status !== 'pending_verification' || !(await useCode(env, 'email_otps', await openCode(env, 'email_otps', account.id, 'verify_email'), body.code))) {
     await recordFailedAttempt(request, env, 'verify_email');
     return jsonResponse({ error: 'Invalid or expired verification code' }, 400);
   }
 
-  // Whoever was looked at before keeps that decision.
+  // Whoever was looked at before keeps that decision. The password hash below is new with every sign-up, so another one cannot slip in here.
   const byAddress = account.role === 'it_partner' && !account.reviewed_at && approvedByAddress(account.email);
   const newStatus = account.role === 'it_partner' && !byAddress ? 'pending' : 'approved';
   // Without a name under reviewed_by the page of the owner says "approved by address".
-  const confirmed = await execute(env.DB, `UPDATE accounts SET status = ?${byAddress ? ", reviewed_at = datetime('now')" : ''} WHERE id = ? AND status = 'pending_verification'`, [newStatus, account.id]);
+  const confirmed = await execute(env.DB, `UPDATE accounts SET status = ?${byAddress ? ", reviewed_at = datetime('now')" : ''} WHERE id = ? AND status = 'pending_verification' AND password_hash = ?`, [newStatus, account.id, account.password_hash]);
   if (!confirmed.meta.changes) return jsonResponse({ error: 'Invalid or expired verification code' }, 400);
   await clearRateLimit(request, env, 'verify_email');
   if (byAddress) await logAudit(env, 'partner_approved_by_address', { accountId: account.id, targetType: 'account', targetId: account.id, details: account.email, ip: getClientIp(request) });
@@ -349,17 +397,22 @@ export async function resendOtp(request: Request, env: Env): Promise<Response> {
   return jsonResponse({ success: true });
 }
 
-async function sendOtp(env: Env, { id: accountId, email, name, role }: Pick<Account, 'id' | 'email' | 'name' | 'role'>, purpose: string, challengeHash: string | null = null): Promise<Mail> {
+async function sendOtp(env: Env, { id: accountId, email, name, role, status }: Pick<Account, 'id' | 'email' | 'name' | 'role' | 'status'>, purpose: string, challengeHash: string | null = null): Promise<Mail> {
   if (await tooManyCodes(env, 'email_otps', accountId, purpose)) return 'hour';
-  if (await mailIsUsedUp(env, role, purpose === 'verify_email')) return 'day';
-  const code = randomCode(6);
+  const toConfirm = purpose === 'verify_email';
+  const room = mailRoom(role, toConfirm || status !== 'approved');
+  // With this code and nothing else, such a partner can start.
+  const code = randomCode(toConfirm && role === 'it_partner' && approvedByAddress(email) ? 8 : 6);
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
-  await execute(env.DB,
-    `INSERT INTO email_otps (id, account_id, code, purpose, expires_at, challenge_hash) VALUES (?, ?, ?, ?, ?, ?)`,
-    [generateId(), accountId, code, purpose, expiresAt, challengeHash]
+  const counted = await execute(env.DB,
+    `INSERT INTO email_otps (id, account_id, code, purpose, expires_at, challenge_hash) SELECT ?, ?, ?, ?, ?, ? WHERE ${room.sql}
+       AND (SELECT COUNT(*) FROM email_otps WHERE account_id = ? AND purpose = ? AND created_at > datetime('now', '-1 hour')) < ${MAX_CODES_PER_HOUR}`,
+    [generateId(), accountId, code, purpose, expiresAt, challengeHash, ...room.params, accountId, purpose]
   );
+  if (!counted.meta.changes) return 'day';
 
+  // Without the name while the address is not confirmed: a stranger typed both, and could send their own words to anyone.
   const subjectMap: Record<string, string> = {
     verify_email: 'Verify your email - ShalomKarr Filter',
     login: 'Login verification code - ShalomKarr Filter',
@@ -371,7 +424,7 @@ async function sendOtp(env: Env, { id: accountId, email, name, role }: Pick<Acco
     html: `
       <div style="font-family: system-ui, sans-serif; max-width: 480px; margin: 0 auto;">
         <h2 style="color: #10b981;">Verification Code</h2>
-        <p>Hi ${name.replace(/[<>&"]/g, '')},</p>
+        <p>${toConfirm ? 'Hello' : `Hi ${name.replace(/[<>&"]/g, '')}`},</p>
         <p>Your verification code is:</p>
         <p style="font-size:32px; font-weight:bold; letter-spacing:6px; text-align:center; padding:20px; background:#f3f4f6; border-radius:8px; color:#111;">${code}</p>
         <p>This code expires in 10 minutes.</p>
@@ -400,12 +453,14 @@ export async function forgotPassword(request: Request, env: Env): Promise<Respon
 
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
-  await execute(env.DB,
-    `INSERT INTO password_resets (id, account_id, code, expires_at) VALUES (?, ?, ?, ?)`,
-    [generateId(), account.id, code, expiresAt]
+  const room = mailRoom(account.role, true);
+  const counted = await execute(env.DB,
+    `INSERT INTO password_resets (id, account_id, code, expires_at) SELECT ?, ?, ?, ? WHERE ${room.sql}`,
+    [generateId(), account.id, code, expiresAt, ...room.params]
   );
+  if (!counted.meta.changes) return jsonResponse({ success: true });
 
-  const tmpl = passwordResetEmail(account.name, code);
+  const tmpl = passwordResetEmail(account.status === 'pending_verification' ? 'there' : account.name, code);
   await sendEmail(env, { ...tmpl, to: account.email });
 
   return jsonResponse({ success: true });
@@ -485,8 +540,9 @@ export async function updateProfile(request: Request, env: Env): Promise<Respons
   const { account } = auth;
 
   const body = await request.json<{ name?: string; organization?: string }>();
-  const name = body.name ?? account.name;
-  const org = body.organization ?? account.organization;
+  const name = short(body.name ?? account.name, MAX_NAME);
+  if (name.includes('://')) return jsonResponse({ error: NAME_REFUSED }, 400);
+  const org = short(body.organization ?? account.organization, 200) || null;
 
   await execute(env.DB,
     'UPDATE accounts SET name = ?, organization = ? WHERE id = ?',

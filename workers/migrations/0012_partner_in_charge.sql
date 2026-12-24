@@ -4,9 +4,15 @@
 ALTER TABLE devices ADD COLUMN partner_id TEXT REFERENCES accounts(id);
 -- A new value each time someone else takes charge.
 ALTER TABLE devices ADD COLUMN partner_change TEXT;
--- Who last set the PIN or its rights. Empty for PINs from before.
+-- Who last set the PIN. Empty for PINs from before.
 ALTER TABLE devices ADD COLUMN pin_set_by TEXT;
 CREATE INDEX IF NOT EXISTS idx_devices_partner ON devices(partner_id);
+-- Partners the family or the owner sent away from a PC. They cannot take charge of it again until one of those two allows it.
+CREATE TABLE IF NOT EXISTS refused_partners (
+  device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  PRIMARY KEY (device_id, account_id)
+);
 -- What an account has to know, shown on its start page until it is dismissed.
 CREATE TABLE IF NOT EXISTS notices (
   id TEXT PRIMARY KEY,

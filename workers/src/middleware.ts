@@ -65,6 +65,31 @@ export function ownPcs(account: Account): { sql: string; params: unknown[] } {
     : { sql: 'SELECT id FROM devices WHERE managed_by = ? OR partner_id = ?', params: [account.id, account.id] };
 }
 
+/**
+ * `ownPcs` for the WHERE of a change, with an account that is still active. Between the check at the start of a request and
+ * its write, someone else can take charge or the owner can suspend the account. Every change to a PC goes through this.
+ */
+export function ownNow(account: Account): { sql: string; params: unknown[] } {
+  const own = ownPcs(account);
+  return { sql: `SELECT id FROM (${own.sql}) WHERE EXISTS (SELECT 1 FROM accounts WHERE id = ? AND status = 'approved')`, params: [...own.params, account.id] };
+}
+
+export const changedMeanwhile = () => jsonResponse({ error: 'This PC was changed at the same moment. Reload the page.' }, 409);
+
+/** Null when the body has more than `max` bytes. Reads on to the end, because the sender only hears the answer after that, but keeps nothing. */
+export async function readUpTo({ body }: { body: ReadableStream<Uint8Array> | null }, max: number): Promise<string | null> {
+  const reader = body?.getReader();
+  if (!reader) return '';
+  const decoder = new TextDecoder();
+  let text = '';
+  for (let size = 0; ;) {
+    const { done, value } = await reader.read();
+    if (done) return size > max ? null : text + decoder.decode();
+    size += value.byteLength;
+    text = size > max ? '' : text + decoder.decode(value, { stream: true });
+  }
+}
+
 /** The signed-in manager and one of the PCs they may manage. */
 export async function ownDevice(request: Request, env: Env, deviceId: string): Promise<{ account: Account; device: Device } | Response> {
   const auth = await adminAuth(request, env);

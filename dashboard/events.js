@@ -15,7 +15,7 @@ const EVENT_NAMES = {
   settings_changed: 'PC settings changed', pin_changed: 'PIN settings changed', filter_paused: 'Pause asked for', filter_resumed: 'Resume asked for',
   uninstall_code_created: 'Uninstall code made', recovery_code_shown: 'Recovery code shown', partner_categories_changed: 'Partner categories changed', device_added: 'PC added', device_removed: 'PC removed', device_restored: 'PC put back', device_deleted: 'PC deleted for good',
   partner_linked: 'IT partner in charge', partner_ended: 'IT partner ended',
-  pc_linked: 'PC linked to a partner', pc_taken_over: 'PC taken over', pc_link_ended: 'Link to a partner ended', pc_link_refused: 'Linking a PC refused',
+  pc_linked: 'PC linked to a partner', pc_taken_over: 'PC taken over', pc_link_ended: 'Link to a partner ended', pc_link_refused: 'Linking a PC refused', pc_link_allowed: 'Partner allowed again',
   unblock_approved: 'Site request approved', unblock_denied: 'Site request denied', unblock_revoked: 'Approval ended',
   events_dropped: 'Old events deleted before they were sent', settings_restored: 'Damaged settings were restored', settings_unreadable: 'Settings could not be read',
   firewall_changed: 'Firewall was changed', hosts_file_tamper: 'Hosts file was changed',

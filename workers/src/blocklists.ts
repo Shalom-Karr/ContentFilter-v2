@@ -1,8 +1,8 @@
 import { Env, Device, UnblockRequest } from './types';
 import { generateId, queryOne, queryAll, execute } from './db';
-import { adminAuth, deviceAuth, jsonResponse, ownDevice, ownPcs, pageOf } from './middleware';
+import { adminAuth, changedMeanwhile, deviceAuth, jsonResponse, ownDevice, ownNow, ownPcs, pageOf } from './middleware';
 import { getClientIp, logAudit } from './audit';
-import { normalizeDomain } from './policy';
+import { isOneSite, normalizeDomain } from './policy';
 
 const PER_HOUR = 20;
 
@@ -13,7 +13,7 @@ export async function createUnblockRequest(request: Request, env: Env): Promise<
 
   const body = await request.json<{ domain?: string; reason?: string }>();
   const domain = normalizeDomain(body.domain ?? '');
-  if (!/^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/.test(domain)) {
+  if (!isOneSite(domain)) {
     return jsonResponse({ error: 'Valid domain required' }, 400);
   }
 
@@ -24,19 +24,15 @@ export async function createUnblockRequest(request: Request, env: Env): Promise<
   );
   if (pending) return jsonResponse({ id: pending.id });
 
-  const recent = await queryOne<{ count: number }>(
-    env.DB,
-    "SELECT COUNT(*) AS count FROM unblock_requests WHERE device_id = ? AND created_at > datetime('now', '-1 hour')",
-    [device.id]
-  );
-  if ((recent?.count ?? 0) >= PER_HOUR) return jsonResponse({ error: 'Too many requests. Try again later.' }, 429);
-
   const id = generateId();
-  await execute(
+  // Counted in the same statement, so requests sent at the same moment all count.
+  const saved = await execute(
     env.DB,
-    'INSERT INTO unblock_requests (id, device_id, domain, reason) VALUES (?, ?, ?, ?)',
+    `INSERT INTO unblock_requests (id, device_id, domain, reason) SELECT ?1, ?2, ?3, ?4
+     WHERE (SELECT COUNT(*) FROM unblock_requests WHERE device_id = ?2 AND created_at > datetime('now', '-1 hour')) < ${PER_HOUR}`,
     [id, device.id, domain, (body.reason ?? '').slice(0, 500)]
   );
+  if (!saved.meta.changes) return jsonResponse({ error: 'Too many requests. Try again later.' }, 429);
   return jsonResponse({ id }, 201);
 }
 
@@ -115,17 +111,23 @@ export async function reviewUnblockRequest(request: Request, env: Env, requestId
     return jsonResponse({ error: 'Only an approved site can be blocked again' }, 409);
   }
 
-  const changes = [env.DB.prepare("UPDATE unblock_requests SET status = ?, reviewed_by = ?, reviewed_at = datetime('now') WHERE device_id = ? AND domain = ? AND (id = ? OR (? = 'revoked' AND status = 'approved'))")
-    .bind(status, account.id, device.id, unblockReq.domain, requestId, status)];
+  if (status === 'approved' && !isOneSite(unblockReq.domain)) {
+    return jsonResponse({ error: `${unblockReq.domain} is not one site. Everything under it would open.` }, 400);
+  }
+
+  const now = ownNow(account);
+  const changes = [env.DB.prepare(`UPDATE unblock_requests SET status = ?, reviewed_by = ?, reviewed_at = datetime('now') WHERE device_id = ? AND domain = ? AND (id = ? OR (? = 'revoked' AND status = 'approved')) AND device_id IN (${now.sql})`)
+    .bind(status, account.id, device.id, unblockReq.domain, requestId, status, ...now.params)];
   if (status === 'approved') {
     // The PC gives an allowed site priority, so leaving it under blocked sites would only mislead.
     changes.push(env.DB.prepare(
       `UPDATE devices SET settings = json_set(settings, '$.blacklisted_domains',
-         (SELECT json_group_array(value) FROM json_each(settings, '$.blacklisted_domains') WHERE value != ?1))
-       WHERE id = ?2 AND EXISTS (SELECT 1 FROM json_each(settings, '$.blacklisted_domains') WHERE value = ?1)`
-    ).bind(unblockReq.domain, device.id));
+         (SELECT json_group_array(value) FROM json_each(settings, '$.blacklisted_domains') WHERE value != ?))
+       WHERE id = ? AND EXISTS (SELECT 1 FROM json_each(settings, '$.blacklisted_domains') WHERE value = ?) AND id IN (${now.sql})`
+    ).bind(unblockReq.domain, device.id, unblockReq.domain, ...now.params));
   }
-  await env.DB.batch(changes);
+  const [saved] = await env.DB.batch(changes);
+  if (!saved.meta.changes) return changedMeanwhile();
   await logAudit(env, `unblock_${status}`, {
     accountId: account.id, targetType: 'device', targetId: device.id,
     details: JSON.stringify({ name: device.name, site: unblockReq.domain }), ip: getClientIp(request),

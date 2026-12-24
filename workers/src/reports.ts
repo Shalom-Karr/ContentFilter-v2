@@ -1,6 +1,6 @@
 import { Env } from './types';
 import { execute, queryAll, queryOne } from './db';
-import { adminAuth, deviceAuth, jsonResponse, ownPcs, pageOf } from './middleware';
+import { adminAuth, deviceAuth, jsonResponse, ownNow, ownPcs, pageOf } from './middleware';
 
 const KINDS = ['should_open', 'should_block', 'other'];
 const PER_HOUR = 20;
@@ -27,18 +27,16 @@ export async function createReport(request: Request, env: Env): Promise<Response
     return jsonResponse({ error: 'Not a valid report' }, 400);
   }
 
-  const recent = await queryOne<{ count: number }>(
+  // Counted in the same statement, so reports sent at the same moment all count.
+  const saved = await execute(
     env.DB,
-    "SELECT COUNT(*) AS count FROM problem_reports WHERE device_id = ? AND id != ? AND received_at > datetime('now', '-1 hour')",
-    [device.id, body.id]
-  );
-  if ((recent?.count ?? 0) >= PER_HOUR) return jsonResponse({ error: 'Too many reports. Try again later.' }, 429);
-
-  await execute(
-    env.DB,
-    'INSERT OR IGNORE INTO problem_reports (id, device_id, kind, domain, message, version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    `INSERT OR IGNORE INTO problem_reports (id, device_id, kind, domain, message, version, created_at) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+     WHERE (SELECT COUNT(*) FROM problem_reports WHERE device_id = ?2 AND received_at > datetime('now', '-1 hour')) < ${PER_HOUR}`,
     [body.id, device.id, body.kind, text(body.domain, 253), text(body.message, 2000), text(body.version, 20), new Date(written).toISOString()]
   );
+  if (!saved.meta.changes && !await queryOne(env.DB, 'SELECT 1 FROM problem_reports WHERE id = ?', [body.id])) {
+    return jsonResponse({ error: 'Too many reports. Try again later.' }, 429);
+  }
   return jsonResponse({ id: body.id }, 201);
 }
 
@@ -65,7 +63,7 @@ export async function updateReport(request: Request, env: Env, reportId: string)
   if (auth instanceof Response) return auth;
   const { account } = auth;
 
-  const own = ownPcs(account);
+  const own = ownNow(account);
   const { done } = await request.json<{ done?: boolean }>();
   const changed = await execute(
     env.DB,

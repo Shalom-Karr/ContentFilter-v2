@@ -34,10 +34,10 @@
 
     <form id="step-code" data-action="checkCode" hidden>
       <h1 id="code-title"></h1>
-      <p class="subtitle">We sent a 6-digit code to <span id="code-email"></span></p>
+      <p class="subtitle">We sent a code to <span id="code-email"></span></p>
       <div class="form-group">
         <label for="code">Verification Code</label>
-        <input type="text" id="code" class="form-input" required placeholder="6 digits" maxlength="6" pattern="[0-9]{6}" autocomplete="one-time-code" inputmode="numeric">
+        <input type="text" id="code" class="form-input" required placeholder="6 or 8 digits" maxlength="8" pattern="[0-9]{6}([0-9]{2})?" autocomplete="one-time-code" inputmode="numeric">
       </div>
       <p class="auth-message" role="status"></p>
       <button type="submit" class="btn btn-primary">Verify</button>

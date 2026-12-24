@@ -2,6 +2,9 @@ import { Env } from './types';
 import { generateId, queryAll, queryOne, execute } from './db';
 import { adminAuth, jsonResponse, pageOf } from './middleware';
 
+/** Nothing here is ever deleted, and some of it was written by strangers. */
+const MAX_DETAILS = 2000;
+
 export async function logAudit(
   env: Env,
   action: string,
@@ -10,7 +13,7 @@ export async function logAudit(
   try {
     await execute(env.DB,
       'INSERT INTO audit_log (id, account_id, action, target_type, target_id, details, ip_address) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [generateId(), opts.accountId ?? null, action, opts.targetType ?? null, opts.targetId ?? null, opts.details ?? null, opts.ip ?? null]
+      [generateId(), opts.accountId ?? null, action, opts.targetType ?? null, opts.targetId ?? null, opts.details?.slice(0, MAX_DETAILS) ?? null, opts.ip ?? null]
     );
   } catch (e) {
     // The change itself is already made. Only the owner can see this, in the Worker's log.

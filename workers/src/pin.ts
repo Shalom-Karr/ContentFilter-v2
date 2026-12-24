@@ -1,10 +1,10 @@
 import { Env, Account, Device } from './types';
 import { generateId, execute } from './db';
-import { jsonResponse, ownDevice } from './middleware';
+import { changedMeanwhile, jsonResponse, ownDevice, ownNow } from './middleware';
 import { getClientIp, logAudit } from './audit';
 
 /** Pausing is the only thing a PIN can do. */
-const pinPermissions = (value: unknown) => (Array.isArray(value) && value.includes('pause') ? ['pause'] : []);
+export const pinPermissions = (value: unknown) => (Array.isArray(value) && value.includes('pause') ? ['pause'] : []);
 
 const encoder = new TextEncoder();
 
@@ -66,6 +66,9 @@ export async function setPin(request: Request, env: Env, deviceId: string): Prom
     const pinHash = await hashPin(body.pin);
     updates.push('pin_hash = ?');
     params.push(pinHash);
+    // Only with a new PIN: an earlier partner's PIN must not count as the owner's because the owner changed the longest pause.
+    updates.push('pin_set_by = ?');
+    params.push(owned.account.id);
   }
 
   if (body.max_pause_minutes !== undefined) {
@@ -87,11 +90,11 @@ export async function setPin(request: Request, env: Env, deviceId: string): Prom
     return jsonResponse({ error: 'No fields to update' }, 400);
   }
 
-  updates.push('pin_set_by = ?');
+  const own = ownNow(owned.account);
   // Someone else may have taken charge since this was asked. Their PC must not get this PIN.
-  params.push(owned.account.id, deviceId, owned.device.managed_by, owned.device.partner_id);
-  const saved = await execute(env.DB, `UPDATE devices SET ${updates.join(', ')} WHERE id = ? AND managed_by = ? AND partner_id IS ?`, params);
-  if (!saved.meta.changes) return jsonResponse({ error: 'This PC was changed at the same moment. Reload the page.' }, 409);
+  params.push(deviceId, owned.device.managed_by, owned.device.partner_id, ...own.params);
+  const saved = await execute(env.DB, `UPDATE devices SET ${updates.join(', ')} WHERE id = ? AND managed_by = ? AND partner_id IS ? AND id IN (${own.sql})`, params);
+  if (!saved.meta.changes) return changedMeanwhile();
   await audited(env, request, owned, 'pin_changed', { changed: updates.map(u => u.split(' ')[0]).filter(name => name !== 'pin_set_by') });
 
   return jsonResponse({ success: true });
@@ -100,7 +103,9 @@ export async function setPin(request: Request, env: Env, deviceId: string): Prom
 export async function removePin(request: Request, env: Env, deviceId: string): Promise<Response> {
   const owned = await ownDevice(request, env, deviceId);
   if (owned instanceof Response) return owned;
-  await execute(env.DB, "UPDATE devices SET pin_hash = NULL, pin_permissions = '[]', pin_set_by = NULL WHERE id = ?", [deviceId]);
+  const own = ownNow(owned.account);
+  const saved = await execute(env.DB, `UPDATE devices SET pin_hash = NULL, pin_permissions = '[]', pin_set_by = NULL WHERE id = ? AND id IN (${own.sql})`, [deviceId, ...own.params]);
+  if (!saved.meta.changes) return changedMeanwhile();
   await audited(env, request, owned, 'pin_changed', { changed: ['pin_removed'] });
   return jsonResponse({ success: true });
 }
@@ -111,13 +116,16 @@ function audited(env: Env, request: Request, { account, device }: { account: Acc
   });
 }
 
-async function recordPause(env: Env, device: Device, account: Account, expiresAt: string, cancelled: boolean): Promise<void> {
-  await env.DB.batch([
-    env.DB.prepare('INSERT INTO device_pauses (id, device_id, expires_at, cancelled, created_by) VALUES (?, ?, ?, ?, ?)')
-      .bind(generateId(), device.id, expiresAt, cancelled ? 1 : 0, account.id),
-    env.DB.prepare('INSERT INTO activity_log (id, device_id, event_type, details) VALUES (?, ?, ?, ?)')
-      .bind(generateId(), device.id, cancelled ? 'resume_requested' : 'pause_requested', JSON.stringify({ expires_at: expiresAt })),
+/** False when the account may no longer manage the PC. */
+async function recordPause(env: Env, device: Device, account: Account, expiresAt: string, cancelled: boolean): Promise<boolean> {
+  const own = ownNow(account);
+  const [saved] = await env.DB.batch([
+    env.DB.prepare(`INSERT INTO device_pauses (id, device_id, expires_at, cancelled, created_by) SELECT ?, ?, ?, ?, ? WHERE ? IN (${own.sql})`)
+      .bind(generateId(), device.id, expiresAt, cancelled ? 1 : 0, account.id, device.id, ...own.params),
+    env.DB.prepare(`INSERT INTO activity_log (id, device_id, event_type, details) SELECT ?, ?, ?, ? WHERE ? IN (${own.sql})`)
+      .bind(generateId(), device.id, cancelled ? 'resume_requested' : 'pause_requested', JSON.stringify({ expires_at: expiresAt }), device.id, ...own.params),
   ]);
+  return saved.meta.changes > 0;
 }
 
 export async function pauseDevice(request: Request, env: Env, deviceId: string): Promise<Response> {
@@ -133,7 +141,7 @@ export async function pauseDevice(request: Request, env: Env, deviceId: string):
   }
 
   const expiresAt = new Date(Date.now() + minutes * 60000).toISOString();
-  await recordPause(env, device, account, expiresAt, false);
+  if (!await recordPause(env, device, account, expiresAt, false)) return changedMeanwhile();
   await audited(env, request, owned, 'filter_paused', { minutes });
   return jsonResponse({ expires_at: expiresAt }, 201);
 }
@@ -143,7 +151,7 @@ export async function resumeDevice(request: Request, env: Env, deviceId: string)
   if (owned instanceof Response) return owned;
   const { account, device } = owned;
 
-  await recordPause(env, device, account, new Date().toISOString(), true);
+  if (!await recordPause(env, device, account, new Date().toISOString(), true)) return changedMeanwhile();
   await audited(env, request, owned, 'filter_resumed', {});
   return jsonResponse({ success: true });
 }

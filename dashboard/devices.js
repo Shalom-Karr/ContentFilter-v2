@@ -19,7 +19,7 @@ const picked = new Set();
 const isOpen = device => currentDevice?.id === device.id;
 
 registerActions({
-  updateMany, closeDetail, removeDevice, restoreDevice, deleteForever, toggleRemoved, blockAgain, checkForUpdates, pauseFilter, resumeFilter, openPresets, savePreset, savePin, removePin, linkPc, endLink, givePc,
+  updateMany, closeDetail, removeDevice, restoreDevice, deleteForever, toggleRemoved, blockAgain, checkForUpdates, pauseFilter, resumeFilter, openPresets, savePreset, savePin, removePin, linkPc, endLink, allowPartner, givePc,
   getUninstallCode, showRecoveryCode, addDevice, copyActivationKey, addPage, addPrivateSite, addSchedule, addApp, runTypedCommand,
   runCommand, selectDevice: openPc, chooseTab, addDomain, toggleCategory, chooseMode, changeMode, keepMode, listAtHours, chooseOpens, toggleFileKind, removeDomain, removePage, removePrivateSite,
   removeSchedule, removeApp, pick, pickAll,
@@ -256,6 +256,8 @@ function renderPartner(d) {
   document.getElementById('partner-text').textContent = d.linked_to_me ? 'The family sees that you do, and can end it.'
     : isFamily() ? d.partner ? 'Your IT partner can see this PC\'s activity and change its settings.' : 'To have an IT partner look after this PC, give them its device ID, which is shown above.'
     : 'This is about PCs that a family added, or that you give to a partner.';
+  document.getElementById('refused-partners').innerHTML = (d.refused_partners || []).map(p =>
+    `<p class="hint" style="margin:.25rem 0 0">${escapeHtml(p.name)} cannot link this PC again. <button class="link-btn" data-action="allowPartner" data-arg="${escapeHtml(p.id)}">Allow again</button></p>`).join('');
   document.getElementById('give-form').hidden = !owner;
   const end = document.getElementById('end-link');
   end.hidden = !d.partner;
@@ -283,11 +285,23 @@ async function givePc() {
   loadDevices();
 }
 
+/** Only lifts the "no". The partner still has to link the PC. */
+async function allowPartner(partner_id, button) {
+  setLoading(button, true);
+  try {
+    await API.put(`/devices/${currentDevice.id}/partner/allow`, { partner_id });
+    await refreshDeviceState();
+  } catch (e) {
+    ToastManager.error(e.message);
+    setLoading(button, false);
+  }
+}
+
 async function endLink() {
   if (!currentDevice) return;
   const { id, name, linked_to_me: mine } = currentDevice;
   if (!confirm(mine ? `Stop looking after ${name}? You no longer see it, and your PIN there stops working.`
-    : `End this? ${currentDevice.partner} no longer sees ${name} and cannot change it. Their PIN there stops working. Settings and allowed sites stay.`)) return;
+    : `End this? ${currentDevice.partner} no longer sees ${name} and cannot change it. Their PIN there stops working, and they cannot link it again unless you allow it. Settings and allowed sites stay.`)) return;
   try {
     await API.delete(`/devices/${id}/partner`);
     ToastManager.success('Ended');

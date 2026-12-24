@@ -48,7 +48,7 @@ registerActions({
     const code = field('code').value;
     const { account } = purpose === 'login'
       ? await send('verify-login-otp', { email, code, challenge })
-      : await send('verify-email', { email, code });
+      : await send('verify-email', { email, code, challenge });
     window.location.href = account.status === 'pending' ? '/admin/awaiting.html' : '/admin/index.html';
   }),
 
@@ -74,8 +74,8 @@ registerActions({
 });
 
 // Signing up ends here, with the code that was just sent. After # the address stays out of server logs.
-const toVerify = new URLSearchParams(window.location.hash.slice(1)).get('verify');
+const signedUp = new URLSearchParams(window.location.hash.slice(1)), toVerify = signedUp.get('verify');
 if (toVerify) {
   history.replaceState(null, '', window.location.pathname);
-  askForCode(toVerify, 'verify_email');
+  askForCode(toVerify, 'verify_email', signedUp.get('challenge') ?? undefined);
 }

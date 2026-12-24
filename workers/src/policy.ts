@@ -137,6 +137,13 @@ export function normalizeDomain(input: string): string {
     .replace(/\.$/, '');
 }
 
+/** Endings under which anyone gets a site. A short list, not all there are. */
+const SHARED_ENDINGS = /^(?:(?:ac|co|com|edu|gov|net|org)\.[a-z]{2}|(?:ltd|me|nhs|plc|sch)\.uk|(?:go|ne|or)\.(?:jp|kr)|(?:k12|muni)\.il)$/;
+
+/** One site. Allowing "com" or "co.uk" would open everything under it, also in the locked categories. */
+export const isOneSite = (site: string): boolean =>
+  site.length <= 253 && /^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/.test(site) && !SHARED_ENDINGS.test(site);
+
 /** The categories that are really on. A PC without a saved list uses the defaults. */
 export function categoriesOf(settings: Record<string, unknown>): string[] {
   if (settings.categories === undefined) return DEFAULT_CATEGORIES;
@@ -177,7 +184,7 @@ export async function buildPolicy(env: Env, device: Device): Promise<{ revision:
     categories: categoriesOf(settings),
     allowed_categories: allowedCategoriesOf(settings),
     mode: modeOf(settings),
-    whitelisted_domains: [...new Set(allow.map(normalizeDomain).filter(Boolean))],
+    whitelisted_domains: [...new Set(allow.map(normalizeDomain).filter(isOneSite))],
     blacklisted_domains: [...new Set(strings(settings.blacklisted_domains).map(normalizeDomain).filter(Boolean))],
     blocked_apps: [...new Set(strings(settings.blocked_apps).map(appName).filter(Boolean))],
     // For a filter that does not know modes: too strict is better than open.
@@ -192,7 +199,7 @@ export async function buildPolicy(env: Env, device: Device): Promise<{ revision:
     inspect_https: settings.inspect_https === true,
     blocked_pages: [...new Set(strings(settings.blocked_pages).map(normalizePage).filter(Boolean))],
     blocked_files: strings(settings.blocked_files).filter(f => FILE_KINDS.includes(f)),
-    private_sites: [...new Set(strings(settings.private_sites).map(normalizeDomain).filter(Boolean))],
+    private_sites: [...new Set(strings(settings.private_sites).map(normalizeDomain).filter(isOneSite))],
     schedules: schedules(settings.schedules),
     utc_offset_minutes: utcOffsetMinutes(settings.timezone),
     pin_hash: device.pin_hash,

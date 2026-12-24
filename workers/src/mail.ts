@@ -1,6 +1,6 @@
 import { Account, Env } from './types';
 import { FROM } from './email';
-import { adminAuth, jsonResponse } from './middleware';
+import { adminAuth, jsonResponse, readUpTo } from './middleware';
 import { countAttempt } from './ratelimit';
 
 // Mail to and from the support address, read from Resend when the owner opens the page. Nothing is stored here.
@@ -43,8 +43,25 @@ const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0,
 const visible = (text: string) => text.replace(/[^\P{C}\n\t]/gu, '');
 const line = (value: unknown) => visible(str(value).replace(/\s+/g, ' ')).trim();
 
-/** Sign-in and reset codes have 6 and 8 digits. Received mail can quote one, when someone answers the mail it came in. */
-const maskCodes = (text: string) => text.replace(/(?<!\d)\d{6,8}(?!\d)/g, '••••••');
+const MASK = '••••••';
+const ENTITY = /&#?\w{1,8};/g;
+/** Digits with spaces, dashes or entities between them. */
+const DIGITS = /\p{Nd}+(?:(?:[^\S\n]|[\p{Pd}\u2212]|&#?\w{1,8};){1,3}\p{Nd}+)*/gu;
+/** Single digits, each with something between, as in a table with one digit in each cell. */
+const SINGLE_DIGITS = /(?<!\p{Nd})\p{Nd}(?:[\s.,|/_*\p{Pd}]{1,3}\p{Nd}(?!\p{Nd})){5,}/gu;
+const isDate = (text: string) => /^(?:19|20)\d\d-[01]\d-[0-3]\d$/.test(text);
+
+/**
+ * Sign-in and reset codes have 6 and 8 digits. Received mail can quote one, when someone answers the mail it came in.
+ * Split digits count only when they are 6 or 8 together, so most phone numbers stay. A code next to another number can stay too.
+ */
+function maskCodes(text: string): string {
+  const mask = (found: string) => {
+    const count = found.replace(ENTITY, '').match(/\p{Nd}/gu)!.length;
+    return (count === 6 || count === 8) && !isDate(found) ? MASK : found.replace(/(?<!\p{Nd})\p{Nd}{6,8}(?!\p{Nd})/gu, MASK);
+  };
+  return text.replace(SINGLE_DIGITS, mask).replace(DIGITS, mask);
+}
 /** Masked before it is cut, or the first half of a code could be left at the end. */
 const label = (value: unknown, max = 200) => cut(maskCodes(line(value)), max);
 
@@ -88,7 +105,7 @@ function htmlToText(html: string): string {
 function bodyOf(mail: Mail): string {
   const plain = str(mail.text);
   const html = str(mail.html);
-  const text = plain.trim() ? plain : htmlToText(html.length > MAX_HTML ? `${html.slice(0, MAX_HTML).replace(/\d{1,8}$/, '')}…` : html);
+  const text = plain.trim() ? plain : htmlToText(html.length > MAX_HTML ? `${html.slice(0, MAX_HTML).replace(/[\p{Nd}\p{Pd}\s]{1,30}$/u, '')}…` : html);
   return cut(maskCodes(visible(text)).trim(), MAX_TEXT);
 }
 
@@ -103,24 +120,6 @@ async function ownerOnly(request: Request, env: Env): Promise<{ account: Account
   return auth;
 }
 
-/** Null when the answer is larger than a Worker should hold. */
-async function readAnswer(answer: Response): Promise<string | null> {
-  const reader = answer.body?.getReader();
-  if (!reader) return '';
-  const decoder = new TextDecoder();
-  let text = '';
-  for (let size = 0; ;) {
-    const { done, value } = await reader.read();
-    if (done) return text + decoder.decode();
-    size += value.byteLength;
-    if (size > MAX_ANSWER) {
-      await reader.cancel();
-      return null;
-    }
-    text += decoder.decode(value, { stream: true });
-  }
-}
-
 /** Asks Resend once. What went wrong is said in the answer and never logged, because an error can quote the mail. */
 async function askResend<T>(env: Env, path: string): Promise<T | Response> {
   const failed = (error: string, status = 502) => jsonResponse({ error }, status);
@@ -130,7 +129,7 @@ async function askResend<T>(env: Env, path: string): Promise<T | Response> {
       redirect: 'manual',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    const text = await readAnswer(answer);
+    const text = await readUpTo(answer, MAX_ANSWER);
     if (text === null) return failed('This mail is too large to show here. Open it on resend.com.');
     if (answer.ok) return JSON.parse(text) as T;
     if (answer.status === 429) return failed('Resend is getting too many requests. Try again in a minute.', 503);
