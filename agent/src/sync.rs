@@ -5,7 +5,7 @@ use serde::Deserialize;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 
-use crate::config::{ConfigError, FilterCategory, FilterConfig, Schedule};
+use crate::config::{recovery, ConfigError, FilterCategory, FilterConfig, Schedule};
 use crate::console::{self, RemoteCommand};
 use crate::dns::BlockedDomainCache;
 use crate::logging::{self, ActivityLogger};
@@ -30,6 +30,8 @@ struct SyncResponse {
     pause: Option<PauseCommand>,
     #[serde(default)]
     commands: Vec<RemoteCommand>,
+    /// The recovery code this PC must know. Older servers have none.
+    recovery_hash: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,12 +108,15 @@ pub fn http_client() -> reqwest::Client {
 
 /// What this PC says about itself. Older servers ignore the parts they do not know.
 async fn state(shared: &SharedConfig, pause: &PauseManager) -> serde_json::Value {
+    let (recovery_hash, recovery_used) = recovery::state();
     serde_json::json!({
         "applied_revision": shared.applied_revision(),
         "version": filter_release::VERSION,
         "unprotected": crate::wfp::unprotected(),
         "paused_until": pause.paused_until().await.map(|until| until.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
         "problems": shared.problems(),
+        "recovery_hash": recovery_hash,
+        "recovery_used": recovery_used,
     })
 }
 
@@ -154,6 +159,10 @@ async fn sync_once(
     let config = shared.current();
     let reported = state(shared, pause).await;
     let resp = fetch(client, &config, &reported, true).await?;
+
+    if let Some(hash) = &resp.recovery_hash {
+        recovery::keep(hash);
+    }
 
     if !resp.commands.is_empty() {
         *console_until = Instant::now() + CONSOLE_OPEN;
@@ -372,6 +381,7 @@ mod tests {
         let said = state(&shared, &pause).await;
         assert!(said["paused_until"].is_null());
         assert_eq!(said["problems"], serde_json::json!([]));
+        assert!(said.get("recovery_hash").is_some() && said["recovery_used"] == false, "without these the server sends no code");
 
         pause.activate_pause(5).await.unwrap();
         shared.update(FilterConfig { inspect_https: true, ..FilterConfig::safe_defaults() });
@@ -452,6 +462,7 @@ mod tests {
         current.device_token = "secret".into();
         let resp: SyncResponse = serde_json::from_str(RESPONSE).unwrap();
         assert!(resp.pause.unwrap().expires_at.is_some());
+        assert!(resp.recovery_hash.is_none(), "a server from before there was a recovery code");
 
         let merged = merge(&current, resp.revision, resp.policy);
         assert_eq!(merged.device_id, "dev-1");

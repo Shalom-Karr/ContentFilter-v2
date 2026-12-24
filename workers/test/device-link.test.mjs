@@ -34,10 +34,13 @@ async function loadPresets() {
   return new Function(`${code}; return { PRESETS };`)();
 }
 
+const LOCKED = ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence'];
+const without = (...off) => LOCKED.filter(c => !off.includes(c));
+
 /** As the page does it: says which settings it had read. */
-async function save(id, body) {
-  const { settings_revision } = (await call('GET', `/devices/${id}`, as('owner'))).body;
-  return call('PUT', `/devices/${id}`, as('owner'), { settings_revision, ...body });
+async function save(id, body, who = 'owner') {
+  const { settings_revision } = (await call('GET', `/devices/${id}`, as(who))).body;
+  return call('PUT', `/devices/${id}`, as(who), { settings_revision, ...body });
 }
 
 const sync = (token, applied_revision) => call('POST', '/devices/sync', token, { applied_revision });
@@ -57,12 +60,15 @@ before(async () => {
     const sql = readFileSync(new URL(file, root), 'utf8').replace(/^--.*$/gm, '');
     for (const stmt of sql.split(';').map(s => s.trim()).filter(Boolean)) await db.prepare(stmt).run();
   }
-  for (const id of ['owner', 'stranger']) {
+  for (const id of ['owner', 'stranger', 'partner', 'chief']) {
     await db.prepare("INSERT INTO accounts (id, email, password_hash, name, status) VALUES (?, ?, 'x', ?, 'approved')")
       .bind(id, `${id}@example.test`, id).run();
     await db.prepare("INSERT INTO sessions (token_hash, account_id, expires_at) VALUES (?, ?, datetime('now', '+1 hour'))")
       .bind(createHash('sha256').update(`${id}-session`).digest('hex'), id).run();
   }
+  await db.prepare("UPDATE accounts SET role = 'super_admin' WHERE id = 'chief'").run();
+  // Tests that are not about locked categories switch them freely. 'partner' has them all locked.
+  await db.prepare("UPDATE accounts SET unlocked_categories = ? WHERE id = 'owner'").bind(JSON.stringify(LOCKED)).run();
 });
 
 after(() => mf?.dispose());
@@ -278,6 +284,155 @@ test('guessing uninstall codes locks the device out', async () => {
   const code = await uninstallCode(d);
   for (let i = 0; i < 5; i++) assert.equal((await redeem(d, 'wrong')).status, 403);
   assert.equal((await redeem(d, code)).status, 429);
+});
+
+/** What a PC says about its recovery code, and the hash it is told to keep. */
+const recover = async (d, recovery_hash, recovery_used = false) => (await call('POST', '/devices/sync', d.token, { recovery_hash, recovery_used })).body.recovery_hash;
+const showCode = (d, who = 'owner') => call('POST', `/devices/${d.id}/recovery-code`, as(who));
+/** As agent/src/config/recovery.rs checks it. */
+function fits(code, stored) {
+  const [scheme, salt, hash] = stored.split(':');
+  return scheme === 'sha512' && hash === pbkdf2Sync(code.replaceAll('-', ''), Buffer.from(salt, 'base64'), 100000, 64, 'sha512').toString('base64');
+}
+
+test('a PC gets the hash of its recovery code, and only its manager sees the code', async () => {
+  const d = await newDevice('recovery'), other = await newDevice('recovery-other');
+  const page = async () => (await call('GET', `/devices/${d.id}`, as('owner'))).body;
+  assert.deepEqual([(await showCode(d)).status, (await page()).recovery_ready], [409, false]);
+  assert.equal((await audited(d.id)).some(r => r.action === 'recovery_code_shown'), false);
+
+  const hash = await recover(d, null);
+  assert.equal(await recover(d, null), hash, 'the answer got lost');
+  const early = (await showCode(d)).body;
+  assert.ok(!early.confirmed && fits(early.code, hash));
+  assert.equal(await recover(d, hash), hash);
+  const { status, body } = await showCode(d);
+  assert.deepEqual([status, body], [200, { code: early.code, confirmed: true }]);
+  assert.match(body.code, /^([0-9A-HJKMNP-TV-Z]{4}-){4}[0-9A-HJKMNP-TV-Z]{4}$/);
+  assert.notEqual(await recover(other, null), hash);
+
+  assert.equal((await showCode(d, 'stranger')).status, 403);
+  assert.equal((await call('POST', `/devices/${d.id}/recovery-code`, d.token)).status, 401);
+  assert.equal((await call('POST', `/devices/${d.id}/recovery-code`)).status, 401);
+  const seen = await page();
+  assert.equal(seen.recovery_ready, true);
+  assert.doesNotMatch(JSON.stringify([seen, (await call('GET', '/devices?limit=200', as('owner'))).body]), new RegExp(`${body.code.replaceAll('-', '')}|recovery_(code|hash|next|shown)`));
+  const rows = (await audited(d.id)).filter(r => r.action === 'recovery_code_shown');
+  assert.equal(rows.length, 2);
+  assert.doesNotMatch(JSON.stringify(rows), new RegExp(body.code.slice(0, 9)));
+
+  await call('DELETE', `/devices/${d.id}`, as('owner'));
+  assert.equal((await showCode(d)).body.code, body.code, 'a removed PC can still be helped');
+});
+
+test('a PC that is updated from 0.4.0 keeps its settings and gets a recovery code at its next sync', async () => {
+  const d = await newDevice('recovery-update');
+  await save(d.id, { settings: { blacklisted_domains: ['news.example'], safe_search: false } });
+  const old = (await call('POST', '/devices/sync', d.token, { version: '0.4.0' })).body;
+  const now = (await call('POST', '/devices/sync', d.token, { version: '0.5.0', applied_revision: old.revision, recovery_hash: null, recovery_used: false })).body;
+  assert.deepEqual([now.revision, now.policy], [old.revision, old.policy]);
+  assert.deepEqual([now.policy.blacklisted_domains, now.policy.safe_search], [['news.example'], false]);
+  await recover(d, now.recovery_hash);
+  const { code, confirmed } = (await showCode(d)).body;
+  assert.ok(confirmed && fits(code, now.recovery_hash));
+});
+
+test('a used recovery code is replaced, and the page never shows one the PC may not have', async () => {
+  const d = await newDevice('recovery-used');
+  const first = await recover(d, null);
+  await recover(d, first);
+  const { code } = (await showCode(d)).body;
+  const second = await recover(d, first, true);
+  assert.notEqual(second, first);
+  assert.equal(await recover(d, first, true), second, 'the PC did not get it yet, and is told the same again');
+  assert.deepEqual((await showCode(d)).body, { code, confirmed: true });
+  assert.equal(await recover(d, second), second);
+  const now = (await showCode(d)).body;
+  assert.ok(now.confirmed && now.code !== code && fits(now.code, second));
+  const events = (await call('GET', `/devices/${d.id}/logs?event_type=uninstall_authorized`, as('owner'))).body;
+  assert.deepEqual(events.map(e => JSON.parse(e.details).message), ['With the recovery code']);
+  // A PC that lost its hash, or was set up from an old copy, gets a new one.
+  const third = await recover(d, null);
+  assert.ok(third && third !== second);
+});
+
+test('a recovery code that was looked at is replaced after an hour, once the PC is online', async () => {
+  const d = await newDevice('recovery-shown');
+  const first = await recover(d, null);
+  await recover(d, first);
+  await showCode(d);
+  const looked = minutes => db.prepare('UPDATE devices SET recovery_shown_at = ? WHERE id = ?').bind(new Date(Date.now() - minutes * 60000).toISOString(), d.id).run();
+  await looked(59);
+  assert.equal(await recover(d, first), first);
+  await looked(61);
+  const second = await recover(d, first);
+  assert.notEqual(second, first);
+  assert.equal(await recover(d, second), second);
+  assert.equal(await recover(d, second), second, 'replaced once, not at every sync');
+});
+
+test('a partner cannot turn a locked category off, and a super admin can', async () => {
+  const add = (settings, who = 'partner') => call('POST', '/devices', as(who), { name: 'Study PC', settings });
+  for (const c of LOCKED) {
+    const { status, body } = await add({ categories: without(c) });
+    assert.equal(status, 403, c);
+    assert.equal(body.error, `Locked. Only the owner can turn this off: ${c === 'Proxy' ? 'VPNs and proxies' : c}.`);
+  }
+  for (const categories of [[], null, 'Adult']) assert.equal((await add({ categories })).status, 403);
+  assert.equal((await add({ categories: without('Adult') }, 'chief')).status, 201);
+  assert.equal((await add({ categories: [...LOCKED, 'Gaming'] })).status, 201);
+
+  // A PC without a saved list uses the defaults, so they are on.
+  const { id } = (await add()).body;
+  const put = (categories, who = 'partner', more = {}) => save(id, { settings: { categories, ...more } }, who);
+  const shown = async (who = 'partner') => (await call('GET', `/devices/${id}`, as(who))).body;
+  assert.deepEqual([(await shown()).locked_categories, (await shown('chief')).locked_categories], [LOCKED, []]);
+  const refused = await put(without('Adult', 'Drugs'), 'partner', { safe_search: false });
+  assert.deepEqual([refused.status, refused.body.error], [403, 'Locked. Only the owner can turn this off: Adult, Drugs.']);
+  assert.deepEqual([(await shown()).settings.categories, (await shown()).settings.safe_search], [LOCKED, undefined], 'nothing of it is saved');
+  assert.equal((await put([...LOCKED, 'Gaming'])).status, 200);
+  assert.equal((await put(LOCKED)).status, 200, 'the others are not locked');
+  assert.equal((await save(id, { settings: { safe_search: false } })).status, 403, 'not their PC');
+  assert.equal((await save(id, { settings: { safe_search: false } }, 'partner')).status, 200, 'without a list the defaults stay on');
+
+  // The super admin turned one off. The partner can still save, and turn it on, but not off again.
+  assert.equal((await put(without('Dating'), 'chief')).status, 200);
+  assert.deepEqual((await shown()).locked_categories, without('Dating'));
+  assert.equal((await put(without('Dating'), 'partner', { safe_search: false })).status, 200);
+  assert.equal((await put(LOCKED)).status, 200);
+  assert.equal((await put(without('Dating'))).status, 403);
+});
+
+test('a super admin chooses which categories a partner can turn off', async () => {
+  const allow = (unlocked, who = 'chief', id = 'partner') => call('PUT', `/partners/${id}/categories`, as(who), { unlocked });
+  const mine = async () => (await call('GET', '/account/profile', as('partner'))).body.locked_categories;
+  const { id } = (await call('POST', '/devices', as('partner'), { name: 'Office PC' })).body;
+  const put = categories => save(id, { settings: { categories } }, 'partner');
+  assert.deepEqual(await mine(), LOCKED);
+  assert.deepEqual((await call('GET', '/account/profile', as('chief'))).body.locked_categories, []);
+
+  assert.equal((await allow(LOCKED, 'partner')).status, 403);
+  assert.equal((await allow([], 'chief', 'chief')).status, 400, 'not a partner');
+  assert.equal((await allow([], 'chief', 'nobody')).status, 404);
+  for (const wrong of [['Adult', 'Everything'], ['Gaming'], 'Adult', undefined, [['Adult']]]) assert.equal((await allow(wrong)).status, 400, String(wrong));
+  assert.deepEqual(await mine(), LOCKED);
+
+  assert.equal((await allow(['Drugs', 'Dating', 'Drugs'])).status, 200);
+  assert.deepEqual(await mine(), without('Drugs', 'Dating'));
+  const listed = (await call('GET', '/partners?status=approved', as('chief'))).body.find(p => p.id === 'partner');
+  assert.deepEqual(listed.unlocked_categories, ['Drugs', 'Dating']);
+  assert.equal((await put(without('Dating'))).status, 200);
+  assert.equal((await put(without('Dating', 'Adult'))).status, 403);
+
+  // Taking it back turns nothing on, and no more can be turned off.
+  assert.equal((await allow([])).status, 200);
+  assert.deepEqual((await call('GET', `/devices/${id}`, as('partner'))).body.settings.categories, without('Dating'));
+  assert.equal((await put(without('Dating', 'Drugs'))).status, 403);
+  assert.equal((await put(without('Dating'))).status, 200);
+  assert.deepEqual((await audited('partner')).map(r => [r.action, r.details]), [
+    ['partner_categories_changed', 'partner@example.test can turn off: Drugs, Dating'],
+    ['partner_categories_changed', 'partner@example.test can turn off: none'],
+  ]);
 });
 
 test('an unknown API route is a 404, not the block page', async () => {

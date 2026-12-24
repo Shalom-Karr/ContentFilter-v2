@@ -12,7 +12,7 @@ const EVENT_NAMES = {
   bypass_attempt: 'Bypass attempt stopped', dns_changed: 'DNS setting was changed',
   filter_ended: 'Filter was ended by force', watchdog_ended: 'Watchdog was ended by force',
   settings_changed: 'PC settings changed', pin_changed: 'PIN settings changed', filter_paused: 'Pause asked for', filter_resumed: 'Resume asked for',
-  uninstall_code_created: 'Uninstall code made', device_added: 'PC added', device_removed: 'PC removed', device_restored: 'PC put back', device_deleted: 'PC deleted for good',
+  uninstall_code_created: 'Uninstall code made', recovery_code_shown: 'Recovery code shown', partner_categories_changed: 'Partner categories changed', device_added: 'PC added', device_removed: 'PC removed', device_restored: 'PC put back', device_deleted: 'PC deleted for good',
   unblock_approved: 'Site request approved', unblock_denied: 'Site request denied', unblock_revoked: 'Approval ended',
   events_dropped: 'Old events deleted before they were sent', settings_restored: 'Damaged settings were restored', settings_unreadable: 'Settings could not be read',
   firewall_changed: 'Firewall was changed', hosts_file_tamper: 'Hosts file was changed',

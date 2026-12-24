@@ -681,7 +681,7 @@ The same EXE handles uninstall when invoked with `/uninstall` or `--uninstall`:
 
 1. Asks for the uninstall code and has it checked (see Uninstall code below)
 2. Stops the watchdog, then the agent, and ends the tray app
-3. Runs `content-filter-agent.exe --cleanup`: original DNS back, firewall rules and certificate removed
+3. Cleans up by itself, so a damaged agent program does not matter: original DNS back, firewall rules and certificate removed
 4. Deletes both services
 5. Puts browser policies back to what they were before setup, unless someone changed them since. Setup saves the earlier values in our uninstall registry key. A PC that was set up by 0.4.0 or older has no saved values, so there ours are deleted
 6. Turns Windows features back on only if the installer turned them off, and names any it could not turn back on
@@ -730,6 +730,10 @@ The admin sets a PIN of 4 to 8 digits for each device via the dashboard. The PIN
 Codes are random, work once, expire after one hour, belong to one device, and are replaced when a new one is issued. Five wrong codes lock uninstall attempts for 30 minutes. Checking a code needs an internet connection and a running agent.
 
 Without a code, administrators cannot stop or delete the services either (see [Service hardening](#service-hardening)).
+
+### Recovery code
+
+For a PC without internet, or where the agent does not run. The manager chooses **Show recovery code** on the page of the PC and types it in the uninstaller in place of the uninstall code. The PC has only a PBKDF2 hash, in `HKLM\SYSTEM\CurrentControlSet\Services\ContentFilterAgent\Recovery`, which only SYSTEM can change. Setup starts itself as the service `ContentFilterRecovery`; it checks the code as SYSTEM, and only the right one stops and unlocks the filter. A wrong code costs three seconds. The code is replaced after use, or an hour after it was shown, at the next sync. The old one stays valid until the PC confirms the new one. It does not work in Safe Mode. A PC that never synced has no code.
 
 ---
 
@@ -803,6 +807,7 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 | `GET` | `/api/devices/{id}/commands` | Session | Commands and what the PC answered |
 | `POST` | `/api/devices/commands/{id}` | Device | Send a command's answer |
 | `POST` | `/api/devices/{id}/uninstall-code` | Session | Issue a one-time uninstall code |
+| `POST` | `/api/devices/{id}/recovery-code` | Session | Show the recovery code |
 | `POST` | `/api/devices/uninstall` | Device | Redeem an uninstall code |
 | `GET` | `/api/partners` | Session | List partner accounts (filterable by status) |
 | `PUT` | `/api/partners/{id}/approve` | Super Admin | Approve partner |

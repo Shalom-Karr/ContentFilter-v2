@@ -3,12 +3,12 @@ import { Env } from './types';
 import { jsonResponse, fromDashboard, logout, notFromDashboard } from './middleware';
 import { login, register, verifyEmail, verifyLoginOtp, resendOtp, forgotPassword, resetPassword, changePassword, getProfile, updateProfile } from './auth';
 import { dashboardStats, listDevices, createDevice, getDevice, updateDevice, deleteDevice, restoreDevice, syncConfig, uploadLogs, getDeviceLogs, listAllLogs, activateDevice } from './devices';
-import { listPartners, approvePartner, denyPartner, suspendPartner, activatePartner } from './partners';
+import { listPartners, approvePartner, denyPartner, suspendPartner, activatePartner, unlockCategories } from './partners';
 import { setPin, pauseDevice, resumeDevice } from './pin';
 import { createCommand, listCommands, saveCommandOutput } from './commands';
 import { listUpdatable, requestUpdates } from './updates';
 import { createReport, listReports, updateReport } from './reports';
-import { createUninstallCode, redeemUninstallCode } from './uninstall';
+import { createUninstallCode, redeemUninstallCode, showRecoveryCode } from './uninstall';
 import { createUnblockRequest, getDeviceUnblockRequests, listAllUnblockRequests, reviewUnblockRequest } from './blocklists';
 import { listAuditLogs } from './audit';
 
@@ -69,6 +69,7 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/pause$/, handler: pauseDevice },
   { method: 'DELETE', pattern: /^\/api\/devices\/([^/]+)\/pause$/, handler: resumeDevice },
   { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/uninstall-code$/, handler: createUninstallCode },
+  { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/recovery-code$/, handler: showRecoveryCode },
   { method: 'GET', pattern: /^\/api\/devices\/([^/]+)\/commands$/, handler: listCommands },
   { method: 'POST', pattern: /^\/api\/devices\/([^/]+)\/commands$/, handler: createCommand },
   { method: 'GET', pattern: /^\/api\/devices\/([^/]+)\/logs$/, handler: getDeviceLogs },
@@ -80,6 +81,7 @@ const routes: Route[] = [
   { method: 'PUT', pattern: /^\/api\/partners\/([^/]+)\/deny$/, handler: denyPartner },
   { method: 'PUT', pattern: /^\/api\/partners\/([^/]+)\/suspend$/, handler: suspendPartner },
   { method: 'PUT', pattern: /^\/api\/partners\/([^/]+)\/activate$/, handler: activatePartner },
+  { method: 'PUT', pattern: /^\/api\/partners\/([^/]+)\/categories$/, handler: unlockCategories },
 
   // Unblock requests
   { method: 'GET', pattern: /^\/api\/unblock-requests$/, handler: listAllUnblockRequests },

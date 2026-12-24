@@ -26,6 +26,12 @@
 - **Ended by force.** The manager sees when someone ends the filter on a PC, and gets an alert on the dashboard after three times within five minutes.
 - **Presets** for a child, teen, adult or work PC, when adding a PC or later. They fill in the categories, safe search, allowed sites and no-internet hours, and show every setting before it is saved. The child preset opens only a list of learning sites, which you can change.
 
+### Recovery and locked categories (tests on the server and pages, not yet in a VM)
+
+- **Recovery code.** Each PC has a code on its page in the dashboard that takes the filter off without internet, also when the filter does not start. It is replaced after it was shown or used. It does not work in Safe Mode.
+- **Locked categories.** Partners can no longer turn off the seven basic categories. The owner can, and can allow it per partner. Sites on the Whitelist still open.
+- Setup no longer says "filtering is active" for a PC that reports a problem, such as a missing firewall.
+
 ### Rules (unit tests only, not yet in a VM)
 
 - A blocked part of an allowed site now stays blocked: `games.school.example` under an allowed `school.example`.
@@ -173,7 +179,7 @@ From 0.4.0 on, PCs update themselves.
 - An allowed site on the same internet address as a blocked one opens that address to programs that ask for it directly.
 - A VPN that uses an unusual UDP port and is not one we recognise can still connect.
 - Someone able to edit or repack a Tor or VPN program can still hide it from these checks.
-- Uninstalling needs the internet, because the code is checked by the server.
+- Uninstalling needs the internet, because the code is checked by the server (until 0.5.0).
 - If the PC loses power during a failed update, the old version is not put back by itself.
 - While a normal update restarts the filter, new site names cannot be looked up for about three seconds (in the VM, 7 lookups failed between 8 s and 11 s after the update began). If a new version does not work, new names cannot be looked up for about three minutes (second 23 to second 211 in the VM). Blocked sites stay blocked throughout.
 - Sleep and wake were not tested, because the virtual machine cannot sleep.

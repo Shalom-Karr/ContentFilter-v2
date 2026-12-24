@@ -1,4 +1,4 @@
-import { Env, Device } from './types';
+import { Env, Account, Device } from './types';
 import { queryAll, queryOne } from './db';
 import { sha256Hex } from './middleware';
 
@@ -88,6 +88,18 @@ export function normalizeDomain(input: string): string {
     .replace(/\.$/, '');
 }
 
+/** The categories that are really on. A PC without a saved list uses the defaults. */
+export function categoriesOf(settings: Record<string, unknown>): string[] {
+  return settings.categories === undefined ? DEFAULT_CATEGORIES : strings(settings.categories).filter(c => CATEGORIES.includes(c));
+}
+
+/** The categories this account may not turn off. */
+export function lockedCategories(account: Account): string[] {
+  if (account.role === 'super_admin') return [];
+  const unlocked = strings(JSON.parse(account.unlocked_categories));
+  return DEFAULT_CATEGORIES.filter(c => !unlocked.includes(c));
+}
+
 export async function buildPolicy(env: Env, device: Device): Promise<{ revision: string; policy: DevicePolicy; pause: PauseCommand | null; pauseAskedAt: string | null }> {
   const settings = JSON.parse(device.settings || '{}') as Record<string, unknown>;
 
@@ -99,9 +111,7 @@ export async function buildPolicy(env: Env, device: Device): Promise<{ revision:
   const allow = [...strings(settings.whitelisted_domains), ...approved.map(a => a.domain)];
 
   const policy: DevicePolicy = {
-    categories: settings.categories === undefined
-      ? DEFAULT_CATEGORIES
-      : strings(settings.categories).filter(c => CATEGORIES.includes(c)),
+    categories: categoriesOf(settings),
     whitelisted_domains: [...new Set(allow.map(normalizeDomain).filter(Boolean))],
     blacklisted_domains: [...new Set(strings(settings.blacklisted_domains).map(normalizeDomain).filter(Boolean))],
     blocked_apps: [...new Set(strings(settings.blocked_apps).map(appName).filter(Boolean))],

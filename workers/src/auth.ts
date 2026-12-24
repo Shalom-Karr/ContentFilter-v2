@@ -4,6 +4,7 @@ import { jsonResponse, adminAuth, sha256Hex, randomCode, startSession, endOtherS
 import { sendEmail, passwordResetEmail } from './email';
 import { checkRateLimit, recordFailedAttempt, clearRateLimit, countAttempt } from './ratelimit';
 import { logAudit, getClientIp } from './audit';
+import { lockedCategories } from './policy';
 
 const encoder = new TextEncoder();
 // Cloudflare allows 100,000 rounds in one call, so each call starts from the result of the one before.
@@ -441,6 +442,7 @@ export async function getProfile(request: Request, env: Env): Promise<Response> 
     status: account.status,
     organization: account.organization,
     created_at: account.created_at,
+    locked_categories: lockedCategories(account),
   });
 }
 

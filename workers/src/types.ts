@@ -16,6 +16,7 @@ export interface Account {
   parent_id: string | null;
   organization: string | null;
   application_reason: string | null;
+  unlocked_categories: string;
   reviewed_at: string | null;
   reviewed_by: string | null;
   created_at: string;
@@ -39,6 +40,11 @@ export interface Device {
   reported: string | null;
   removed_at: string | null;
   request_id: string | null;
+  recovery_code: string | null;
+  recovery_hash: string | null;
+  recovery_next_code: string | null;
+  recovery_next_hash: string | null;
+  recovery_shown_at: string | null;
   applied_at: string | null;
   created_at: string;
 }

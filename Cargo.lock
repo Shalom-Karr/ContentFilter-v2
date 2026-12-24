@@ -1362,6 +1362,7 @@ dependencies = [
 name = "shalomkarr-filter-setup"
 version = "0.5.0"
 dependencies = [
+ "content-filter-agent",
  "content-filter-watchdog",
  "filter-release",
  "hostname",

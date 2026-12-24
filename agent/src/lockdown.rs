@@ -3,7 +3,9 @@
 
 use tracing::error;
 use windows::core::{HSTRING, PCWSTR};
-use windows::Win32::Foundation::{LocalFree, BOOL, ERROR_FILE_NOT_FOUND, HLOCAL};
+use windows::Win32::Foundation::{
+    LocalFree, BOOL, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SERVICE_DOES_NOT_EXIST, HLOCAL, WIN32_ERROR,
+};
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
     SE_OBJECT_TYPE, SE_REGISTRY_KEY, SE_SERVICE,
@@ -31,6 +33,11 @@ const SERVICE_OPEN: &str =
 /// Stays in place at uninstall: Windows deletes the key as SYSTEM together with the service.
 const SERVICE_KEY: &str = "D:P(A;CI;KA;;;SY)(A;CI;KR;;;BA)(A;CI;KR;;;AU)(A;CI;RC;;;OW)";
 
+/// A damaged filter may lack a folder or service. What is not there needs no permissions.
+fn is_missing(e: &windows::core::Error) -> bool {
+    [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SERVICE_DOES_NOT_EXIST].contains(&WIN32_ERROR::from_error(e).unwrap_or_default())
+}
+
 fn set_permissions(name: &str, kind: SE_OBJECT_TYPE, sddl: &str) -> bool {
     let apply = || unsafe {
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
@@ -45,7 +52,13 @@ fn set_permissions(name: &str, kind: SE_OBJECT_TYPE, sddl: &str) -> bool {
         let _ = LocalFree(HLOCAL(descriptor.0));
         result
     };
-    apply().inspect_err(|e: &windows::core::Error| error!(%e, name, "Could not set permissions")).is_ok()
+    match apply() {
+        Err(e) if !is_missing(&e) => {
+            error!(%e, name, "Could not set permissions");
+            false
+        }
+        _ => true,
+    }
 }
 
 /// Windows starts only listed services in Safe Mode, and there would be no filter without them.
@@ -93,4 +106,26 @@ pub fn lock() -> bool {
 
 pub fn unlock() -> bool {
     set_all(DATA_OPEN, PROGRAM_OPEN, SERVICE_OPEN)
+}
+
+/// For uninstall, after the services have stopped. Setup calls this itself, so it also works when the agent's
+/// program is damaged. Returns true if the network, certificates and proxy no longer have anything of ours.
+pub fn cleanup() -> bool {
+    use crate::{blockpage, dns, inspect, wfp};
+    let ok = [dns::netcfg::cleanup(), wfp::manager::cleanup(), blockpage::tls::remove_ca_from_store(), inspect::cleanup(), leave_safe_mode()];
+    ok.iter().all(|done| *done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_missing_does_not_stop_the_unlocking_and_what_is_refused_does() {
+        let missing = std::env::temp_dir().join(format!("filter-none-{}", std::process::id()));
+        assert!(set_permissions(missing.to_str().unwrap(), SE_FILE_OBJECT, DATA_OPEN));
+        assert!(set_permissions(missing.join("deeper").to_str().unwrap(), SE_FILE_OBJECT, DATA_OPEN));
+        assert!(set_permissions("ContentFilterNoSuchService", SE_SERVICE, SERVICE_OPEN));
+        assert!(!set_permissions(missing.to_str().unwrap(), SE_FILE_OBJECT, "not permissions"));
+    }
 }

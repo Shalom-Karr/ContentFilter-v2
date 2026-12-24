@@ -1,5 +1,9 @@
 const DONE = { approve: 'approved', deny: 'denied', suspend: 'suspended', activate: 'reactivated' };
 
+let activePartners = [];
+let openPartner = null;
+
+registerActions({ openCategories, saveCategories });
 registerActions(Object.fromEntries(Object.keys(DONE).map(action => [action, (id, btn) => actionPartner(id, action, btn)])));
 
 (async () => {
@@ -47,12 +51,13 @@ async function loadPartners(status) {
         </tr>`).join('');
         break;
       case 'active':
+        activePartners = list;
         tbody.innerHTML = list.map(p => `<tr>
           <td>${escapeHtml(p.name)}</td>
           <td>${escapeHtml(p.email)}</td>
           <td>${Number(p.device_count) || 0}</td>
           <td><button class="btn btn-sm btn-outline" data-action="suspend" data-arg="${escapeHtml(p.id)}">Suspend</button></td>
-          <td></td>
+          <td><button class="btn btn-sm btn-outline" data-action="openCategories" data-arg="${escapeHtml(p.id)}">Blocked categories</button></td>
         </tr>`).join('');
         break;
       case 'denied':
@@ -75,6 +80,28 @@ async function loadPartners(status) {
   } catch {
     tbody.innerHTML = '<tr><td colspan="6" class="empty-state">Failed to load</td></tr>';
   }
+}
+
+function openCategories(id) {
+  openPartner = activePartners.find(p => p.id === id);
+  document.getElementById('categories-partner').textContent = `${openPartner.name} (${openPartner.email})`;
+  document.getElementById('categories-list').innerHTML = ALWAYS.map(c => `<div class="cat-item"><span>${CATEGORIES[c]}</span>
+    <label class="toggle"><input type="checkbox" value="${c}" ${openPartner.unlocked_categories.includes(c) ? 'checked' : ''} aria-label="May switch off ${CATEGORIES[c]}"><span class="toggle-track"></span></label></div>`).join('');
+  openModal('categories-modal');
+}
+
+async function saveCategories(_, btn) {
+  const partner = openPartner;
+  const unlocked = [...document.querySelectorAll('#categories-list input:checked')].map(input => input.value);
+  setLoading(btn, true);
+  try {
+    partner.unlocked_categories = (await API.put(`/partners/${partner.id}/categories`, { unlocked })).unlocked_categories;
+    ToastManager.success(`Saved for ${partner.name}`);
+    if (openPartner === partner) closeModal('categories-modal');
+  } catch (e) {
+    ToastManager.error(e.message);
+  }
+  setLoading(btn, false);
 }
 
 async function actionPartner(id, action, btn) {

@@ -18,6 +18,7 @@ The organization owner. Full control over everything.
 | Permission | Details |
 |-----------|---------|
 | Manage IT Partners | Approve/deny/suspend partner applications |
+| Unlock categories | Choose which locked categories a partner can turn off |
 | Manage all devices | View and configure any device in the org |
 | View all logs | Activity across every device |
 | Handle uninstalls | One-time uninstall codes for any device |
@@ -40,6 +41,7 @@ A managed administrator account. Must be **manually approved** by a Super Admin 
 - Create other IT Partner accounts
 - Access org settings
 - Delete the organization
+- Turn off Adult, Gambling, Malware, Drugs, VPNs and proxies, Dating or Violence, unless a super admin allowed it for their account (Partners page, **Blocked categories**). Taking that back turns nothing on by itself. A site on the Whitelist still opens, even in a locked category. Pausing and watch-only mode are not limited by this
 
 ### Device User
 

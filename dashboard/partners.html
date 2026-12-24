@@ -59,7 +59,27 @@
     </div>
   </div>
 </div>
+
+<!-- What this partner may turn off -->
+<div class="modal-overlay" id="categories-modal">
+  <div class="modal modal-wide">
+    <div class="modal-header">
+      <h3>Blocked categories</h3>
+      <button class="btn btn-ghost btn-sm" data-close-modal>Close</button>
+    </div>
+    <div class="modal-body">
+      <p><strong id="categories-partner"></strong></p>
+      <p class="hint">Turned on means this partner can switch the category off.</p>
+      <div class="cat-grid" id="categories-list"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-primary" id="categories-save" data-action="saveCategories">Save</button>
+    </div>
+  </div>
+</div>
+
 <script src="/admin/app.js"></script>
+<script src="/admin/presets.js"></script>
 <script src="/admin/partners.js"></script>
 </body>
 </html>

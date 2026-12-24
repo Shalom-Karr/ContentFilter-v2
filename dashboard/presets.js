@@ -4,6 +4,13 @@ const CATEGORIES = {
   Streaming: 'Video and music', Gaming: 'Games', Dating: 'Dating', Chat: 'Chat', Violence: 'Violence',
 };
 const ALWAYS = ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence'];
+const LOCKED = 'Locked. Only the owner can turn this off.';
+
+/** One category and its switch. The server says which ones are locked, and refuses to turn those off. */
+function categorySwitch(id, on, locked, attributes) {
+  return `<div class="cat-item"><span>${CATEGORIES[id]}${locked ? `<small class="locked">${Icons.lock} ${LOCKED}</small>` : ''}</span>
+    <label class="toggle"><input type="checkbox" ${attributes} ${on ? 'checked' : ''} ${locked ? 'disabled' : ''} aria-label="Block ${CATEGORIES[id]}${locked ? `. ${LOCKED}` : ''}"><span class="toggle-track"></span></label></div>`;
+}
 /** Learning sites, and the addresses they load their own pictures and scripts from. */
 const LEARNING_SITES = [
   'khanacademy.org', 'kastatic.org', 'kasandbox.org', 'pbskids.org', 'pbs.org', 'wikipedia.org', 'wikimedia.org', 'britannica.com',
@@ -40,14 +47,13 @@ const toTime = minutes => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:
 const toMinutes = time => { const [h, m] = time.split(':').map(Number); return h * 60 + m; };
 
 /** Draws the preset buttons and every setting they fill in. Nothing is saved: read() gives what is on screen. */
-function presetForm(box, current) {
+function presetForm(box, current, locked = []) {
   box.innerHTML = `
     <div class="preset-buttons" role="group" aria-label="Presets">${Object.entries(PRESETS).map(([id, p]) => `
       <button type="button" class="preset" data-preset="${id}" aria-pressed="false">${Icons.users}<span><strong>${p.name}</strong><small>${p.about}</small></span></button>`).join('')}
     </div>
     <h4>Blocked categories</h4>
-    <div class="cat-grid">${Object.entries(CATEGORIES).map(([id, name]) => `
-      <div class="cat-item"><span>${name}</span><label class="toggle"><input type="checkbox" data-category="${id}" aria-label="Block ${name}"><span class="toggle-track"></span></label></div>`).join('')}
+    <div class="cat-grid">${Object.keys(CATEGORIES).map(id => categorySwitch(id, false, locked.includes(id), `data-category="${id}"`)).join('')}
     </div>
     <h4>Browsing</h4>
     <label class="toggle rule"><input type="checkbox" data-safe-search><span class="toggle-track"></span>
@@ -79,7 +85,7 @@ function presetForm(box, current) {
     hours.append(row);
   }
   function fill(settings) {
-    box.querySelectorAll('[data-category]').forEach(input => { input.checked = settings.categories.includes(input.dataset.category); });
+    box.querySelectorAll('[data-category]').forEach(input => { input.checked = input.disabled || settings.categories.includes(input.dataset.category); });
     box.querySelector('[data-safe-search]').checked = settings.safe_search !== false;
     box.querySelector('[data-allowed-only]').checked = settings.whitelist_only === true;
     box.querySelector('[data-allowed]').value = (settings.whitelisted_domains || []).join('\n');

@@ -1,11 +1,12 @@
 import { Env, Account, Device } from './types';
 import { generateId, queryOne, queryAll, execute } from './db';
 import { adminAuth, deviceAuth, jsonResponse, ownDevice, pageOf, sha256Hex } from './middleware';
-import { buildPolicy, normalizeDomain } from './policy';
+import { buildPolicy, categoriesOf, DEFAULT_CATEGORIES, lockedCategories, normalizeDomain } from './policy';
 import { hashPin, pinProblem } from './pin';
 import { takeCommands } from './commands';
 import { UPDATE_EVENTS } from './updates';
 import { getClientIp, logAudit } from './audit';
+import { recoveryHash } from './uninstall';
 
 /** What a PC can say is not working. Must match agent/src/sync.rs. */
 const PROBLEMS = ['settings_not_saved', 'lists', 'pages', 'firewall'];
@@ -92,6 +93,14 @@ export async function listDevices(request: Request, env: Env): Promise<Response>
   })), 200, { 'X-Total-Count': String(total?.n ?? 0) });
 }
 
+/** Refuses to turn off a locked category that is on now. The page shows the same, but only this decides. */
+function lockedOff(account: Account, now: string[], next: Record<string, unknown>): Response | null {
+  const refused = lockedCategories(account).filter(c => now.includes(c) && !categoriesOf(next).includes(c));
+  if (!refused.length) return null;
+  const names = refused.map(c => c === 'Proxy' ? 'VPNs and proxies' : c).join(', ');
+  return jsonResponse({ error: `Locked. Only the owner can turn this off: ${names}.` }, 403);
+}
+
 export async function createDevice(request: Request, env: Env): Promise<Response> {
   const auth = await adminAuth(request, env);
   if (auth instanceof Response) return auth;
@@ -104,6 +113,8 @@ export async function createDevice(request: Request, env: Env): Promise<Response
   if (!name) return jsonResponse({ error: 'Name required' }, 400);
   const problem = pinProblem(body);
   if (problem) return jsonResponse({ error: problem }, 400);
+  const refusal = lockedOff(account, DEFAULT_CATEGORIES, body.settings ?? {});
+  if (refusal) return refusal;
 
   const requestId = typeof body.request_id === 'string' ? body.request_id.slice(0, 64) : null;
   const added = await queryOne<Device & { activation_key: string }>(
@@ -181,7 +192,7 @@ export async function activateDevice(request: Request, env: Env): Promise<Respon
 export async function getDevice(request: Request, env: Env, deviceId: string): Promise<Response> {
   const owned = await ownDevice(request, env, deviceId);
   if (owned instanceof Response) return owned;
-  const { device } = owned;
+  const { account, device } = owned;
 
   const { revision, policy, pause, pauseAskedAt } = await buildPolicy(env, device);
   const approved = await queryAll(
@@ -194,6 +205,13 @@ export async function getDevice(request: Request, env: Env, deviceId: string): P
     pin_hash: undefined,
     token_hash: undefined,
     request_id: undefined,
+    recovery_code: undefined,
+    recovery_hash: undefined,
+    recovery_next_code: undefined,
+    recovery_next_hash: undefined,
+    recovery_shown_at: undefined,
+    recovery_ready: !!(device.recovery_code ?? device.recovery_next_code),
+    locked_categories: lockedCategories(account).filter(c => policy.categories.includes(c)),
     installed: !!device.token_hash,
     approved_sites: approved,
     reported: device.reported ? JSON.parse(device.reported) : null,
@@ -249,6 +267,8 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
     if (older && NEW_SETTINGS.some(key => body.settings![key] === true && before[key] !== true)) {
       return jsonResponse({ error: 'Needs filter version 0.5.0. Update this PC first.' }, 409);
     }
+    const refusal = lockedOff(account, categoriesOf(before), body.settings);
+    if (refusal) return refusal;
     nowBlocked = oneListEach(before, body.settings);
     const after = body.settings;
     changedKeys = [...new Set([...Object.keys(before), ...Object.keys(after)])]
@@ -347,7 +367,7 @@ export async function syncConfig(request: Request, env: Env): Promise<Response> 
   if (auth instanceof Response) return auth;
   const { device } = auth;
 
-  const body = await request.json<{ applied_revision?: string; version?: string; take_commands?: boolean; unprotected?: boolean | null; paused_until?: string | null; problems?: unknown }>();
+  const body = await request.json<{ applied_revision?: string; version?: string; take_commands?: boolean; unprotected?: boolean | null; paused_until?: string | null; problems?: unknown; recovery_hash?: string | null; recovery_used?: boolean }>();
   const applied = body.applied_revision || null;
   const version = /^\d+\.\d+\.\d+$/.test(body.version ?? '') ? body.version : null;
 
@@ -382,6 +402,7 @@ export async function syncConfig(request: Request, env: Env): Promise<Response> 
   const { revision, policy, pause } = await buildPolicy(env, device);
   return jsonResponse({
     revision, policy, pause,
+    recovery_hash: await recoveryHash(env, device, body.recovery_hash ?? null, body.recovery_used === true),
     commands: body.take_commands === true ? await takeCommands(env, device) : [],
   });
 }

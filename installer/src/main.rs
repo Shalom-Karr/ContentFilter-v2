@@ -5,6 +5,7 @@ mod browser_policy;
 mod data_folder;
 mod features;
 mod health;
+mod recovery;
 mod update;
 
 use std::ffi::OsStr;
@@ -429,7 +430,7 @@ unsafe fn create_controls(hwnd: HWND, state: &mut AppState) {
     // ---- Screen 1: Welcome ----
     state.lbl_key = create_static(
         hwnd, inst,
-        if should_uninstall() { "Uninstall code from your dashboard" } else { "Activation Key" },
+        if should_uninstall() { "Uninstall code or recovery code" } else { "Activation Key" },
         100, 130, 300, 20, 0x0001,
     );
     set_ctrl_font(state.lbl_key, state.font_normal);
@@ -872,7 +873,7 @@ fn authorize_uninstall(code: &str) -> Result<(), String> {
         .post("http://127.0.0.1/api/uninstall")
         .json(&serde_json::json!({ "code": code }))
         .send()
-        .map_err(|_| "The filter is not responding. Restart the PC and try again.".to_string())?;
+        .map_err(|_| "The filter is not responding. Restart the PC and try again, or use the recovery code from the page of this PC in your dashboard.".to_string())?;
     let ok = resp.status().is_success();
     let body: serde_json::Value = resp.json().unwrap_or_default();
     if ok && body["authorized"] == true {
@@ -931,7 +932,7 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<String, String> {
     // Codes work once, so a retry after a later step failed must not ask the server again.
     static AUTHORIZED: AtomicBool = AtomicBool::new(false);
     if !AUTHORIZED.load(Ordering::SeqCst) {
-        authorize_uninstall(code)?;
+        if recovery::is_recovery_code(code) { recovery::unlock(code) } else { authorize_uninstall(code) }?;
         AUTHORIZED.store(true, Ordering::SeqCst);
     }
     next(hwnd_raw);
@@ -952,10 +953,8 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<String, String> {
             POLICIES.get_or_init(|| now)
         }
     };
-    let cleaned = hidden_command(format!(r"{INSTALL_DIR}\content-filter-agent.exe"))
-        .arg("--cleanup")
-        .status();
-    if !cleaned.is_ok_and(|s| s.success()) {
+    // Not by running the agent's program, which may be what is damaged.
+    if !content_filter_agent::lockdown::cleanup() {
         return Err("Some internet settings could not be restored.".into());
     }
     next(hwnd_raw);
@@ -1422,6 +1421,9 @@ fn main() {
     }
     if args == ["/finish-update"] {
         return update::run_resume_service();
+    }
+    if args == [recovery::FLAG] {
+        return recovery::run_service();
     }
     if !is_elevated() {
         relaunch_as_admin();

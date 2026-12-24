@@ -211,6 +211,54 @@ function formatDate(dateStr) {
   });
 }
 
+function parseSettings(d) {
+  try { return typeof d.settings === 'string' ? JSON.parse(d.settings) : (d.settings || {}); } catch { return {}; }
+}
+
+function isOnline(d) {
+  return !!d.last_heartbeat && Date.now() - parseDate(d.last_heartbeat).getTime() < 300000;
+}
+
+const PROBLEMS = {
+  settings_not_saved: 'they could not be saved there, so a restart would bring the old ones back',
+  lists: 'some category lists are not loaded yet',
+  pages: 'page checking is not working',
+  firewall: 'the firewall rules are not in place yet',
+};
+
+/** What this PC does now, by its own last report: [colour, badge, sentence, paused]. */
+function pcState(d) {
+  const later = time => !!time && parseDate(time) > new Date();
+  const clockTime = time => parseDate(time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (!d.last_heartbeat) {
+    return ['muted', 'Not installed yet', d.installed
+      ? 'The activation key was used, but the filter has not started on this PC yet.'
+      : 'The filter has not been installed on this PC yet.', false];
+  }
+  const online = isOnline(d);
+  const problems = d.reported?.problems || [];
+  const missedPause = !d.policy_applied && d.paused_until && !later(d.paused_until) && parseDate(d.last_heartbeat) < parseDate(d.pause_asked_at);
+  let text = d.policy_applied
+    ? online ? 'This PC has your latest changes' : 'This PC is offline. It had your latest changes when it was last seen'
+    : online ? 'Sending your changes to this PC…' : 'This PC is offline. It gets your changes when it reconnects.';
+  if (d.policy_applied) text += problems.length ? `, but ${problems.map(p => PROBLEMS[p] || p).join(', and ')}.` : '.';
+  if (missedPause) text += ' The last pause ended before this PC got it.';
+
+  const asked = later(d.paused_until);
+  // Versions before 0.5.0 do not report a pause. They have it once they have the latest changes.
+  const paused = d.reported ? later(d.reported.paused_until) : asked && !!d.policy_applied;
+  if (parseSettings(d).watch_only === true || d.unprotected) return ['red', 'Not protected: watch-only', text, asked || paused];
+  if (!d.applied_revision) return ['muted', 'Not confirmed yet', text, asked];
+  if (!online) return ['muted', 'Offline', text, asked || paused];
+  if (paused) {
+    const until = d.reported?.paused_until || d.paused_until;
+    return ['yellow', `Paused until ${clockTime(until)}`, asked ? text : d.policy_applied ? 'Paused on the PC with the PIN.' : 'Waiting for this PC to resume…', true];
+  }
+  if (asked) return ['yellow', 'Pause not confirmed yet', `Waiting for this PC. The pause ends at ${clockTime(d.paused_until)} either way.`, true];
+  if (problems.some(p => p !== 'settings_not_saved')) return ['yellow', 'On, with a problem', text, false];
+  return ['green', 'Filter on', text, false];
+}
+
 // Quotes too: some of this text goes inside attributes.
 function escapeHtml(str) {
   return String(str ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -279,6 +327,7 @@ const Icons = {
   monitor: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`,
   users: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg>`,
   list: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>`,
+  lock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg>`,
   unlock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 019.9-1"/></svg>`,
   settings: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>`,
   x: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,

@@ -221,6 +221,12 @@
           <p style="font-size:.875rem;color:var(--text-muted);margin-bottom:.5rem">Removing the filter from this PC needs a code. Each code works once, for one hour.</p>
           <button class="btn btn-outline btn-sm" data-action="getUninstallCode">Get uninstall code</button>
           <div id="uninstall-code" role="status" style="display:none;margin-top:.75rem;font-family:monospace;font-size:1.25rem;font-weight:700"></div>
+          <h4>Recovery code</h4>
+          <p class="hint">For a PC that has no internet or where the filter does not start. Type it on that PC in place of the uninstall code. It takes the filter off, and you can then install it again. Look it up here each time: it changes after it was shown or used.</p>
+          <p class="hint" id="recovery-missing">This PC has no recovery code yet. It gets one the first time it is online.</p>
+          <button class="btn btn-outline btn-sm" id="recovery-btn" data-action="showRecoveryCode">Show recovery code</button>
+          <div role="status"><div id="recovery-code" style="display:none;margin-top:.75rem;font-family:monospace;font-size:1.25rem;font-weight:700;overflow-wrap:anywhere"></div>
+          <p class="hint" id="recovery-unconfirmed" hidden>This PC has not said yet that it has this code. It may not work there.</p></div>
         </div>
 
         <div class="detail-section">

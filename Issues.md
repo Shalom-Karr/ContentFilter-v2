@@ -126,12 +126,12 @@ Tests: "before" is the new test on commit 4e3eaa4, where 25 of the 53 server and
 | V18 | Checked and not a fault: the list of banks loads (it is in the signed release, and without it no page is read); a website cannot point its own name at this PC, because such answers are refused and tested; a new key for each block page certificate costs little and nothing is kept | WON'T |
 | V21 | Setup, which runs with full rights, could be made to delete files outside the data folder by swapping a planted folder for a link while it cleaned up | DONE, 1 test. The old way of cleaning up fails it. Never released. VM |
 | V22 | Default lists blocked Google Tag Manager, DoubleClick and Google Analytics | DONE for the lists, which are published with 0.5.0. 1 test, and a check before publishing |
-| V23 | If the agent is broken there is no internet, so the uninstall code cannot be checked | DOING |
+| V23 | If the agent is broken there is no internet, so the uninstall code cannot be checked | FIXED in code with tests: a recovery code per PC. VM |
 | V24 | Names that only an office's own DNS server knows do not open | FIXED in code with tests. Still to check in the VM with a real network server |
 | V25 | Page mirrors (translate.goog, web.archive.org) show blocked sites; three search engines have no safe search | FIXED in code with tests. The mirrors reach PCs with the next signed lists. Still to check in the VM that explicit results are hidden, Startpage first |
 | V26 | An allowed site on the same address as a blocked one opens that address | DOING. Looking at reading the site name from the connection, without a driver |
 | V27 | The watchdog trusts the agent file it finds when it starts. Changing it needs an administrator or another boot disk | TODO, low |
-| V28 | Setup says "filtering is active" for a PC that reported a missing firewall. The PC's own page says it rightly | DOING |
+| V28 | Setup says "filtering is active" for a PC that reported a missing firewall. The PC's own page says it rightly | FIXED, 1 browser test that fails before |
 | V29 | Office names are asked at public servers first, so they leave the office; DNS servers typed in by hand are not used for them | DOING |
 | V30 | A blocked site under an allowed one (`games.school.example` under `school.example`) opens | FIXED: the closer name wins. 1 test that fails before. VM |
 | V31 | An update counts as good although lists are missing or settings were not saved | TODO |

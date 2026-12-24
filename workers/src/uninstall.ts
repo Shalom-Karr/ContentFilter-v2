@@ -1,8 +1,9 @@
-import { Env } from './types';
-import { generateId, execute } from './db';
+import { Env, Device } from './types';
+import { generateId, execute, queryOne } from './db';
 import { deviceAuth, jsonResponse, ownDevice, randomCode } from './middleware';
 import { getClientIp, logAudit } from './audit';
 import { checkRateLimit, recordFailedAttempt } from './ratelimit';
+import { hashPin } from './pin';
 
 export async function createUninstallCode(request: Request, env: Env, deviceId: string): Promise<Response> {
   const owned = await ownDevice(request, env, deviceId);
@@ -51,4 +52,57 @@ export async function redeemUninstallCode(request: Request, env: Env): Promise<R
     return jsonResponse({ error: 'Wrong or expired uninstall code' }, 403);
   }
   return jsonResponse({ authorized: true });
+}
+
+/** No I, L, O or U, which are easily misread. The PC takes these for 1 and 0. */
+const LETTERS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+/** 100 random bits, so nobody can find it from the hash on the PC. */
+function newRecoveryCode(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(20)), b => LETTERS[b & 31]).join('');
+}
+
+/**
+ * The hash this PC must keep, given what it says it has. A code is replaced once it was used, or an hour after
+ * someone looked at it. The old one stays valid, here and there, until the PC confirms the new one: it may lose
+ * its internet in between.
+ */
+export async function recoveryHash(env: Env, device: Device, has: string | null, used: boolean): Promise<string | null> {
+  if (has && has === device.recovery_next_hash) {
+    await execute(env.DB,
+      `UPDATE devices SET recovery_shown_at = CASE WHEN recovery_hash IS NULL THEN recovery_shown_at END,
+         recovery_code = recovery_next_code, recovery_hash = recovery_next_hash, recovery_next_code = NULL, recovery_next_hash = NULL
+       WHERE id = ? AND recovery_next_hash = ?`, [device.id, has]);
+    return has;
+  }
+  const seen = !!device.recovery_shown_at && Date.now() - Date.parse(device.recovery_shown_at) > 3600000;
+  if (has && has === device.recovery_hash && !used && !seen) return has;
+  if (device.recovery_next_hash) return device.recovery_next_hash;
+
+  if (used) {
+    await execute(env.DB, "INSERT INTO activity_log (id, device_id, event_type, details) VALUES (?, ?, 'uninstall_authorized', ?)",
+      [generateId(), device.id, JSON.stringify({ message: 'With the recovery code' })]);
+  }
+  const code = newRecoveryCode();
+  await execute(env.DB, 'UPDATE devices SET recovery_next_code = ?, recovery_next_hash = ? WHERE id = ? AND recovery_next_hash IS NULL',
+    [code, await hashPin(code), device.id]);
+  // Another sync at the same moment may have been first.
+  const now = await queryOne<Device>(env.DB, 'SELECT recovery_next_hash FROM devices WHERE id = ?', [device.id]);
+  return now?.recovery_next_hash ?? null;
+}
+
+export async function showRecoveryCode(request: Request, env: Env, deviceId: string): Promise<Response> {
+  const owned = await ownDevice(request, env, deviceId);
+  if (owned instanceof Response) return owned;
+  // One statement, so that the code that is shown is also the one that gets replaced.
+  const shown = await queryOne<Device>(env.DB,
+    `UPDATE devices SET recovery_shown_at = ? WHERE id = ? AND COALESCE(recovery_code, recovery_next_code) IS NOT NULL
+     RETURNING recovery_code, recovery_next_code`, [new Date().toISOString(), deviceId]);
+  if (!shown) return jsonResponse({ error: 'This PC has no recovery code yet.' }, 409);
+
+  await logAudit(env, 'recovery_code_shown', {
+    accountId: owned.account.id, targetType: 'device', targetId: deviceId, details: JSON.stringify({ name: owned.device.name }), ip: getClientIp(request),
+  });
+  const code = (shown.recovery_code ?? shown.recovery_next_code)!;
+  return jsonResponse({ code: code.match(/.{4}/g)!.join('-'), confirmed: !!shown.recovery_code });
 }

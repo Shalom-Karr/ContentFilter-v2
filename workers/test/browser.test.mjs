@@ -299,6 +299,180 @@ test('a removed PC can still be uninstalled, put back, or deleted by name', asyn
   assert.equal(await kept(), 0);
 });
 
+test('the recovery code is shown for its own PC only, and says when it may not work', async () => {
+  const a = await pc('Study PC'), b = await pc('Office PC');
+  await api('/devices', { name: 'New PC' });
+  const says = async (d, recovery_hash) => (await api('/devices/sync', { version: '0.5.0', recovery_hash }, d.token)).body.recovery_hash;
+  const hash = await says(a, null);
+  await page.goto(`${base}/admin/devices.html`);
+  await open({ name: 'New PC' });
+  assert.deepEqual([await page.isDisabled('#recovery-btn'), await page.isVisible('#recovery-missing')], [true, true]);
+
+  await open(a);
+  assert.deepEqual([await page.isDisabled('#recovery-btn'), await page.isVisible('#recovery-missing')], [false, false]);
+  await page.click('#recovery-btn');
+  await page.locator('#recovery-unconfirmed').waitFor({ state: 'visible' });
+  await says(a, hash);
+  await page.click('#recovery-btn');
+  await page.locator('#recovery-unconfirmed').waitFor({ state: 'hidden' });
+  assert.match(await text('recovery-code'), /^(\w{4}-){4}\w{4}$/);
+  for (const [width, height] of [[1366, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    // The menu slides away.
+    await page.waitForTimeout(400);
+    await page.locator('#recovery-code').scrollIntoViewIfNeeded();
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/recovery-${width}.png` });
+  }
+
+  // A slow answer does not show under the next PC.
+  const late = await hold('POST', `/devices/${a.id}/recovery-code`);
+  await page.click('#recovery-btn');
+  await late.reached;
+  await open(b);
+  await late.free();
+  assert.equal(await page.isVisible('#recovery-code'), false);
+});
+
+const LOCKED = ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence'];
+/** The switches that are locked, all of them on. */
+const lockedIn = (box, name) => page.locator(`${box} .cat-item:has(.locked)`).evaluateAll((items, name) => items.map(item => {
+  const input = item.querySelector('input');
+  if (!input.checked || !input.disabled || !item.querySelector('svg') || !item.textContent.includes('Locked. Only the owner can turn this off.')) throw new Error(item.textContent);
+  return input.dataset[name];
+}), name);
+async function shot(name) {
+  for (const [width, height] of [[1366, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(400);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}-${width}.png` });
+  }
+  await page.setViewportSize({ width: 1366, height: 900 });
+}
+
+test('a partner sees the locked categories as on, and cannot turn them off', async () => {
+  await page.goto(`${base}/admin/setup.html`);
+  await page.locator('#preset-box .locked').first().waitFor();
+  assert.deepEqual((await lockedIn('#preset-box', 'category')).sort(), [...LOCKED].sort());
+  // Not even a preset without them turns the locked ones off.
+  await page.evaluate(() => { PRESETS.adult.settings.categories = []; });
+  for (const preset of ['child', 'teen', 'adult', 'work']) {
+    await page.click(`[data-preset=${preset}]`);
+    assert.equal((await lockedIn('#preset-box', 'category')).length, 7, preset);
+  }
+  await page.locator('#preset-box .cat-grid').scrollIntoViewIfNeeded();
+  await shot('setup-locked');
+  await page.fill('#device-name', 'Study PC');
+  await page.click('#register-btn');
+  await page.locator('#step-2').waitFor();
+  const { id } = await db.prepare("SELECT id FROM devices WHERE managed_by = ? ORDER BY created_at DESC").bind(`m${count}`).first();
+  const { categories } = await stored(id);
+  assert.ok(LOCKED.every(c => categories.includes(c)));
+
+  await page.goto(`${base}/admin/devices.html`);
+  await open({ name: 'Study PC' });
+  assert.deepEqual((await lockedIn('#cat-grid', 'arg')).sort(), [...LOCKED].sort());
+  await page.locator('#cat-grid').scrollIntoViewIfNeeded();
+  await shot('pc-locked');
+  // Someone who removes the lock in the page still gets the server's answer, and the switch goes back.
+  await page.locator('#cat-grid input[data-arg=Adult]').evaluate(input => { input.disabled = false; input.click(); });
+  await page.locator('.toast-error', { hasText: 'Locked. Only the owner can turn this off: Adult.' }).waitFor();
+  assert.equal((await lockedIn('#cat-grid', 'arg')).length, 7);
+  assert.ok((await stored(id)).categories.includes('Adult'));
+
+  // One that is off can be turned on, and is locked from then on.
+  await db.prepare('UPDATE devices SET settings = ? WHERE id = ?').bind(JSON.stringify({ categories: LOCKED.filter(c => c !== 'Drugs') }), id).run();
+  await page.reload();
+  await open({ name: 'Study PC' });
+  assert.equal((await lockedIn('#cat-grid', 'arg')).length, 6);
+  await page.locator('#cat-grid input[data-arg=Drugs]').evaluate(input => input.click());
+  await until(() => document.querySelectorAll('#cat-grid .locked').length === 7);
+  await page.click('[data-action=openPresets]');
+  assert.equal((await lockedIn('#preset-box', 'category')).length, 7);
+});
+
+test('a super admin has no locks, and chooses with the keyboard what a partner can turn off', async () => {
+  await db.prepare("UPDATE accounts SET role = 'super_admin' WHERE id = ?").bind(`m${count}`).run();
+  await db.prepare("INSERT INTO accounts (id, email, password_hash, name, status) VALUES ('blake', 'blake@example.test', 'x', 'Blake Rivera', 'approved')").run();
+  const d = await pc('Owner PC');
+  await page.goto(`${base}/admin/devices.html`);
+  await open(d);
+  assert.deepEqual([await page.locator('#cat-grid input').count(), await page.locator('#cat-grid .locked').count()], [11, 0]);
+  await page.locator('#cat-grid input[data-arg=Dating]').evaluate(input => input.click());
+  await quiet();
+  assert.equal((await stored(d.id)).categories.includes('Dating'), false);
+
+  await page.goto(`${base}/admin/partners.html`);
+  await page.click('[data-tab=active]');
+  const button = page.locator('[data-action=openCategories][data-arg=blake]');
+  await button.focus();
+  await page.keyboard.press('Enter');
+  await page.locator('#categories-modal.open').waitFor();
+  assert.match(await text('categories-partner'), /Blake Rivera/);
+  assert.match(await text('categories-modal'), /Turned on means this partner can switch the category off\./);
+  const on = () => page.locator('#categories-list input:checked').evaluateAll(all => all.map(input => input.value));
+  assert.deepEqual([await page.locator('#categories-list input').count(), await on()], [7, []]);
+  for (let i = 0; !await page.evaluate(() => document.activeElement.value === 'Drugs'); i++) {
+    assert.ok(i < 12, 'the switches can be reached with Tab');
+    await page.keyboard.press('Tab');
+  }
+  await page.keyboard.press('Space');
+  await shot('partner-categories');
+  await page.locator('#categories-save').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('#categories-modal.open').waitFor({ state: 'detached' });
+  const { unlocked_categories } = await db.prepare("SELECT unlocked_categories FROM accounts WHERE id = 'blake'").first();
+  assert.equal(unlocked_categories, '["Drugs"]');
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.arg), 'blake');
+  await page.keyboard.press('Enter');
+  assert.deepEqual(await on(), ['Drugs']);
+  await page.keyboard.press('Escape');
+});
+
+test('an address can name the PC to open', async () => {
+  const d = await pc('Study PC');
+  await page.goto(`${base}/admin/devices.html?pc=${d.id}`);
+  await until(() => document.getElementById('detail-name').textContent === 'Study PC');
+  await page.goto(`${base}/admin/devices.html?pc=../account/profile`);
+  await page.locator('.toast-error', { hasText: 'The PC could not be opened. Device not found' }).waitFor();
+  await page.locator('#device-list tr', { hasText: 'Study PC' }).waitFor();
+  assert.equal(await page.isVisible('#device-detail'), false);
+});
+
+test('setup and the page of the PC say the same about a PC with a problem', async () => {
+  await page.goto(`${base}/admin/setup.html`);
+  await page.locator('#preset-box .cat-grid').waitFor();
+  await page.fill('#device-name', 'Study PC');
+  await page.click('#register-btn');
+  await page.locator('#step-3').waitFor();
+  const token = (await api('/devices/activate', { activation_key: await text('activation-key-display') })).body.device_token;
+  const report = async problems => {
+    const { revision } = (await api('/devices/sync', { version: '0.5.0' }, token)).body;
+    await api('/devices/sync', { version: '0.5.0', applied_revision: revision, unprotected: false, problems }, token);
+    await page.click('[data-action=checkConnection]');
+    await quiet();
+    return text('verify-status');
+  };
+  const bad = await report(['firewall']);
+  assert.match(bad, /On, with a problem/);
+  assert.match(bad, /the firewall rules are not in place yet/);
+  assert.doesNotMatch(bad, /filtering is active|Connected/);
+  for (const [width, height] of [[1366, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(400);
+    await page.locator('#verify-status').scrollIntoViewIfNeeded();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/setup-problem-${width}.png` });
+  }
+  const other = await tab();
+  await other.goto(`${base}/admin/devices.html`);
+  await open({ name: 'Study PC' }, other);
+  assert.equal(await text('filter-state', other), 'On, with a problem');
+  // It goes on asking, so the warning ends when the problem does.
+  assert.match(await report([]), /Connected!.*filtering is active/s);
+});
+
 test('a mistake or a lost answer in setup does not add a second PC', async () => {
   const rows = async () => (await db.prepare('SELECT name, pin_hash IS NOT NULL AS pin, max_pause_minutes AS longest FROM devices WHERE managed_by = ?').bind(`m${count}`).all()).results;
   await page.goto(`${base}/admin/setup.html`);

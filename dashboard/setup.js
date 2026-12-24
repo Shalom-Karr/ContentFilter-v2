@@ -57,18 +57,19 @@ async function checkConnection(deviceId) {
   try {
     const device = await API.get('/devices/' + deviceId);
     // Using the key is not enough: the PC must have reported that it applied its settings.
-    if (device.applied_revision && !device.unprotected) {
-      if (pollTimer) clearInterval(pollTimer);
-      document.getElementById('verify-status').innerHTML =
-        '<div style="color:var(--link);font-size:1.25rem;font-weight:700;margin-bottom:.5rem">Connected!</div>' +
-        '<div style="color:var(--text-muted);font-size:.875rem">This PC is online and filtering is active.<br>Last seen: ' + timeAgo(device.last_heartbeat) + '</div>' +
-        '<a href="/admin/devices.html" class="btn btn-primary" style="margin-top:1rem">Go to Devices</a>';
-    }
+    if (!device.applied_revision) return;
+    // The same decision as on the page of the PC.
+    const [color, name, text] = pcState(device), works = color === 'green';
+    if (works && pollTimer) clearInterval(pollTimer);
+    document.getElementById('verify-status').innerHTML =
+      `<div style="color:var(--${works ? 'link' : 'warn'});font-size:1.25rem;font-weight:700;margin-bottom:.5rem">${works ? 'Connected!' : escapeHtml(name)}</div>` +
+      `<div style="color:var(--text-muted);font-size:.875rem">${works ? 'This PC is online and filtering is active.<br>' : ''}${escapeHtml(text)}<br>Last seen: ${timeAgo(device.last_heartbeat)}</div>` +
+      '<a href="/admin/devices.html" class="btn btn-primary" style="margin-top:1rem">Go to Devices</a>';
   } catch { /* keep polling */ }
 }
 
 registerActions({ registerDevice, copyKey, checkConnection: () => checkConnection() });
 
 (async () => {
-  if (await initPage('Device Setup')) presets = presetForm(document.getElementById('preset-box'), {});
+  if (await initPage('Device Setup')) presets = presetForm(document.getElementById('preset-box'), {}, API.user.locked_categories);
 })();
