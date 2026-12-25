@@ -236,6 +236,28 @@ Windows 11 VM, test key, local test server. The first five points ran on 22089d6
 
 The VM stood still several times, once for 34 minutes. Results from those times were thrown away and the steps repeated.
 
+### Run P: 0.5.1 and Microsoft Defender (2026-12-24, not finished)
+
+Windows 11 VM with Defender as Windows sets it, its cloud reached, signatures 1.467.152.0. Builds: test builds of 2d2672f and efe8e20, the files built by GitHub from 22069a9, and the repaired ones from f8f68ea.
+
+- **Programs that get around the filter:** v2ray, Xray, sing-box, Clash and v2rayN were closed, also under another file name (V36).
+- **Update from the published 0.5.0 to the files of 22069a9:** two of two went through, once followed by a restart. The PC reached the live server and went on blocking.
+- **Windows crash during an update:** cut while the programs were being replaced and while the new ones were being checked. The PC filtered again after both.
+- **Detections in installs by hand,** counted until 5 minutes after the install:
+
+| Installed | Installs | Detected |
+|---|---|---|
+| Published 0.5.0 | 2 | 1, "Trojan:Win32/Bearfoos.A!ml" |
+| Setup of 22069a9, which installs the published 0.5.0 programs | 3 | 0 |
+| Setup and programs of 22069a9, put in place by a test helper | 3 | 1, name and cause not known |
+
+  These numbers are too small to say which version is better.
+- **What a detection does:** Defender removed the setup file, the uninstaller, its Start menu entry and its entry in Windows Settings. The filter went on blocking. On that PC the 0.5.0 setup could not be downloaded again in Edge ("Couldn't download - Download error"). On a clean PC it could.
+- **Fault found and fixed: such a PC could not update or be uninstalled in the normal way (V55).** With the files of f8f68ea the update went through on the PC that had been hit. The uninstaller and both entries were back, and an uninstall from Windows Settings with a normal code left nothing behind. No detection from the update until 5 minutes after the uninstall. This was one run, and a script put the files in place: the download by the 0.5.0 agent was not part of it.
+- **The published 0.4.0 setup with `/uninstall`** also removed the filter from that PC, but it leaves the policy that makes browsers install the 0.5.0 extension.
+
+Not finished when this was written: more installs of both versions, an update that is undone on a hit PC, a real power cut with the last files, "Work tools", and changed release files.
+
 ## Gap list (2026-12-24, updated for 0.5.0)
 
 ### 1. Install
