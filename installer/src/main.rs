@@ -725,6 +725,8 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<String, String> {
         .map_err(|e| format!("Failed to create {}:\n{}", INSTALL_DIR, e))?;
     std::fs::create_dir_all(BLOCKLISTS_DIR)
         .map_err(|e| format!("Failed to create {}:\n{}", BLOCKLISTS_DIR, e))?;
+    // It runs after an install that broke off, and Windows does not let a running program be replaced.
+    stop_tray();
     post_step(hwnd_raw, WM_STEP_DONE, 1);
 
     // Step 2 -- Download agent
@@ -772,6 +774,10 @@ fn run_install(hwnd_raw: isize, key: &str) -> Result<String, String> {
     post_step(hwnd_raw, WM_STEP_DONE, 6);
 
     Ok(installed_text(verdict, &turned_off, &not_off))
+}
+
+fn stop_tray() {
+    let _ = hidden_command("taskkill").args(["/F", "/IM", "ShalomKarrFilterTray.exe"]).output();
 }
 
 /// The tray app then runs at login for all users.
@@ -970,7 +976,7 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<String, String> {
     // The watchdog goes first: it would restart the agent and put the filter's DNS back.
     stop_service("ContentFilterWatchdog", "content-filter-watchdog.exe")?;
     stop_service("ContentFilterAgent", "content-filter-agent.exe")?;
-    let _ = hidden_command("taskkill").args(["/F", "/IM", "ShalomKarrFilterTray.exe"]).output();
+    stop_tray();
     next(hwnd_raw);
 
     // The agent's clean-up deletes whole policy keys, also with values of others in them.
@@ -1700,6 +1706,7 @@ mod tests {
         let source = include_str!("main.rs");
         let install = source.split_once("\nfn run_install(").unwrap().1.split_once("\n}").unwrap().0;
         let at = |step: &str| install.find(step).unwrap_or_else(|| panic!("{step} is gone"));
+        assert!(at("stop_tray();") < at("install_file(&release"), "an install that broke off left it running");
         for step in ["save_previous()?", "register_uninstaller()?", "register_tray();", "install_extension_policy();"] {
             assert!(at(step) < at("install_services()?"), "{step} is lost for good when setup is closed before it");
         }
