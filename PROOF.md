@@ -274,6 +274,15 @@ Windows 11 VM, signatures 1.467.152.0, mostly test builds with the test key and 
 - **Updates** (37142d7): a normal one took 214 seconds and was fine after a restart. After a Windows crash while files were being replaced the old version came back. After a power-off during the check the new version was complete. A version that does not work was undone after 271 seconds, and after 275 seconds on a PC without a setup file. No detection in these five runs.
 - **Defender** hit some more installs and updates in this night. The filter went on working each time.
 
+- **The published 0.5.1, downloaded from GitHub** (after publishing, Defender on, no detection in any of the four):
+
+| PC | Result |
+|---|---|
+| 0.5.0, uninstaller taken by Defender | Updated by itself in about 8 minutes, the uninstaller was back, uninstall complete |
+| Set up with the 0.4.0 file, 0.5.0 programs | Updated by itself in about 8 minutes, its uninstaller took a recovery code, uninstall complete |
+| 0.5.0, DNS servers typed in by hand | Updated by itself in about 8 minutes, its own servers were back after the uninstall. Before the uninstall the whole VM hung and was reset; the cause is not known |
+| Clean Windows, setup downloaded with Edge | Last screen "Installation Complete! This device is now protected.", blocking worked, uninstall complete. Setup opened behind the browser window (V80) |
+
 Not shown: a power-off while files are being replaced (only a Windows crash), and an uninstall in which the filter comes back and stays.
 
 ## Gap list (2026-12-24, updated for 0.5.0)

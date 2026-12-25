@@ -26,7 +26,7 @@ What runs at filter.shalomkarr.com. Newest on top. The commit is the one whose s
 | Windows code signature | None. Updates and lists are signed with our own key |
 | Tests | [PROOF.md](../PROOF.md), runs O to Q. All 46 files were downloaded from the draft again and are the same as the tested ones |
 | Known fault | Microsoft Defender can remove or block the setup file during or after an install or an update (V54). In the VM the filter went on working, and the next update repaired it |
-| Not tested | Windows 10, a real printer, the "Work tools" switch with a real VPN. Not finished at the time of publishing: the download by PCs with 0.5.0 from GitHub, setup's normal last screen |
+| Not tested | Windows 10, a real printer, the "Work tools" switch with a real VPN. Checked after publishing, with the public files: three PCs with 0.5.0 updated by themselves, and a fresh install worked ([PROOF.md](../PROOF.md), run Q) |
 
 | Program | SHA-256 |
 |---|---|
