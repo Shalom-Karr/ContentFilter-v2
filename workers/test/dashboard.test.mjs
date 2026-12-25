@@ -116,7 +116,7 @@ test('the pages name the contact address and the automatic domains the server ha
 });
 
 test('the download page says what Microsoft Defender may do', () => {
-  assert.match(read('download.html'), /Microsoft Defender may remove the setup program\.[^]*keeps working[^]*do not switch Defender off/);
+  assert.match(read('download.html'), /Microsoft Defender may remove the setup program\.[^]*kept working[^]*do not switch Defender off/);
 });
 
 test('the download, sign-up and start pages say that this is a beta test', () => {
