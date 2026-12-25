@@ -185,12 +185,27 @@ fn copy_all(from: &Path, to: &Path, suffix: &str) -> Result<(), String> {
 
 type Check<'a> = &'a dyn Fn(&str, &[u8]) -> Result<(), String>;
 
+/// Microsoft Defender has blocked or removed this file on working PCs. Such a PC must still get a new filter, so an
+/// update goes on without it, and puts the new one in its place when that is possible.
+const UNINSTALLER: &str = "ShalomKarrFilterSetup.exe";
+
 /// What is written is what was checked, whatever happens to the file meanwhile.
 fn copy_checked(from: &Path, to: &Path, suffix: &str, check: Check) -> Result<(), String> {
     for name in FILES {
-        let data = std::fs::read(from.join(name)).map_err(|e| format!("{name} could not be read: {e}"))?;
-        check(name, &data)?;
-        files::save(&to.join(format!("{name}{suffix}")), &data).map_err(|e| format!("{name} could not be copied: {e}"))?;
+        let copy = to.join(format!("{name}{suffix}"));
+        let result = match std::fs::read(from.join(name)) {
+            Ok(data) => {
+                check(name, &data)?;
+                files::save(&copy, &data).map_err(|e| format!("{name} could not be copied: {e}"))
+            }
+            Err(e) => Err(format!("{name} could not be read: {e}")),
+        };
+        if name == UNINSTALLER && result.is_err() {
+            // Not an older or a broken one instead.
+            let _ = std::fs::remove_file(&copy);
+            continue;
+        }
+        result?;
     }
     Ok(())
 }
@@ -217,8 +232,10 @@ fn staged(folder: &Path, version: &str, running: Option<&str>, verify: fn(&[u8],
 /// Puts each `name.new` in place of an installed program, which may be running.
 fn replace_all(dir: &Path) -> Result<(), String> {
     for name in FILES {
-        files::replace(&dir.join(format!("{name}.new")), &dir.join(name))
-            .map_err(|e| format!("{name} could not be replaced: {e}"))?;
+        let result = files::replace(&dir.join(format!("{name}.new")), &dir.join(name));
+        if name != UNINSTALLER {
+            result.map_err(|e| format!("{name} could not be replaced: {e}"))?;
+        }
     }
     Ok(())
 }
@@ -314,16 +331,6 @@ pub fn flush(path: &str) -> windows::core::Result<()> {
     }
 }
 
-/// An antivirus program may have removed the installed setup program. Without it there is nothing to keep for going
-/// back, no PC in that state would ever update, and its filter could not be uninstalled.
-fn put_back_missing_setup(installed: &Path, running: &Path) -> Result<(), String> {
-    let setup = installed.join("ShalomKarrFilterSetup.exe");
-    if setup.exists() {
-        return Ok(());
-    }
-    std::fs::read(running).and_then(|data| files::save(&setup, &data)).map_err(|e| format!("Setup could not be put back: {e}"))
-}
-
 /// After an Err the programs may be mixed, and the journal stays for the next start of the PC.
 fn apply(folder: &Path, journal: &mut Journal) -> Result<Outcome, String> {
     let release = match staged(folder, &journal.version, journal.old_version.as_deref(), filter_release::verify) {
@@ -333,14 +340,13 @@ fn apply(folder: &Path, journal: &mut Journal) -> Result<Outcome, String> {
     let check = |name: &str, data: &[u8]| release.as_ref().map_or(Ok(()), |release| release.check_file(name, data));
     let backup = folder.join("previous");
     let prepared = std::fs::create_dir_all(&backup)
-        .and_then(|()| std::env::current_exe())
         .map_err(|e| e.to_string())
-        .and_then(|running| put_back_missing_setup(Path::new(INSTALL_DIR), &running))
-        .and_then(|()| copy_all(Path::new(INSTALL_DIR), &backup, ""))
-        .and_then(|()| register_resume());
+        .and_then(|()| copy_all(Path::new(INSTALL_DIR), &backup, ""));
     if let Err(e) = prepared {
         return Ok(Outcome::failed(e));
     }
+    // It is only needed when the power fails, and Microsoft Defender may block its program as well.
+    let _ = register_resume();
 
     let result = swap(folder, &check, || journal.save(folder))
         .and_then(|()| {
@@ -623,27 +629,56 @@ mod tests {
     }
 
     #[test]
-    fn an_update_works_and_brings_the_uninstaller_back_when_it_was_removed() {
+    fn an_update_works_when_the_uninstaller_is_missing_or_blocked() {
+        use std::os::windows::fs::OpenOptionsExt;
         let root = std::env::temp_dir().join(format!("filter-removed-{}", std::process::id()));
-        let (installed, backup, running) = (root.join("installed"), root.join("previous"), root.join("running.exe"));
-        for folder in [&installed, &backup] {
+        let (installed, backup, new) = (root.join("installed"), root.join("previous"), root.join("update"));
+        for folder in [&installed, &backup, &new] {
             std::fs::create_dir_all(folder).unwrap();
         }
-        FILES.iter().for_each(|name| std::fs::write(installed.join(name), "old").unwrap());
-        std::fs::write(&running, "new").unwrap();
-        let setup = installed.join("ShalomKarrFilterSetup.exe");
-        put_back_missing_setup(&installed, &running).unwrap();
-        assert_eq!(std::fs::read(&setup).unwrap(), b"old", "one that is there stays");
+        let setup = installed.join(UNINSTALLER);
+        let fill = |folder: &Path, text: &str| FILES.iter().for_each(|name| std::fs::write(folder.join(name), text).unwrap());
+        let all = |folder: &Path| FILES.map(|name| std::fs::read_to_string(folder.join(name)).unwrap_or_default());
+        fill(&new, "new");
+
+        // Missing: the new one takes its place.
+        fill(&installed, "old");
         std::fs::remove_file(&setup).unwrap();
-        assert!(copy_all(&installed, &backup, "").is_err());
-        put_back_missing_setup(&installed, &running).unwrap();
         copy_all(&installed, &backup, "").unwrap();
-        assert_eq!(std::fs::read(&setup).unwrap(), b"new");
+        assert_eq!(all(&backup), ["old", "old", "old", ""]);
+        copy_all(&new, &installed, ".new").unwrap();
+        replace_all(&installed).unwrap();
+        assert_eq!(all(&installed), ["new"; 4]);
+        // Going back keeps the newer one, which can uninstall the old filter.
+        copy_all(&backup, &installed, ".new").unwrap();
+        replace_all(&installed).unwrap();
+        assert_eq!(all(&installed), ["old", "old", "old", "new"]);
+
+        // Blocked: nobody else can open it, as when an antivirus program holds it.
+        let blocked = |path: &Path| std::fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap();
+        let held = blocked(&setup);
+        copy_all(&installed, &backup, "").unwrap();
+        copy_all(&new, &installed, ".new").unwrap();
+        replace_all(&installed).unwrap();
+        assert_eq!(all(&installed), ["new", "new", "new", ""]);
+        drop(held);
+
+        // The same for the one in the update, but no other program may be left out.
+        fill(&installed, "old");
+        let held = blocked(&new.join(UNINSTALLER));
+        copy_all(&new, &installed, ".new").unwrap();
+        replace_all(&installed).unwrap();
+        assert_eq!(all(&installed), ["new", "new", "new", "old"]);
+        drop(held);
+        let held = blocked(&new.join(FILES[0]));
+        assert!(copy_all(&new, &installed, ".new").is_err());
+        drop(held);
+        assert!(replace_all(&installed).is_err(), "the agent has no new file");
         std::fs::remove_dir_all(&root).unwrap();
 
         let source = include_str!("update.rs");
         let body = |name: &str| source.split(&format!("fn {name}(")).nth(1).unwrap().split("\n}").next().unwrap().to_string();
-        assert!(body("apply").contains("put_back_missing_setup("));
+        assert!(body("apply").contains("let _ = register_resume();"));
         assert!(body("finish").contains("write_uninstall_entry(") && body("finish").contains("create_start_menu_shortcut("));
     }
 
