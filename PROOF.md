@@ -283,6 +283,16 @@ Windows 11 VM, signatures 1.467.152.0, mostly test builds with the test key and 
 | 0.5.0, DNS servers typed in by hand | Updated by itself in about 8 minutes, its own servers were back after the uninstall. Before the uninstall the whole VM hung and was reset; the cause is not known |
 | Clean Windows, setup downloaded with Edge | Last screen "Installation Complete! This device is now protected.", blocking worked, uninstall complete. Setup opened behind the browser window (V80) |
 
+- **The rest of 0.5.1** (test build of 37142d7, after publishing):
+  - After each of three refused releases the programs were the old ones, compared by hash.
+  - An update went through with setup's file, `finish.exe`, both, or the downloaded setup held open by another program. A file that was held open kept its old version. Whether the next update replaces it was not tried.
+  - **Work tools:** with the switch on, OpenVPN and WireGuard ran, TCP 1194 and 22 were reached, and a name from a DNS policy rule was found. With it off, all of that was closed. No real VPN was used.
+  - **DNS port:** another program that took it was closed, the filter got the port back, also during an update, and the dashboard showed the attempt. A program that runs as SYSTEM kept the port for about 90 seconds, until the test ended it. Sites stayed blocked, but the status page showed no problem (V82).
+  - **Hours** with allowed kinds of sites opened and closed as set.
+  - A scan by hand of the 46 published files found nothing.
+  - **Gap found:** a site that is blocked only because its name leads to a blocked one was closed by name at once, but its address could still be reached (V81).
+  - **Not shown:** that an update is undone when the new version cannot read a list. The PC had fetched the damaged list again within 8 seconds and was fine.
+
 Not shown: a power-off while files are being replaced (only a Windows crash), and an uninstall in which the filter comes back and stays.
 
 ## Gap list (2026-12-24, updated for 0.5.0)
