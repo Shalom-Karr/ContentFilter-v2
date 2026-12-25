@@ -22,7 +22,7 @@ What was seen in a Windows 11 VM, and what was not, is in [PROOF.md](PROOF.md), 
 - **A name that is only another name for a blocked site is blocked too.** DNS can answer "this name is really that one" (CNAME). The filter now checks every name on the way. A site on your own list still opens, unless you blocked the site it leads to.
 - The dashboard no longer asks a second time when another program is chosen for Full Internet Block while the first one is still being saved.
 - **Browsers no longer get the keys that hide a site's name** (Encrypted Client Hello). Sites open as before.
-- **An uninstall no longer stops with an error** when Windows starts the filter again at the same moment, for example right after it was restarted from the dashboard.
+- **An uninstall no longer stops with an error** when Windows starts the filter again at the same moment, for example right after it was restarted from the dashboard. It also cleans up once more at the end, so the PC is not left with the DNS settings of a filter that is gone.
 - **An install that broke off can be done again** after a restart. The tray program was already running then, and setup could not replace it.
 - **An update brings the uninstaller back** when something removed it, such as an antivirus program: the program, its Start menu entry and its entry in Windows Settings. Before, such a PC could not update at all.
 - **Setup checks an update once more, right before it installs it.** Someone who changed a downloaded file between the check and the installation could have had it run with full rights. That needed an administrator.

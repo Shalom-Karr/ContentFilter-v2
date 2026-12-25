@@ -1004,6 +1004,11 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<String, String> {
     for name in SERVICES_TO_DELETE {
         let _ = hidden_command("sc").args(["delete", name]).output();
     }
+    // From here nothing can start them. The agent may have come back until now, and even have ended again, with the DNS
+    // of the PC set to itself: without this clean-up no site would open after the uninstall.
+    if !(stop().is_ok() && content_filter_agent::lockdown::cleanup()) {
+        return Err("Some internet settings could not be restored.".into());
+    }
     next(hwnd_raw);
 
     let browsers_ok = remove_extension_policy(policies);
@@ -1609,6 +1614,16 @@ mod tests {
         assert_eq!((value("DisplayName").as_str(), value("DisplayVersion").as_str()), ("ShalomKarr Filter", "1.2.3"));
         assert_eq!(value("UninstallString"), r#""C:\Program Files\ShalomKarr Filter\ShalomKarrFilterSetup.exe" /uninstall"#);
         reg_delete(&[&key]);
+    }
+
+    #[test]
+    fn the_last_clean_up_comes_when_nothing_can_start_the_filter_again() {
+        let source = include_str!("main.rs");
+        let uninstall = source.split_once("\nfn run_uninstall(").unwrap().1.split_once("\n}").unwrap().0;
+        let (before, after) = uninstall.split_once(r#"args(["delete", name])"#).unwrap();
+        assert!(before.contains("clean_undisturbed("));
+        let (clean, rest) = after.split_once("stop().is_ok() && content_filter_agent::lockdown::cleanup()").unwrap();
+        assert!(!clean.contains("remove_extension_policy(") && rest.contains("remove_extension_policy("), "policies of others are put back after it");
     }
 
     #[test]
