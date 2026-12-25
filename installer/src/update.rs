@@ -283,7 +283,7 @@ fn resume_command() -> String {
 
 /// Makes Windows start a copy of this program after a power loss. In an update it is the one new program that has
 /// already shown that it runs, so this does not depend on the agent or watchdog being replaced.
-pub fn register_resume() -> Result<(), String> {
+fn register_resume() -> Result<(), String> {
     let program = Path::new(INSTALL_DIR).join(RESUME_PROGRAM);
     let new = program.with_extension("exe.new");
     std::env::current_exe()
@@ -572,9 +572,8 @@ mod tests {
         assert_eq!(update_folder(), Path::new(r"C:\ProgramData\ContentFilter\update"));
         let source = include_str!("update.rs");
         assert!(!source.contains(&format!("\"delete\", {}", "RESUME_SERVICE")), "an update makes no service of its own");
-        let setup = include_str!("main.rs");
-        let at = |text: &str| setup.find(text).unwrap();
-        assert!(at("update::register_resume()?") < at("run_sc(&[\n        \"create\"".replace('\n', if setup.contains("\r\n") { "\r\n" } else { "\n" }).as_str()), "a new PC gets it from setup, and first");
+        // Microsoft Defender once stopped setup at that copy of itself, before the filter's services were there.
+        assert!(!include_str!("main.rs").contains("register_resume("), "an install does not depend on it, the first update makes it");
     }
 
     #[test]
