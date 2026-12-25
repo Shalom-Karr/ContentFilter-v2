@@ -243,20 +243,24 @@ Windows 11 VM with Defender as Windows sets it, its cloud reached, signatures 1.
 - **Programs that get around the filter:** v2ray, Xray, sing-box, Clash and v2rayN were closed, also under another file name (V36).
 - **Update from the published 0.5.0 to the files of 22069a9:** two of two went through, once followed by a restart. The PC reached the live server and went on blocking.
 - **Windows crash during an update:** cut while the programs were being replaced and while the new ones were being checked. The PC filtered again after both.
-- **Detections in installs by hand,** counted until 5 minutes after the install:
+- **Detections in first installs by hand** on a clean Windows, counted until 5 minutes after the install:
 
 | Installed | Installs | Detected |
 |---|---|---|
-| Published 0.5.0 | 2 | 1, "Trojan:Win32/Bearfoos.A!ml" |
+| Published 0.5.0 | 4 | 1 |
+| 0.5.1, a test build of 95661fc that downloads its programs like a real PC | 3 | 1 |
+| 0.5.1 programs put in place by a test helper (22069a9, f8f68ea, 95661fc) | 8 | 3 |
 | Setup of 22069a9, which installs the published 0.5.0 programs | 3 | 0 |
-| Setup and programs of 22069a9, put in place by a test helper | 3 | 1, name and cause not known |
 
-  These numbers are too small to say which version is better.
+  These numbers are too small to say which version is hit more often. Names: "Trojan:Win32/Bearfoos.A!ml" three times, "Behavior:Win32/Persistence.A!ml" once, one not recorded.
 - **What a detection does:** Defender removed the setup file, the uninstaller, its Start menu entry and its entry in Windows Settings. The filter went on blocking. On that PC the 0.5.0 setup could not be downloaded again in Edge ("Couldn't download - Download error"). On a clean PC it could.
 - **Fault found and fixed: such a PC could not update or be uninstalled in the normal way (V55).** With the files of f8f68ea the update went through on the PC that had been hit. The uninstaller and both entries were back, and an uninstall from Windows Settings with a normal code left nothing behind. No detection from the update until 5 minutes after the uninstall. This was one run, and a script put the files in place: the download by the 0.5.0 agent was not part of it.
-- **The published 0.4.0 setup with `/uninstall`** also removed the filter from that PC, but it leaves the policy that makes browsers install the 0.5.0 extension.
+- **An update that is cut off on such a PC** (Windows crash while the programs were being replaced, files of f8f68ea): 0.5.0 came back by itself and filtered. The uninstaller was back and worked. Its two entries come back only after an update that succeeds.
+- **The published 0.4.0 setup with `/uninstall`** also removed the filter from that PC, but it leaves the policy that makes browsers install the 0.5.0 extension. The setup of f8f68ea, started with `/uninstall` afterwards, took it away in Chrome, Edge, Brave, Vivaldi and Opera.
+- **Fault found and fixed: a detection could leave the PC without a filter (V71).** Setup of f8f68ea copied itself a second time before it made the services of the filter, and Defender stopped it there. With 95661fc there were two more detections. Both times the filter was already running, for 4 and 5 seconds, and went on blocking.
+- **Fault found and fixed: an install that broke off could not be done again after a restart (V72).** With 95661fc it finished on that PC with the same activation key, the filter blocked, and it could be uninstalled. The published 0.5.0 finishes it too, but only after the tray program is ended by hand.
 
-Not finished when this was written: more installs of both versions, an update that is undone on a hit PC, a real power cut with the last files, "Work tools", and changed release files.
+A detection before the services exist is still possible, in a short time during the install. Not finished when this was written: updates and restarts with the last files, "Work tools", and changed release files.
 
 ## Gap list (2026-12-24, updated for 0.5.0)
 
