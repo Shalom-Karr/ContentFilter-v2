@@ -223,15 +223,20 @@ fn replace_all(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Names cannot be looked up while the agent is stopped, so everything slow happens before that.
-fn swap(folder: &Path, check: Check) -> Result<(), String> {
+/// Names cannot be looked up while the agent is stopped, so everything slow happens before that. `note` is written right
+/// before the first program is replaced: a note without a change would only keep the PC from updating.
+fn swap(folder: &Path, check: Check, note: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
     copy_checked(folder, Path::new(INSTALL_DIR), ".new", check)?;
     let stop_watchdog = || stop_service("ContentFilterWatchdog", "content-filter-watchdog.exe");
     // The watchdog would take the new agent file for tampering.
     stop_watchdog()?;
+    note()?;
     replace_all(Path::new(INSTALL_DIR))?;
     // Windows may have started it meanwhile, when the PC is starting. It would put the replaced file back.
     stop_watchdog()?;
+    // Microsoft Defender has ended this program in the middle of an update. The watchdog waits while setup runs, and
+    // starts the agent when setup is gone. Without it the PC would have no filter and no internet until a restart.
+    let _ = run_sc(&["start", "ContentFilterWatchdog"]);
     stop_service("ContentFilterAgent", "content-filter-agent.exe")
 }
 
@@ -332,13 +337,12 @@ fn apply(folder: &Path, journal: &mut Journal) -> Result<Outcome, String> {
         .map_err(|e| e.to_string())
         .and_then(|running| put_back_missing_setup(Path::new(INSTALL_DIR), &running))
         .and_then(|()| copy_all(Path::new(INSTALL_DIR), &backup, ""))
-        .and_then(|()| register_resume())
-        .and_then(|()| journal.save(folder));
+        .and_then(|()| register_resume());
     if let Err(e) = prepared {
         return Ok(Outcome::failed(e));
     }
 
-    let result = swap(folder, &check)
+    let result = swap(folder, &check, || journal.save(folder))
         .and_then(|()| {
             journal.stage = Stage::Checking;
             journal.save(folder)
@@ -354,7 +358,7 @@ fn go_back(folder: &Path, journal: &mut Journal, reason: String) -> Result<Outco
     journal.stage = Stage::GoingBack;
     // Going back matters more than the note about it. An older note also leads back here.
     let _ = journal.save(folder);
-    if let Err(e) = swap(&folder.join("previous"), &|_, _| Ok(())) {
+    if let Err(e) = swap(&folder.join("previous"), &|_, _| Ok(()), || Ok(())) {
         start();
         return Err(format!("{reason}. Going back also failed: {e}"));
     }
@@ -574,6 +578,18 @@ mod tests {
         assert!(!source.contains(&format!("\"delete\", {}", "RESUME_SERVICE")), "an update makes no service of its own");
         // Microsoft Defender once stopped setup at that copy of itself, before the filter's services were there.
         assert!(!include_str!("main.rs").contains("register_resume("), "an install does not depend on it, the first update makes it");
+    }
+
+    #[test]
+    fn the_filter_comes_back_when_setup_is_ended_in_the_middle_of_an_update() {
+        let source = include_str!("update.rs");
+        let body = |name: &str| source.split(&format!("\nfn {name}(")).nth(1).unwrap().split("\n}").next().unwrap().to_string();
+        let swap = body("swap");
+        let at = |text: &str| swap.find(text).unwrap_or_else(|| panic!("{text} is gone"));
+        assert!(at("copy_checked(") < at("note()?") && at("note()?") < at("replace_all("));
+        assert!(at("replace_all(") < at(r#""start", "ContentFilterWatchdog""#), "the watchdog must be the new one");
+        assert!(at(r#""start", "ContentFilterWatchdog""#) < at(r#"stop_service("ContentFilterAgent""#));
+        assert!(!body("apply").split("let result").next().unwrap().contains("journal.save("), "nothing is replaced yet");
     }
 
     #[test]

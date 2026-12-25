@@ -10,6 +10,8 @@ use serde::Deserialize;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
+use content_filter_watchdog::files::setup_is_running;
+
 use crate::shared_config::SharedConfig;
 
 const DOWNLOAD_BASE: &str = match option_env!("FILTER_DOWNLOADS") {
@@ -19,6 +21,9 @@ const DOWNLOAD_BASE: &str = match option_env!("FILTER_DOWNLOADS") {
 const FOLDER: &str = r"C:\ProgramData\ContentFilter\update";
 /// Setup removes it when the update is finished or undone. Until then it needs the files in FOLDER.
 const JOURNAL_FILE: &str = r"C:\ProgramData\ContentFilter\update\journal.json";
+/// Setup's own service, which finishes or undoes an update that was cut off.
+const FINISH_SERVICE: &str = "ContentFilterUpdate";
+const FINISH_PROGRAM: &str = r"C:\Program Files\ShalomKarr Filter\finish.exe";
 /// Written by setup when it finishes, and read here by whichever version is then running.
 const RESULT_FILE: &str = r"C:\ProgramData\ContentFilter\update-result.json";
 const FIRST_CHECK: Duration = Duration::from_secs(5 * 60);
@@ -75,7 +80,17 @@ fn last_outcome() -> Option<Outcome> {
 }
 
 pub(crate) fn is_unfinished() -> bool {
-    Path::new(JOURNAL_FILE).exists()
+    Path::new(JOURNAL_FILE).exists() && (setup_is_running() || can_be_finished(Path::new(FINISH_PROGRAM), FINISH_SERVICE))
+}
+
+/// An antivirus program may have removed what finishes an update when the PC starts. The next update then replaces
+/// every program again. Waiting would keep this PC on its version for good.
+fn can_be_finished(program: &Path, service: &str) -> bool {
+    use windows_service::{service::ServiceAccess, service_manager::{ServiceManager, ServiceManagerAccess}};
+    std::fs::File::open(program).is_ok()
+        && ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+            .and_then(|manager| manager.open_service(service, ServiceAccess::QUERY_STATUS))
+            .is_ok()
 }
 
 /// Tells the dashboard once how the last update went.
@@ -250,6 +265,14 @@ mod tests {
         std::fs::write(&path, "theirs").unwrap();
         assert!(hold_checked(&folder, "setup.exe", &release).unwrap_err().contains("was changed"));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn an_update_that_nothing_can_finish_does_not_stop_the_next_one() {
+        let there = Path::new(r"C:\Windows\explorer.exe");
+        assert!(can_be_finished(there, "EventLog"));
+        assert!(!can_be_finished(there, "ContentFilterNoSuchService"));
+        assert!(!can_be_finished(Path::new(r"C:\Windows\no-such-program.exe"), "EventLog"));
     }
 
     #[test]

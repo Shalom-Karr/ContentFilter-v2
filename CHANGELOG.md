@@ -24,6 +24,7 @@ What was seen in a Windows 11 VM, and what was not, is in [PROOF.md](PROOF.md), 
 - **Browsers no longer get the keys that hide a site's name** (Encrypted Client Hello). Sites open as before.
 - **An uninstall no longer stops with an error** when Windows starts the filter again at the same moment, for example right after it was restarted from the dashboard. It also cleans up once more at the end, so the PC is not left with the DNS settings of a filter that is gone.
 - **An install that broke off can be done again** after a restart. The tray program was already running then, and setup could not replace it.
+- **An update that is ended in the middle**, as Microsoft Defender has done, no longer leaves the PC without filter and internet until a restart, and no longer keeps it from later updates.
 - **An update brings the uninstaller back** when something removed it, such as an antivirus program: the program, its Start menu entry and its entry in Windows Settings. Before, such a PC could not update at all.
 - **Setup checks an update once more, right before it installs it.** Someone who changed a downloaded file between the check and the installation could have had it run with full rights. That needed an administrator.
 - **Updates no longer make a Windows service of their own.** Microsoft Defender once took that for malware and removed setup in the middle of an update, in a test. Setup now makes the service once, with its program in the locked program folder.
