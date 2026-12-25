@@ -952,6 +952,12 @@ fn reg_read(key: &str, value: &str) -> Option<String> {
 /// what a watchdog has locked at the start of the PC.
 const SERVICES_TO_DELETE: [&str; 3] = [update::RESUME_SERVICE, "ContentFilterWatchdog", "ContentFilterAgent"];
 
+/// Windows starts a service again up to 30 seconds after it ended by itself. Until then it counts as stopped, so it can
+/// come back in the middle of the clean-up and put the filter's settings back.
+fn clean_undisturbed(stop: impl Fn() -> bool, clean: impl Fn() -> bool, stopped: impl Fn() -> bool) -> bool {
+    (0..3).any(|again| (again == 0 || stop()) && clean() && stopped())
+}
+
 /// Returns the text for the last screen.
 fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<String, String> {
     let mut step = 0;
@@ -974,8 +980,8 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<String, String> {
 
     let setup_lock = content_filter_watchdog::files::hold_setup_lock();
     // The watchdog goes first: it would restart the agent and put the filter's DNS back.
-    stop_service("ContentFilterWatchdog", "content-filter-watchdog.exe")?;
-    stop_service("ContentFilterAgent", "content-filter-agent.exe")?;
+    let stop = || stop_service("ContentFilterWatchdog", "content-filter-watchdog.exe").and_then(|()| stop_service("ContentFilterAgent", "content-filter-agent.exe"));
+    stop()?;
     stop_tray();
     next(hwnd_raw);
 
@@ -989,7 +995,8 @@ fn run_uninstall(hwnd_raw: isize, code: &str) -> Result<String, String> {
         }
     };
     // Not by running the agent's program, which may be what is damaged.
-    if !content_filter_agent::lockdown::cleanup() {
+    let stopped = || is_stopped("ContentFilterWatchdog") && is_stopped("ContentFilterAgent");
+    if !clean_undisturbed(|| stop().is_ok(), content_filter_agent::lockdown::cleanup, stopped) {
         return Err("Some internet settings could not be restored.".into());
     }
     next(hwnd_raw);
@@ -1602,6 +1609,27 @@ mod tests {
         assert_eq!((value("DisplayName").as_str(), value("DisplayVersion").as_str()), ("ShalomKarr Filter", "1.2.3"));
         assert_eq!(value("UninstallString"), r#""C:\Program Files\ShalomKarr Filter\ShalomKarrFilterSetup.exe" /uninstall"#);
         reg_delete(&[&key]);
+    }
+
+    #[test]
+    fn a_service_that_comes_back_during_the_clean_up_is_stopped_again() {
+        // Windows starts it once, during the first clean-up.
+        for clean_up_notices in [true, false] {
+            let (running, cleaned) = (std::cell::Cell::new(false), std::cell::Cell::new(0));
+            let stop = || { running.set(false); true };
+            let clean = || {
+                cleaned.set(cleaned.get() + 1);
+                running.set(cleaned.get() == 1);
+                !(running.get() && clean_up_notices)
+            };
+            assert!(clean_undisturbed(stop, clean, || !running.get()));
+            assert_eq!(cleaned.get(), 2);
+        }
+        fn yes() -> bool {
+            true
+        }
+        assert!(clean_undisturbed(|| panic!("not needed"), yes, yes));
+        assert!(!clean_undisturbed(yes, || false, yes), "it does not go on for ever");
     }
 
     #[test]
