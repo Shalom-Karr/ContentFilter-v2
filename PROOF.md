@@ -236,7 +236,7 @@ Windows 11 VM, test key, local test server. The first five points ran on 22089d6
 
 The VM stood still several times, once for 34 minutes. Results from those times were thrown away and the steps repeated.
 
-### Run P: 0.5.1 and Microsoft Defender (2026-12-24, not finished)
+### Run P: 0.5.1 and Microsoft Defender (2026-12-24)
 
 Windows 11 VM with Defender as Windows sets it, its cloud reached, signatures 1.467.152.0. Builds: test builds of 2d2672f and efe8e20, the files built by GitHub from 22069a9, and the repaired ones from f8f68ea.
 
@@ -260,7 +260,21 @@ Windows 11 VM with Defender as Windows sets it, its cloud reached, signatures 1.
 - **Fault found and fixed: a detection could leave the PC without a filter (V71).** Setup of f8f68ea copied itself a second time before it made the services of the filter, and Defender stopped it there. With 95661fc there were two more detections. Both times the filter was already running, for 4 and 5 seconds, and went on blocking.
 - **Fault found and fixed: an install that broke off could not be done again after a restart (V72).** With 95661fc it finished on that PC with the same activation key, the filter blocked, and it could be uninstalled. The published 0.5.0 finishes it too, but only after the tray program is ended by hand.
 
-A detection before the services exist is still possible, in a short time during the install. Not finished when this was written: updates and restarts with the last files, "Work tools", and changed release files.
+A detection before the services exist is still possible, in a short time during the install.
+
+### Run Q: the last builds of 0.5.1 (2026-12-25)
+
+Windows 11 VM, signatures 1.467.152.0, mostly test builds with the test key and a local test server. The published files are from 37142d7. Install and uninstall were last changed in 6513728, updates in 37142d7.
+
+- **Install, restart, blocking and uninstall** with the published files: everything passed on 2026-12-25, 10:23 to 10:40. Both services ran after a restart, a gambling site was blocked, and the uninstall ended with "Filter removed" at the first try. Only an empty Start menu folder was left. No detection until 5 minutes after the uninstall. A helper put the programs in place, because GitHub still offered 0.5.0.
+- **Fault found and fixed: an uninstall could fail when Windows started the filter again at the same moment (V74).** Before: an error window, once also after "Retry". With 6513728 it ended with "Filter removed" at the first try in two of two runs, DNS was normal and nothing was left. A script started the agent in these runs, not Windows.
+- **Fault found and fixed: an update ended midway by Defender kept the PC from every later update (V75).** Before: refused in two of two runs, also after a restart. With 37142d7, setup was ended at three moments: right before the first file was replaced, right after the new filter had started, and while the filter was stopped. Filter and internet went on or were back after 10 seconds without a restart, and the next update was installed each time. The last moment was imitated by a script.
+- **Fault found and fixed: a setup file that Defender blocks stopped every update (V76).** Seen on a PC that Defender itself had hit; the files were still blocked after 10 minutes without any test touching them. With 37142d7 the update was installed on that PC, and setup, uninstaller and entries were there again.
+- **Changed releases are refused** (37142d7): one changed byte in the agent, a changed `update.json`, a missing signature, a changed or missing site list, and a program changed in the update folder after the agent had checked it. The PC stayed on its version and went on blocking. In the first three cases only the version and blocking were looked at, not the files.
+- **Updates** (37142d7): a normal one took 214 seconds and was fine after a restart. After a Windows crash while files were being replaced the old version came back. After a power-off during the check the new version was complete. A version that does not work was undone after 271 seconds, and after 275 seconds on a PC without a setup file. No detection in these five runs.
+- **Defender** hit some more installs and updates in this night. The filter went on working each time.
+
+Not shown: a power-off while files are being replaced (only a Windows crash), and an uninstall in which the filter comes back and stays.
 
 ## Gap list (2026-12-24, updated for 0.5.0)
 
@@ -280,7 +294,7 @@ A detection before the services exist is still possible, in a short time during 
 - Uninstall needs the server. From 0.5.0 a PC that was removed from the list can still get a code. One that was deleted for good cannot.
 
 ### 5. Self-update
-- A release with a changed file has not been proven to be refused on a PC.
+- Changed release files are refused on a PC (run Q).
 - A version that does not work stops new lookups for about a minute (run L).
 - Signed category lists are published: the v0.4.0 release carries `lists.json`, its signature and 13 list files. A PC checks the signature before using them.
 

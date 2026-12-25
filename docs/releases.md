@@ -13,6 +13,28 @@ What runs at filter.shalomkarr.com. Newest on top. The commit is the one whose s
 | 2026-12-24 07:29:27 | `00f5c5d` (0.5.0) | 0005 to 0011 applied, tried on a copy first; no row was lost in the copy | Full export, 07:29 | Pages load, a wrong password is refused, no access without signing in. A Windows 11 VM with the published 0.4.0 programs syncs with it and blocks (checked at 08:05) |
 | 2026-12-24 00:36:29 | Not recorded | 0001 to 0004 | Not recorded | Not recorded |
 
+## v0.5.1 (2026-12-25)
+
+| | |
+|---|---|
+| Commit | `37142d7` |
+| Published | 2026-12-25 15:40:40 UTC |
+| Build | Built and signed on GitHub from that commit, then tested in the VM, then published without building again |
+| CI | [Green](https://github.com/Shalom-Karr/ContentFilter-v2/commit/37142d7) |
+| Database | Migrations 0001 to 0012, applied to the live server before the release |
+| Lists | Version 2026.12.25 |
+| Windows code signature | None. Updates and lists are signed with our own key |
+| Tests | [PROOF.md](../PROOF.md), runs O to Q. All 46 files were downloaded from the draft again and are the same as the tested ones |
+| Known fault | Microsoft Defender can remove or block the setup file during or after an install or an update (V54). In the VM the filter went on working, and the next update repaired it |
+| Not tested | Windows 10, a real printer, the "Work tools" switch with a real VPN. Not finished at the time of publishing: the download by PCs with 0.5.0 from GitHub, setup's normal last screen |
+
+| Program | SHA-256 |
+|---|---|
+| `content-filter-agent.exe` | `594a682717fa29f0408a0259eb42b6c20a5bb539e4d8c84a7fcae17d6d9b96d1` |
+| `content-filter-watchdog.exe` | `78e72e8b6c3c9e6ead84352f6680fa778ef21335d91f457562a8deee86126ccd` |
+| `ShalomKarrFilterSetup.exe` | `7647c780e18e27da8e9a064a391aeb54246c245c1ca84dd9505a1dda5579a56c` |
+| `ShalomKarrFilterTray.exe` | `4257709d76d9a5dc5387cfeac3d0405a423d3cf8dce160e5697e2aa56c4b3034` |
+
 ## v0.5.0 (2026-12-24)
 
 | | |
