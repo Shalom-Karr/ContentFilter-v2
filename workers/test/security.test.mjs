@@ -717,3 +717,15 @@ test('N6: a new partner is told when the recovery code is about to be replaced',
   await sync(d, { recovery_hash: next });
   assert.equal((await look('casey')).ends_soon, undefined);
 });
+
+test('V91: a PC reads its settings again after an update, because the older filter kept only what it knew', async () => {
+  const d = await pc('family');
+  const before = (await sync(d)).revision;
+  assert.equal((await sync(d)).revision, before);
+  const after = (await sync(d, { version: '0.5.2' })).revision;
+  assert.notEqual(after, before, 'in the first answer already');
+  assert.equal((await sync(d, { version: '0.5.2', applied_revision: after })).revision, after);
+  assert.equal((await call('GET', `/devices/${d.id}`, undefined, 'family')).body.policy_applied, true);
+  // A version that is not one changes nothing.
+  assert.equal((await sync(d, { version: 'x' })).revision, after);
+});

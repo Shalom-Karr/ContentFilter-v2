@@ -477,7 +477,7 @@ export async function syncConfig(request: Request, env: Env): Promise<Response> 
     await execute(env.DB, "UPDATE devices SET last_heartbeat = datetime('now') WHERE id = ? AND (last_heartbeat IS NULL OR last_heartbeat < datetime('now', '-100 seconds'))", [device.id]);
   }
 
-  const { revision, policy, pause } = await buildPolicy(env, device);
+  const { revision, policy, pause } = await buildPolicy(env, { ...device, agent_version: version ?? device.agent_version });
   return jsonResponse({
     revision, policy, pause,
     // Ends what is open for a time only, whatever the clock of the PC says. Not in the policy, or its revision would never be the same.

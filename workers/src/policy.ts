@@ -256,5 +256,6 @@ export async function buildPolicy(env: Env, device: Device): Promise<{ revision:
   );
   const pause = last ? { id: `${last.id}:${last.cancelled}`, expires_at: last.cancelled ? null : last.expires_at } : null;
 
-  return { revision: await sha256Hex(JSON.stringify({ policy, pause })), policy, pause, pauseAskedAt: last?.started_at ?? null };
+  // With the version: an older filter saved this policy without the settings it did not know, and takes over only a new revision.
+  return { revision: await sha256Hex(JSON.stringify({ policy, pause, version: device.agent_version })), policy, pause, pauseAskedAt: last?.started_at ?? null };
 }

@@ -503,7 +503,9 @@ test('a PC that is updated from 0.4.0 keeps its settings and gets a recovery cod
   await save(d.id, { settings: { blacklisted_domains: ['news.example'], safe_search: false } });
   const old = (await call('POST', '/devices/sync', d.token, { version: '0.4.0' })).body;
   const now = (await call('POST', '/devices/sync', d.token, { version: '0.5.0', applied_revision: old.revision, recovery_hash: null, recovery_used: false })).body;
-  assert.deepEqual([now.revision, now.policy], [old.revision, old.policy]);
+  assert.deepEqual(now.policy, old.policy);
+  // A new revision, so that the PC takes over what the older filter did not know.
+  assert.notEqual(now.revision, old.revision);
   assert.deepEqual([now.policy.blacklisted_domains, now.policy.safe_search], [['news.example'], false]);
   await recover(d, now.recovery_hash);
   const { code, confirmed } = (await showCode(d)).body;

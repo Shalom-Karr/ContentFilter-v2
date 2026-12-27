@@ -798,7 +798,7 @@ When a new policy cannot be written to disk, the PC still uses it and tells the 
 Dashboard config changes usually take effect within about 30 seconds without restarting the service (22 to 33 seconds in the Windows 11 VM, see PROOF.md run A):
 
 1. **Sync loop** (`agent/src/sync.rs`): every 30 seconds the agent calls `POST /api/devices/sync`
-2. **SharedConfig**: when the returned revision differs, the new policy is saved and broadcast on a `tokio::sync::watch` channel
+2. **SharedConfig**: when the returned revision differs, the new policy is saved and broadcast on a `tokio::sync::watch` channel. The filter's version is part of the revision, so after an update the PC takes its settings over again, with those the older filter did not know
 3. **DNS filter**: `dns::run()` builds the new blocklist in full, swaps it in, then marks the revision as applied
 4. **Confirmation**: the agent calls sync again with the applied revision, and the dashboard shows that the PC has the latest changes
 
