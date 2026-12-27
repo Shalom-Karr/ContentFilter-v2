@@ -1,0 +1,41 @@
+# Category: Proxy
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): Virtual private network services, Proxy servers, Anonymity networks; and Wikidata, virtual private network service
+# Date: 2026-12-24
+# Chosen: by hand: services and programs that carry traffic around a filter; names without an address left out
+amnezia.org
+anonymous-proxy-servers.net
+atlasvpn.com
+cyberghostvpn.com
+dongtaiwang.com
+expressvpn.com
+freenet.org
+getlantern.org
+hola.org
+hotspotshield.com
+hyphanet.org
+ipidea.org
+ipredator.se
+ipvanish.com
+ivpn.net
+lantern.io
+mullvad.net
+nordvpn.com
+nym.com
+nymvpn.com
+privateinternetaccess.com
+protonvpn.com
+purevpn.com
+safervpn.com
+strongvpn.com
+surfshark.com
+torproject.org
+tunnelbear.com
+ultrasurf.us
+v2fly.org
+vpn.ht
+vpn.net
+vpnbook.com
+vpnunlimited.com
+windscribe.com
+wujieliulan.com
+zeronet.io

@@ -1,0 +1,41 @@
+# Category: Religion
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): Christian, Catholic, Islamic and other religious websites
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+aleteia.org
+askimam.org
+bibeltemplet.net
+bible.com
+biblegateway.com
+bibleproject.com
+bibleserver.com
+carm.org
+catholic-hierarchy.org
+catholic.com
+ccel.org
+christianity.com
+christianpost.com
+christiantoday.com
+crosswalk.com
+desperatepreacher.com
+ewtn.com
+gaychristian.net
+gloria.tv
+godtube.com
+infovaticana.com
+interfax-religion.ru
+islam.ru
+islamopediaonline.org
+millennialjournal.com
+mundodecristo.net
+newadvent.org
+raptureready.com
+sacred-texts.com
+shipoffools.com
+sophiainstitute.com
+thechurchnews.com
+thepopeapp.com
+vaticannews.va
+wordonfire.org
+youversion.com
+zenit.org

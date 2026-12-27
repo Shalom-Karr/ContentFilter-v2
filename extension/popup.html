@@ -52,6 +52,7 @@
     }
     button {
       width: 100%;
+      min-height: 44px;
       padding: 10px;
       border: none;
       border-radius: 6px;
@@ -65,6 +66,11 @@
       background: #3b82f6;
       color: white;
       margin-bottom: 8px;
+    }
+    label { display: block; margin-bottom: 8px; font-size: 13px; }
+    select {
+      display: block; width: 100%; min-height: 44px; margin-top: 4px; padding: 0 10px;
+      font: inherit; color: #e2e8f0; background: #1e293b; border: 1px solid #475569; border-radius: 6px;
     }
     .btn-dashboard {
       background: #334155;
@@ -97,6 +103,7 @@
     <div class="domain" id="currentDomain">-</div>
   </div>
 
+  <label id="howLongRow" hidden>For how long?<select id="howLong"><option value="15">15 minutes</option><option value="60" selected>1 hour</option><option value="1440">1 day</option><option value="10080">1 week</option><option value="0">Always</option></select></label>
   <button class="btn-unblock" id="unblockBtn" disabled>Request Unblock</button>
   <button class="btn-dashboard" id="dashboardBtn">Open Dashboard</button>
   <div id="message"></div>

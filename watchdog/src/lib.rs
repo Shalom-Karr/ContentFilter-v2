@@ -3,4 +3,5 @@
 pub mod ended;
 pub mod files;
 pub mod heartbeat;
+pub mod hosts_guard;
 pub mod service_monitor;

@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "content-filter-agent"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -237,9 +237,8 @@ dependencies = [
 
 [[package]]
 name = "content-filter-watchdog"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
- "sha2",
  "tracing",
  "tracing-subscriber",
  "windows",
@@ -348,7 +347,7 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "filter-release"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "hex",
  "ring",
@@ -1363,7 +1362,7 @@ dependencies = [
 
 [[package]]
 name = "shalomkarr-filter-setup"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "content-filter-agent",
  "content-filter-watchdog",
@@ -1378,7 +1377,7 @@ dependencies = [
 
 [[package]]
 name = "shalomkarr-filter-tray"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "webview2-com",
  "windows",

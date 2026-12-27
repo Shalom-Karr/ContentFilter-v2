@@ -1,12 +1,15 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use tokio::sync::watch;
 use tracing::info;
 
+use crate::clock::{self, Clock};
 use crate::config::FilterConfig;
 use crate::dns::Manager;
 use crate::inspect;
@@ -22,6 +25,8 @@ pub enum Problem {
     ListsUnreadable,
     Pages,
     Firewall,
+    /// "Only installed programs can go online" is on, and its rules are not in place.
+    Programs,
 }
 
 pub struct SharedConfig {
@@ -30,6 +35,7 @@ pub struct SharedConfig {
     problems: Mutex<BTreeSet<Problem>>,
     lists: OnceLock<Arc<Manager>>,
     server_reached: AtomicBool,
+    clock: Mutex<Clock>,
 }
 
 impl SharedConfig {
@@ -40,6 +46,7 @@ impl SharedConfig {
             problems: Mutex::default(),
             lists: OnceLock::new(),
             server_reached: AtomicBool::new(false),
+            clock: Mutex::new(Clock::start(Path::new(clock::FILE), Utc::now())),
         }
     }
 
@@ -82,6 +89,19 @@ impl SharedConfig {
     /// Whether our server answered since the agent started. Setup asks this during Full Internet Block.
     pub fn server_reached(&self) -> bool {
         self.server_reached.load(Ordering::Relaxed)
+    }
+
+    /// The time that ends what is open for a while. See `clock`.
+    pub fn now(&self) -> DateTime<Utc> {
+        self.clock.lock().unwrap().now()
+    }
+
+    pub fn set_time(&self, time: DateTime<Utc>) {
+        *self.clock.lock().unwrap() = Clock::at(time);
+    }
+
+    pub fn keep_time(&self) {
+        self.clock.lock().unwrap().keep(Path::new(clock::FILE));
     }
 
     /// Called once by the DNS filter, with the rules it answers from and keeps up to date.

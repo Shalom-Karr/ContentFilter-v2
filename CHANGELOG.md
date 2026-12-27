@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.5.2 (2026-12-27)
+
+Covered by unit tests, server tests and tests of the pages in Chrome. What was seen on a Windows 11 PC, and what was not, is in run R in [PROOF.md](PROOF.md). The numbers for the category lists are in [PROOF.md](PROOF.md).
+
+### New
+
+- **Ask for a site for 15 minutes, 1 hour, 1 day, 1 week or always.** The block page, the filter window and the browser extension ask "For how long?". 1 hour is chosen at first.
+- **The manager sees what was asked for** under Unblock Requests, and approves that with one click or picks another time first. The time starts with the approval. The list then says "Open until" and later "Ended". "Close now" ends it earlier.
+- **The site closes by itself when the time is over**, also without internet, and its open connections end. Setting the PC's clock back does not keep it open.
+- A blocked site that was opened for a time is blocked again afterwards. Only "Always" takes it off the list of blocked sites.
+- Sites approved before stay open, and are shown as "Open always".
+- **PCs with an older filter** close the site with their next contact after the end, so not while they are offline. The dashboard says so.
+- A request can be answered once. Of two answers at the same moment the first counts.
+
+### Category lists
+
+- **Better category lists, and numbers for them.** Gambling now matches 23 of 34 licensed New Jersey sites instead of 5, Social media 42 of 73 known sites instead of 10, AI 51 of 70 instead of 37. Drugs, Violence, Dating and Chat are still weak. New sources, their licences and a test anyone can repeat are in `docs/architecture.md` and [PROOF.md](PROOF.md).
+- The basic kinds no longer close drugs.com, Eventbrite, Meetup and links in newsletters sent with Mailchimp, and Drugs no longer closes help for addicts. The lists cannot be built when a basic kind blocks one of 383 everyday sites.
+- The dashboard says "Small list" at the kinds whose lists hold few of the sites there are.
+- **Only signed lists.** A PC that has not received our signed lists no longer takes unsigned ones from public addresses, for the kinds of sites and for the banks that page checking leaves alone. It keeps the first gambling list from setup, says that it has no category lists yet, and asks again every 15 minutes. Until it has the list of banks, page checking stays off.
+- That first gambling list has about 900 sites instead of 10.
+- Every release now names the source and licence of each list, in `LISTS-LICENSES.txt`.
+
+### Protection
+
+- **Only installed programs can go online.** A new switch for each PC. Programs that someone saved on the PC without an administrator get no internet, no home network, and neither do Windows' own script tools, such as PowerShell, curl and certutil. Windows itself, services and what an administrator starts with the Windows prompt go on. Off on every PC until you turn it on, and it needs filter version 0.5.2.
+- The page of a PC lists the programs that were kept offline. One click allows a program that its maker signed, for example Discord. Windows checks the signature, and nobody can put another file in its place while it runs.
+- What stops: `ping` for every program, Discord, Spotify, OneDrive, some games and launchers when they are installed in a personal folder, Store apps that do not come with Windows, and Minecraft: Java Edition on servers. The first connection of a program that was never used before can fail once. A program you allowed in a personal folder goes online about 2 to 4 seconds after each start.
+- While the switch is on, Chrome, Edge, Brave, Vivaldi and Opera cannot be steered by another program, and their extensions cannot use helper programs that no administrator installed.
+- **The filter looks at the very file that runs**, not at a path. Before, a program could be taken for another one by the name of its folder. This is also true for the programs that Full Internet Block lets people open, and for finding VPN and Tor programs.
+- A running program whose file cannot be opened or read for about 10 seconds is closed, unless an administrator installed it. Before, it was not looked at again.
+- When something else runs under the name of a program you allowed, that program stays offline until you change the settings, and Activity shows it.
+- **Removing 0.5.2 with an older setup program** leaves firewall rules behind that keep new programs offline. Start the newest setup program then: it finds what is left, asks, and removes it. An update that is undone removes these rules itself, and says so if that did not work.
+- **The Child preset** now turns on "Block unknown calls" and the new switch. Both are in the form with what they cost, and can be switched off there. The other presets, and PCs that are already set up, do not change.
+- What it does not stop is listed in `docs/architecture.md`. The largest gap: code that a skilled person puts inside an allowed program.
+- **Tunnels without TCP or UDP are blocked.** The firewall now blocks every protocol to addresses that did not come from the filter's DNS server, for example GRE and IPsec's ESP, and DNS over QUIC (UDP 853). Ping and other UDP stay open, because games and calls need them. "Block unknown calls" now closes ping to unknown addresses too. "Work tools" opens ESP. README and `docs/architecture.md` say what stays open.
+- **An address closes 4 hours after it was last looked up or used**, instead of 24 hours. An open TCP connection keeps its address open however long it lasts; before, one of more than 24 hours could be cut. Programs are told to look a name up again after at most 1 hour. A permitted address is open for TCP, UDP and ping only.
+- **OpenVPN and WireGuard are recognised by what is inside the program**, like v2ray and Clash, so a copy without its name and signature is closed too. "Work tools" still allows them. A program that takes the place of a harmless one with the same size and time is looked at again.
+- **The firewall check compares each rule**, not only how many there are. A rule that was swapped for another, or one that someone else added among ours, is noticed within 15 seconds, put right and reported.
+- **Edge, Chrome and other browsers no longer ask whether an open site may "Access other apps and services on this device".** They asked when a part of the page was blocked. With "Work tools" on, or with web page checking, nothing changes. A site that needs a program on the PC, for example to sign something, works only with "Work tools" on.
+- **Setup is ready for typing when you come back to it**, for example after copying the code in the dashboard.
+- **An address closes at once when the name behind it is blocked.** Some names only lead to another one, such as a short link to a social network. When that other name was blocked later, the address stayed open for programs that connect to it directly.
+- **The hosts file is not emptied any more** when another program holds it at the moment the filter starts. The filter took the file for empty then, and wrote that back.
+
 ## 0.5.1 (2026-12-25)
 
 What was seen in a Windows 11 VM, and what was not, is in [PROOF.md](PROOF.md), runs O to Q. The rest is covered by unit tests and server tests.

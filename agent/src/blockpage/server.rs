@@ -20,6 +20,9 @@ use crate::update;
 const BLOCK_PAGE_HTML: &str = include_str!("page.html");
 const STATUS_PAGE_HTML: &str = include_str!("status.html");
 
+/// For how many minutes a site can be asked for. 0 is always. The same as OPEN_FOR in workers/src/policy.ts.
+const OPEN_FOR: [u32; 5] = [15, 60, 1440, 10080, 0];
+
 const MAX_REQUEST: usize = 64 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// Someone waits for the answer.
@@ -280,7 +283,7 @@ async fn status_facts(shared: &SharedConfig, pause: &PauseManager, server_answer
         "utc_offset_minutes": config.utc_offset_minutes,
         "off_hours": config.is_off_hours(Utc::now()),
         "hours": hours_facts(config),
-        "allowed_sites": config.whitelisted_domains.len(),
+        "allowed_sites": config.open_sites(shared.now()).len(),
     });
     if let (Some(facts), serde_json::Value::Object(more)) = (facts.as_object_mut(), more) {
         facts.extend(more);
@@ -336,7 +339,9 @@ async fn pause_facts(path: &str, shared: &SharedConfig, pause: &PauseManager) ->
     let active = pause.is_paused().await;
     // Any program can look a site up, so the answer tells nothing new. Null when it is not known.
     let site = path.split_once("?site=").map(|(_, site)| report::site_name(site)).filter(|site| !site.is_empty());
-    let blocked = site.and_then(|site| shared.is_blocked(&site)).map(|blocked| blocked && !active);
+    let blocked = site.as_ref().and_then(|site| shared.is_blocked(site)).map(|blocked| blocked && !active);
+    // Someone may ask for more time before it is over.
+    let open_until = site.and_then(|site| config.open_until(&site, shared.now()));
     let remaining = pause.remaining_seconds().await;
     serde_json::json!({
         "paused": active,
@@ -344,6 +349,7 @@ async fn pause_facts(path: &str, shared: &SharedConfig, pause: &PauseManager) ->
         "watch_only": config.watch_only,
         "ready": shared.is_blocked("example.com").is_some(),
         "full_block": config.full_block,
+        "only_installed": config.only_installed,
         "server_reached": shared.server_reached(),
         "inspecting": crate::inspect::is_active(),
         "device_id": config.device_id,
@@ -351,6 +357,7 @@ async fn pause_facts(path: &str, shared: &SharedConfig, pause: &PauseManager) ->
         "settings_received": !config.revision.is_empty(),
         "problems": shared.problems(),
         "blocked": blocked,
+        "open_until": open_until,
         "refused_reports": crate::logging::logger().map(|logger| logger.refused_reports()).unwrap_or_default(),
         "max_pause_minutes": if config.pin_hash.is_some() && pin::check_permission(config, "pause") {
             config.max_pause_minutes
@@ -380,6 +387,8 @@ async fn handle_request_unblock(request: &str, config: &FilterConfig) -> String 
         domain: String,
         #[serde(default)]
         reason: String,
+        /// Missing from a browser extension before 0.5.2.
+        minutes: Option<u32>,
     }
 
     let body = extract_body(request);
@@ -388,6 +397,10 @@ async fn handle_request_unblock(request: &str, config: &FilterConfig) -> String 
         Err(_) => return json_response(400, r#"{"error":"invalid request"}"#),
     };
 
+    if req.minutes.is_some_and(|minutes| !OPEN_FOR.contains(&minutes)) {
+        return json_response(400, r#"{"error":"not one of the times"}"#);
+    }
+
     // People paste whole addresses, and the rest of one can say who someone is.
     let domain = report::site_name(&req.domain);
     if domain.is_empty() {
@@ -395,10 +408,13 @@ async fn handle_request_unblock(request: &str, config: &FilterConfig) -> String 
     }
 
     let url = format!("{}/api/devices/unblock-request", config.api_endpoint);
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "domain": domain,
         "reason": req.reason,
     });
+    if let Some(minutes) = req.minutes {
+        payload["minutes"] = minutes.into();
+    }
 
     match http_client().post(&url).bearer_auth(&config.device_token).json(&payload).send().await {
         Ok(resp) if resp.status().is_success() => {
@@ -734,6 +750,46 @@ mod tests {
         };
         let (reply, sent) = tokio::join!(handle_request_unblock(&request, &config), answer);
         assert!(reply.contains("submitted") && sent.contains(r#""domain":"news.example""#) && !sent.contains("avery"), "{sent}");
+        assert!(!sent.contains("minutes"), "an older extension says no time: {sent}");
+    }
+
+    #[tokio::test]
+    async fn a_site_can_be_asked_for_with_one_of_five_times_only() {
+        let (api_endpoint, mut asked) = crate::sync::fake_server("200 OK", "{}").await;
+        let config = FilterConfig { api_endpoint, ..FilterConfig::safe_defaults() };
+        let ask = |minutes: &str| format!("POST / HTTP/1.1\r\n\r\n{{\"domain\":\"news.example\",\"minutes\":{minutes}}}");
+        for minutes in OPEN_FOR {
+            assert!(handle_request_unblock(&ask(&minutes.to_string()), &config).await.contains("submitted"));
+            assert!(asked.try_recv().unwrap().contains(&format!(r#""minutes":{minutes}"#)));
+        }
+        for wrong in ["30", "-1", "61", "1.5", "\"60\"", "\"always\"", "99999999999"] {
+            assert!(handle_request_unblock(&ask(wrong), &config).await.starts_with("HTTP/1.1 400"), "{wrong}");
+        }
+        assert!(asked.try_recv().is_err(), "none of these reached the server");
+        for page in [BLOCK_PAGE_HTML, STATUS_PAGE_HTML] {
+            let offered: Vec<_> = page.split(r#"name="minutes" value=""#).skip(1).map(|rest| rest.split('"').next().unwrap()).collect();
+            assert_eq!(offered, OPEN_FOR.map(|minutes| minutes.to_string()));
+            assert!(page.contains(r#"value="60" checked"#));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_page_knows_a_site_is_open_for_a_time_and_does_not_name_it() {
+        let until = Utc::now() + chrono::Duration::hours(1);
+        let shared = SharedConfig::new(FilterConfig {
+            whitelisted_domains: vec!["school.example".into(), "hour.example".into()],
+            site_ends: vec![crate::config::SiteEnd { site: "hour.example".into(), until }],
+            ..FilterConfig::safe_defaults()
+        });
+        let pause = PauseManager::new();
+        let ask = async |site: &str| pause_facts(&format!("?site={site}"), &shared, &pause).await["open_until"].clone();
+        assert_eq!(ask("www.hour.example").await, serde_json::json!(until));
+        assert!(ask("school.example").await.is_null() && ask("nothour.example").await.is_null());
+        let facts = status_facts(&shared, &pause, None).await;
+        assert!(facts["allowed_sites"] == 2 && !facts.to_string().contains("hour.example"));
+        shared.set_time(until);
+        assert!(ask("hour.example").await.is_null());
+        assert_eq!(status_facts(&shared, &pause, None).await["allowed_sites"], 1);
     }
 
     #[tokio::test]

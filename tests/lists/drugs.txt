@@ -1,0 +1,47 @@
+# Category: Drugs
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): Cannabis companies, websites and magazines
+# Date: 2026-12-24
+# Chosen: by hand, for being what the category is about; names without an address left out
+amercanex.com
+auroramj.com
+barbarycoastsf.org
+bhcclub.com
+blackcannabismagazine.com
+canamo.net
+cannabisculture.com
+cannabisscience.com
+canopygrowth.com
+crescolabs.com
+curaleaf.com
+dnagenetics.com
+eaze.com
+gtigrows.com
+hempest.com
+herb.co
+hightimes.com
+hiku.com
+kushco.com
+leafly.com
+leafsbysnoop.com
+massroots.com
+medmen.com
+merryjane.com
+mgmagazine.com
+mgretailer.com
+organigram.ca
+planet13holdings.com
+priceofweed.com
+privateerholdings.com
+sensiseeds.com
+sistersofcbd.com
+somaseeds.nl
+speedweed.com
+teessidecannabisclub.co.uk
+tgod.ca
+thegrasscompany.nl
+tikun-olam.org.il
+tilray.com
+trulieve.com
+weedmaps.com
+weedworldcandies.global
+williesreserve.com

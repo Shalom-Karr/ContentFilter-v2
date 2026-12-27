@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -5,7 +6,7 @@ use tracing::{error, info, warn};
 use windows::core::Error;
 use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 
-use super::engine::{Filter, WfpEngine};
+use super::engine::{Filter, Installed, WfpEngine, CONTENT_FILTER_SUBLAYER_KEY, PROGRAMS_SUBLAYER_KEY};
 use super::rules::{self, WfpAction, WfpRule};
 use crate::config::FilterConfig;
 use crate::dns::netcfg;
@@ -57,17 +58,20 @@ impl Options {
     }
 }
 
-/// Installs the rules unless exactly the expected set is already in place. Returns true if it had to.
-fn ensure_rules(expected: &mut usize, options: &Options) -> Result<bool, Error> {
+/// Installs the rules unless exactly those of `expected` are in place, unchanged and with no other among them.
+/// Returns true if it had to.
+fn ensure_rules(expected: &mut Installed, options: &Options) -> Result<bool, Error> {
     let engine = WfpEngine::open()?;
-    if *expected > 0 && engine.our_filters(true)?.len() == *expected {
+    if !expected.is_empty() && engine.our_filters(true)? == *expected {
         return Ok(false);
     }
     engine.transaction_begin()?;
     match replace_rules(&engine, options) {
-        Ok(count) => {
+        Ok(ids) => {
             engine.transaction_commit()?;
-            *expected = count;
+            // As Windows gives them back, and only ours: one that someone added just now is noticed the next time.
+            *expected = engine.our_filters(true)?;
+            expected.retain(|id, _| ids.contains(id));
             Ok(true)
         }
         Err(e) => {
@@ -77,17 +81,17 @@ fn ensure_rules(expected: &mut usize, options: &Options) -> Result<bool, Error> 
     }
 }
 
-fn replace_rules(engine: &WfpEngine, options: &Options) -> Result<usize, Error> {
+fn replace_rules(engine: &WfpEngine, options: &Options) -> Result<BTreeSet<u64>, Error> {
     engine.delete_filters(true)?;
     let _ = engine.add_sublayer();
-    let mut count = 0;
+    let mut ids = BTreeSet::new();
     for rule in options.rules() {
-        count += add_rule(engine, &rule)?;
+        ids.extend(add_rule(engine, &rule)?);
     }
-    Ok(count)
+    Ok(ids)
 }
 
-fn add_rule(engine: &WfpEngine, rule: &WfpRule) -> Result<usize, Error> {
+fn add_rule(engine: &WfpEngine, rule: &WfpRule) -> Result<Vec<u64>, Error> {
     let action = match rule.action {
         WfpAction::Block => FWP_ACTION_BLOCK,
         WfpAction::Permit => FWP_ACTION_PERMIT,
@@ -97,14 +101,14 @@ fn add_rule(engine: &WfpEngine, rule: &WfpRule) -> Result<usize, Error> {
         for path in &rule.apps {
             apps.push(engine.get_app_id(path)?);
         }
-        let mut count = 0;
+        let mut ids = Vec::new();
         for v6 in [false, true] {
             let nets: Vec<_> = rule.nets.iter().copied().filter(|(ip, _)| ip.is_ipv6() == v6).collect();
             // No address of this kind, which is not the same as every address.
             if nets.is_empty() && !rule.nets.is_empty() {
                 continue;
             }
-            engine.add_filter(&Filter {
+            ids.push(engine.add_filter(&Filter {
                 name: &format!("{}{}", rule.description, if v6 { " [v6]" } else { "" }),
                 action,
                 weight: rule.weight,
@@ -113,13 +117,12 @@ fn add_rule(engine: &WfpEngine, rule: &WfpRule) -> Result<usize, Error> {
                 nets: &nets,
                 ports: &rule.ports,
                 local_ports: &rule.icmp_types,
-                protocol: rule.protocol.iana_number(),
+                protocols: rule.protocol.iana_number().as_slice(),
                 apps: &apps,
                 persistent: rule.persistent,
-            })?;
-            count += 1;
+            })?);
         }
-        Ok(count)
+        Ok(ids)
     })();
     for blob in apps {
         unsafe { WfpEngine::free_app_id(blob) };
@@ -127,17 +130,26 @@ fn add_rule(engine: &WfpEngine, rule: &WfpRule) -> Result<usize, Error> {
     result
 }
 
+/// Whether some of our rules are there. Setup asks this when no filter is installed.
+pub fn has_rules() -> bool {
+    let find = |engine: WfpEngine| {
+        let mut found = [CONTENT_FILTER_SUBLAYER_KEY, PROGRAMS_SUBLAYER_KEY].into_iter().flat_map(|key| [(key, true), (key, false)]);
+        found.any(|(key, persistent)| engine.filters_in(key, persistent).is_ok_and(|rules| !rules.is_empty()))
+    };
+    WfpEngine::open().is_ok_and(find)
+}
+
 /// Used by uninstall, after the service has stopped. Returns true if nothing of ours is left.
 pub fn cleanup() -> bool {
     let Ok(engine) = WfpEngine::open() else { return false };
     let removed = [true, false].map(|persistent| engine.delete_filters(persistent).is_ok()) == [true, true];
-    let _ = engine.delete_sublayer();
-    removed
+    let _ = engine.delete_sublayer(CONTENT_FILTER_SUBLAYER_KEY);
+    super::programs::remove().is_ok() && removed
 }
 
 pub async fn run(shared: &SharedConfig, pause: &PauseManager, shutdown: &mut tokio::sync::watch::Receiver<bool>) {
     let mut config = shared.subscribe();
-    let mut expected = 0;
+    let mut expected = Installed::new();
     let mut options = Options::default();
     let mut pause_changed = pause.subscribe();
     let mut interval = tokio::time::interval(VERIFY_INTERVAL);
@@ -150,7 +162,7 @@ pub async fn run(shared: &SharedConfig, pause: &PauseManager, shutdown: &mut tok
                 if wanted.watch_only {
                     super::set_unprotected(true);
                     super::gate::open_wide();
-                    expected = 0;
+                    expected.clear();
                     let removed = remove_rules();
                     shared.set_problem(Problem::Firewall, removed.is_err());
                     match removed {
@@ -163,27 +175,25 @@ pub async fn run(shared: &SharedConfig, pause: &PauseManager, shutdown: &mut tok
                 let wanted_options = Options::new(&wanted, pause.is_paused().await);
                 if options != wanted_options {
                     options = wanted_options;
-                    expected = 0;
+                    expected.clear();
                 }
                 // First, so that open calls survive a restart: the rules below replace the permits that `gate::save` left.
                 let permits_ready = super::gate::ensure(options.full_block);
-                let first = expected == 0;
+                let first = expected.is_empty();
                 match ensure_rules(&mut expected, &options) {
-                    Ok(true) if first => info!(count = expected, "Firewall rules installed"),
+                    Ok(true) if first => info!(count = expected.len(), "Firewall rules installed"),
                     Ok(true) => {
                         warn!("Firewall rules had been changed, reinstalled");
-                        if let Some(logger) = crate::logging::logger() {
-                            logger.log_bypass_attempt("firewall_changed", "rules reinstalled", true);
-                        }
+                        super::report_change("rules reinstalled");
                     }
                     Ok(false) => {}
                     Err(e) => {
                         error!(%e, "Firewall rules are not in place, will retry");
-                        expected = 0;
+                        expected.clear();
                     }
                 }
-                shared.set_problem(Problem::Firewall, !permits_ready || expected == 0);
-                if permits_ready && expected > 0 {
+                shared.set_problem(Problem::Firewall, !permits_ready || expected.is_empty());
+                if permits_ready && !expected.is_empty() {
                     super::set_unprotected(false);
                 }
             }

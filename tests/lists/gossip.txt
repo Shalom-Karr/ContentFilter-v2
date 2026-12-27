@@ -1,0 +1,50 @@
+# Category: Gossip
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): Celebrity magazines, American entertainment news websites
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+8days.sg
+actustar.com
+caras.com.br
+caras.perfil.com
+celebrity-bulletin.co.uk
+celebuzz.com
+chimagazine.it
+closermag.co.uk
+diezminutos.es
+dlisted.com
+encomium.ng
+filmfare.com
+freizeitrevue.de
+gala.fr
+gawker.com
+gente.com.ar
+goldderby.com
+gossipcenter.com
+heatworld.com
+hellomagazine.com
+hitfix.com
+hollywood.com
+hymy.fi
+iconmagazine.co.uk
+katso.fi
+myweekly.co.uk
+nationalenquirer.com
+newidea.com.au
+novagente.pt
+nuyou.com.sg
+ok.co.uk
+people.com
+popbase.tv
+popcravenews.com
+pronto.es
+seiska.fi
+sohh.com
+stardust.co.in
+starmagazine.com
+theybf.com
+tigerbeat.com
+tribute.ca
+usmagazine.com
+womanmagazine.co.uk
+xclusive.ie
+you.co.za

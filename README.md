@@ -9,7 +9,7 @@ Multi-layer Windows content filter with DNS blocking, WFP network filtering (IPv
 
 > **Beta testing.** The filter is still being tested. It can miss sites or block wrong ones, and it was tested on Windows 11 only. Do not rely on it alone.
 >
-> **The filtering categories are a demo for now.** The category lists (Adult, Gambling, Social media and the rest) come from public sources and are there to show how the filter works. They miss many sites, and they block or label some sites wrongly. In an outside test of v0.4.0, the gambling list matched only 8 of 37 licensed New Jersey gambling sites, and Google Analytics was listed as adult and as gambling. Do not rely on the categories to protect anyone yet, and do not judge a person by a category in the log. Better lists come later. Sites you block or allow yourself do not depend on these lists.
+> **The filtering categories are still a demo.** The category lists come from public sources and miss many sites. Measured on 2026-12-24 for the lists of 0.5.2: Gambling matched 23 of 34 licensed New Jersey sites and 63 of 82 in Ontario, but only half of the illegal ones that Switzerland blocks. Adult matched 76 of 83 known sites, Dating 53 of 88, Social media 42 of 73, Drugs 6 of 43 and Violence 7 of 30. All numbers are in [PROOF.md](PROOF.md). The lists also label some sites wrongly. Do not rely on the categories to protect anyone, and do not judge a person by a category in the log. Sites you block or allow yourself do not depend on these lists.
 
 ---
 
@@ -31,24 +31,29 @@ https://github.com/user-attachments/assets/478d58ba-b7c2-4224-b575-38cc358abcfb
 
 ## Features
 
-Not tried on a PC yet: "Work tools", "Block unknown calls", a real printer during Full Internet Block, and Windows 10. [PROOF.md](PROOF.md) says what was.
+Not tried on a PC yet: "Work tools", "Block unknown calls", "Only installed programs can go online", a real printer during Full Internet Block, and Windows 10. [PROOF.md](PROOF.md) says what was.
 
 - **DNS Filtering** — Local resolver on 127.0.0.1:53 and [::1]:53, enforced on every connected network, with category-based blocklists (a demo for now, see above); pause-aware (bypasses blocklist during PIN pause)
-- **WFP Network Blocking** — IPv4 AND IPv6 filters blocking VPN, Tor, known DoH servers, DoT, SSH tunnels, SOCKS, HTTP/Squid proxies, Cloudflare WARP
+- **WFP Network Blocking** — IPv4 and IPv6. Programs reach only addresses that the filter's DNS server gave out for an allowed site: this covers TCP, QUIC, and tunnel protocols such as GRE and IPsec's ESP. The usual ports of VPNs, Tor, SSH, encrypted DNS and proxies are blocked everywhere
+  - **What stays open unless you switch it off:** other UDP to any address, because calls and games need it, so a VPN on an unusual UDP port works unless its program is recognised; and ping, which can carry a slow tunnel. "Block unknown calls" closes both
+  - **What always stays open:** a proxy or VPN server on another device in the house, on a port that is not blocked; and a virtual machine with a bridged network card. Setting up such a machine needs an administrator, so give the person being filtered a standard account
+- **Only Installed Programs Go Online** — Off by default, on in the Child preset. Programs that someone saved on the PC without an administrator, and script tools such as PowerShell and curl, get no internet, no home network and no ping. The manager sees which programs were refused and can allow one by its maker's checked signature. Discord, Spotify, OneDrive and many game launchers install into a personal folder, so they stop until allowed
+  - **What it does not stop:** code that someone puts inside an allowed program, pages in an allowed browser, and slow tunnels through DNS names while every site opens. The full list is in [docs/architecture.md](docs/architecture.md#only-installed-programs-can-go-online)
 - **Browser Policy Enforcement** — Registry policies disable built-in DoH in Chrome, Edge, Firefox, Brave, Vivaldi, Opera, and Zen; put back when they change
 - **Process Monitoring** — Closes VPN, Tor and proxy programs, and the apps blocked in the dashboard, within seconds. Recognises them by file name, the original name inside the file, the company that signed them, install folder, or for some what is inside the file, so renaming is not enough
 - **Proxy Lock & Hosts Guard** — Windows ignores each user's own proxy settings, managed browsers cannot be given another proxy, and changes to the hosts file are reverted within seconds
 - **Block Page + PIN API** — Branded block page at `filter.shalomkarr.com` with PIN verification, temporary pause, and unblock request endpoints on 127.0.0.1:80
 - **TLS Block Page** — Self-signed CA with per-domain certificate generation; HTTPS-only blocked sites show a block page on 127.0.0.1:443 instead of "connection refused"
-- **PIN System** — Admin-set device PIN for temporary pause (DNS only — WFP security rules stay active); configurable max duration and permissions
+- **PIN System** — Admin-set device PIN for temporary pause: every site opens, only the firewall's blocked ports and protocols stay blocked; configurable max duration and permissions
 - **Tamper-Resistant Watchdog** — A second service. Each of the two starts the other again when it stops, and replaces it after a minute without a sign of life. The watchdog also puts back a changed agent program
 - **Protected Config** — in a folder only SYSTEM can open, and encrypted by Windows (DPAPI)
 - **Config Hot-Reload** — Config changes from dashboard usually take effect within 30 seconds without service restart; watch-channel broadcasts to all subsystems
 - **Three Modes** — Each PC opens only the sites on your list, only the kinds of sites you allow (a site on no list is blocked), or everything except what you block
 - **Watch-Only Mode** — Off by default. One switch per PC in the dashboard, for the manager only. Blocks nothing and lists what would have been blocked; the dashboard, status page and tray say the PC is not protected. Ends by itself after 10 minutes without our server
-- **Full Internet Block** — One switch per PC. The firewall blocks every program and protocol, over IPv4 and IPv6; only the filter itself reaches its server and updates. Printing over WiFi and the local network goes on. People can open only the programs on the manager's list, such as Word and Excel; others close about 2 seconds after they are opened. With an empty list no program is closed
+- **Full Internet Block** — One switch per PC. The firewall blocks every program and protocol on this PC, over IPv4 and IPv6, but not a virtual machine with a bridged network card; only the filter itself reaches its server and updates. Printing over WiFi and the local network goes on. People can open only the programs on the manager's list, such as Word and Excel; others close about 2 seconds after they are opened. With an empty list no program is closed
 - **Report a Problem** — On the block page, status page and tray. Kept on the PC until the internet is back. Email and street addresses, phone numbers and names used on the PC are removed before sending; other names the person types are not recognised
-- **Presets** — Child opens only a list of learning sites. Teen opens eight kinds of sites and blocks unknown ones. Adult opens everything except unsafe kinds. Work also blocks social media, videos, music and games. Every setting is shown before it is saved and can be changed
+- **Open a Site for a Time** — Whoever uses the PC asks for a site for 15 minutes, 1 hour, 1 day, 1 week or always. The manager approves that or another time, and the site closes by itself, also offline (next version, not tried on a PC yet)
+- **Presets** — Child opens only a list of learning sites, blocks unknown calls and lets only installed programs go online. Teen opens eight kinds of sites and blocks unknown ones. Adult opens everything except unsafe kinds. Work also blocks social media, videos, music and games. Every setting is shown before it is saved and can be changed
 - **Safe Search** — On by default for Google, Bing, DuckDuckGo, Brave Search, Yandex and YouTube (moderate), enforced through DNS
 - **Set Hours** — Days and times when nothing opens, or only the sites on your list. So "only these five sites" works all day or, for example, from 4 to 6 PM. Windows Update, Defender's updates and the clock keep working. Uses the manager's time zone, not the PC's
 - **Blocked Apps** — Programs named in the dashboard are closed whenever they are opened, without a restart

@@ -32,11 +32,34 @@ export interface Schedule {
   opens?: typeof OPENS[number];
 }
 
+/** For how many minutes a site can be asked for and opened. 0 is always. The same in agent/src/blockpage/server.rs and dashboard/app.js. */
+export const OPEN_FOR = new Map<unknown, string>([[15, '15 minutes'], [60, '1 hour'], [1440, '1 day'], [10080, '1 week'], [0, 'always']]);
+/** True in SQL for an approval that is not over. */
+export const STILL_OPEN = "status = 'approved' AND (open_until IS NULL OR datetime(open_until) > datetime('now'))";
+
+/** The sites open on request. A site that was approved more than once is here with the approval that lasts longest. */
+export const openedSites = (env: Env, deviceId: string) => queryAll<{ id: string; domain: string; open_until: string | null }>(
+  env.DB,
+  `SELECT id, domain, open_until FROM (
+     SELECT id, domain, open_until, ROW_NUMBER() OVER (PARTITION BY domain ORDER BY open_until IS NULL DESC, open_until DESC, id) AS place
+     FROM unblock_requests WHERE device_id = ? AND ${STILL_OPEN}
+   ) WHERE place = 1 ORDER BY domain`,
+  [deviceId]
+);
+
+/** A program that may go online from a folder the person can change. Must match OnlineProgram in agent/src/config/mod.rs. */
+export interface OnlineProgram {
+  program: string;
+  publisher: string;
+}
+
 export interface DevicePolicy {
   categories: string[];
   allowed_categories: string[];
   mode: Mode;
   whitelisted_domains: string[];
+  /** Which of these close again, and when. A filter before 0.5.2 does not read this: for it the site leaves the list. */
+  site_ends: { site: string; until: string }[];
   blacklisted_domains: string[];
   blocked_apps: string[];
   whitelist_only: boolean;
@@ -46,6 +69,8 @@ export interface DevicePolicy {
   safe_search: boolean;
   allow_work_tools: boolean;
   strict_udp: boolean;
+  only_installed: boolean;
+  online_programs: OnlineProgram[];
   update_requested: string | null;
   inspect_https: boolean;
   blocked_pages: string[];
@@ -127,6 +152,24 @@ export function fullBlockProblem(settings: Record<string, unknown>, watching: bo
   return names.length > MOST_PROGRAMS ? `The list can hold ${MOST_PROGRAMS} programs.` : null;
 }
 
+const isOnlineProgram = (p: any): p is OnlineProgram =>
+  typeof p?.program === 'string' && /^[^\\/:*?"<>|\x00-\x1f]{1,100}$/.test(p.program) && typeof p.publisher === 'string' && /^[^\x00-\x1f]{1,200}$/.test(p.publisher);
+
+/** The list in one spelling, each program once. The PC compares both parts exactly. */
+function onlinePrograms(value: unknown): OnlineProgram[] {
+  const found = (Array.isArray(value) ? value : []).filter(isOnlineProgram).map(p => ({ program: p.program.toLowerCase(), publisher: p.publisher }));
+  return found.filter((p, i) => found.findIndex(other => other.program === p.program && other.publisher === p.publisher) === i);
+}
+
+/** Why the choice of programs that go online cannot be saved like this, or null. */
+export function onlineProblem(settings: Record<string, unknown>): string | null {
+  if (settings.only_installed !== undefined && typeof settings.only_installed !== 'boolean') return 'Only installed programs can go online: this is either on or off.';
+  const list = settings.online_programs;
+  if (list === undefined) return null;
+  if (!Array.isArray(list) || !list.every(isOnlineProgram)) return 'A program is allowed online by its name and its maker.';
+  return list.length > MOST_PROGRAMS ? `The list can hold ${MOST_PROGRAMS} programs.` : null;
+}
+
 const isFileName = (name: string): boolean => /^[^\\/:*?"<>|\x00-\x1f]{1,100}\.exe$/.test(name);
 
 export function normalizeDomain(input: string): string {
@@ -173,18 +216,15 @@ export function lockedCategories(account: Account): string[] {
 export async function buildPolicy(env: Env, device: Device): Promise<{ revision: string; policy: DevicePolicy; pause: PauseCommand | null; pauseAskedAt: string | null }> {
   const settings = JSON.parse(device.settings || '{}') as Record<string, unknown>;
 
-  const approved = await queryAll<{ domain: string }>(
-    env.DB,
-    "SELECT DISTINCT domain FROM unblock_requests WHERE device_id = ? AND status = 'approved' ORDER BY domain",
-    [device.id]
-  );
-  const allow = [...strings(settings.whitelisted_domains), ...approved.map(a => a.domain)];
+  const approved = await openedSites(env, device.id);
+  const listed = strings(settings.whitelisted_domains).map(normalizeDomain);
 
   const policy: DevicePolicy = {
     categories: categoriesOf(settings),
     allowed_categories: allowedCategoriesOf(settings),
     mode: modeOf(settings),
-    whitelisted_domains: [...new Set(allow.map(normalizeDomain).filter(isOneSite))],
+    whitelisted_domains: [...new Set([...listed, ...approved.map(a => normalizeDomain(a.domain))].filter(isOneSite))],
+    site_ends: approved.flatMap(a => a.open_until && !listed.includes(a.domain) ? [{ site: a.domain, until: a.open_until }] : []),
     blacklisted_domains: [...new Set(strings(settings.blacklisted_domains).map(normalizeDomain).filter(Boolean))],
     blocked_apps: [...new Set(strings(settings.blocked_apps).map(appName).filter(Boolean))],
     // For a filter that does not know modes: too strict is better than open.
@@ -195,6 +235,8 @@ export async function buildPolicy(env: Env, device: Device): Promise<{ revision:
     safe_search: settings.safe_search !== false,
     allow_work_tools: settings.allow_work_tools === true,
     strict_udp: settings.strict_udp === true,
+    only_installed: settings.only_installed === true,
+    online_programs: onlinePrograms(settings.online_programs),
     update_requested: typeof settings.update_requested === 'string' ? settings.update_requested : null,
     inspect_https: settings.inspect_https === true,
     blocked_pages: [...new Set(strings(settings.blocked_pages).map(normalizePage).filter(Boolean))],

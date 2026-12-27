@@ -33,6 +33,14 @@
   label { display:block; flex:1; min-width:0; margin-bottom:12px; }
   input, select, textarea { display:block; width:100%; height:44px; margin-top:4px; padding:0 12px; font:inherit; color:inherit; background:var(--bg); border:1px solid var(--border); border-radius:8px; }
   textarea { height:auto; padding:8px 12px; resize:vertical; }
+  .times { border: 0; margin-bottom:12px; }
+  .times div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .times label { flex: 1 0 auto; position: relative; margin: 0; font-size: 14px; cursor: pointer; }
+  .times input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .times span { display: flex; align-items: center; justify-content: center; min-width: 60px; min-height: 44px; padding: 0 6px; border: 1px solid var(--border); border-radius: 8px; }
+  .times :checked + span { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--tint); color: var(--accent); font-weight: 600; }
+  .times :focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (max-width: 520px) { .times label { flex-basis: 30%; } }
   .main { width:100%; min-height:44px; font:inherit; font-weight:600; color:var(--on); background:var(--accent); border:0; border-radius:8px; cursor:pointer; }
   header .main { margin-top:12px; }
   .panel .hint + .main { margin-top:12px; }
@@ -77,6 +85,7 @@
     <div class="panel" id="ask-panel" hidden>
       <form id="ask">
         <label>Site<input id="ask-site" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="example.com" required></label>
+        <fieldset class="times" id="times"><legend>For how long?</legend><div><label><input type="radio" name="minutes" value="15"><span>15 minutes</span></label><label><input type="radio" name="minutes" value="60" checked><span>1 hour</span></label><label><input type="radio" name="minutes" value="1440"><span>1 day</span></label><label><input type="radio" name="minutes" value="10080"><span>1 week</span></label><label><input type="radio" name="minutes" value="0"><span>Always</span></label></div></fieldset>
         <button class="main">Send request</button>
       </form>
       <p id="ask-said" class="said" role="status"></p>
@@ -122,6 +131,7 @@
 
     <dl>
       <div><dt>Blocked</dt><dd id="blocked">-</dd></div>
+      <div id="programs-row" hidden><dt>Programs</dt><dd>Only installed programs go online. The person who manages this PC can allow others.</dd></div>
       <div id="hours-row" hidden><dt>Set hours</dt><dd id="hours"></dd></div>
       <div><dt>Web page checking</dt><dd id="inspecting">-</dd></div>
       <div><dt>Last talked to the dashboard</dt><dd id="contact">-</dd></div>
@@ -156,6 +166,7 @@
     firewall: 'The firewall rules are not in place, so some programs may get around the filter. The filter keeps trying.',
     lists: 'Some lists of blocked sites are missing. The filter downloads them again by itself.',
     lists_unreadable: 'Some lists of blocked sites on this PC cannot be read.',
+    programs: 'The rules that keep programs offline are not in place. The filter keeps trying.',
     pages: 'Web pages are not checked, only the names of sites.',
     settings_not_saved: 'The newest settings are in use, but could not be saved. The filter keeps trying.'
   };
@@ -238,6 +249,7 @@
     lines('hours', 'span', (s.schedules || []).map(function(h) {
       return hoursText(h, zone) + (h.opens === 'list' || h.opens !== 'nothing' && s.mode === 'all' ? ': only allowed sites open' : ': nothing opens');
     }));
+    show('programs-row', s.only_installed && !s.watch_only);
     show('hours-row', (s.schedules || []).length);
     say('inspecting', s.inspecting ? 'On' : 'Off');
     show('inspect-note', s.inspecting);
@@ -311,18 +323,19 @@
   };
   get('ask').onsubmit = function(event) {
     event.preventDefault();
-    var site = get('ask-site').value.trim();
+    var site = get('ask-site').value.trim(), time = get('times').querySelector(':checked');
     say('ask-said', '');
     // Nobody can answer a request for a site that is open. During a pause it is not known.
     var check = latest.paused || latest.watch_only ? Promise.resolve({})
       : fetch('/api/pause-status?site=' + encodeURIComponent(site)).then(function(r) { return r.json(); });
     busy(this.querySelector('button'), check.then(function(s) {
-      if (s.blocked === false) return 'The filter does not block this site. If it does not open or looks wrong, use "Report a problem".';
-      return post('/api/request-unblock', { domain: site, reason: 'Asked for in the filter window' }).then(function(r) {
+      // More time can be asked for before a site closes again.
+      if (s.blocked === false && !s.open_until) return 'The filter does not block this site. If it does not open or looks wrong, use "Report a problem".';
+      return post('/api/request-unblock', { domain: site, reason: 'Asked for in the filter window', minutes: Number(time.value) }).then(function(r) {
         if (r.status === 400) return 'Write the name of a site, such as example.com.';
         if (!r.ok) throw new Error();
         get('ask-site').value = '';
-        return 'Request sent. The site opens once the person who manages this PC says yes.';
+        return 'Request sent: ' + time.nextSibling.textContent.toLowerCase() + '. The site opens once the person who manages this PC says yes. They can choose another time.';
       });
     }).catch(function() {
       return 'The request could not be sent. Check the internet connection and try again later.';

@@ -51,9 +51,13 @@ test('only a site showing the block page can be asked for', async () => {
   const { elements, requests } = load('popup.js', { tab: blockedTab });
   await settle();
   assert.strictEqual(elements.unblockBtn.disabled, false);
+  assert.strictEqual(elements.howLongRow.hidden, false);
+  assert.match(source('popup.html'), /<option value="60" selected>1 hour</);
+  elements.howLong.value = '1440';
   await elements.unblockBtn.click();
   assert.strictEqual(requests.at(-1).url, 'http://127.0.0.1/api/request-unblock');
   assert.strictEqual(requests.at(-1).body.domain, 'bet.example');
+  assert.strictEqual(requests.at(-1).body.minutes, 1440);
 
   for (const tab of [{ url: 'https://news.example/', title: 'News' }, { url: 'chrome://newtab/', title: blockPageTitle }, {}]) {
     const other = load('popup.js', { tab });

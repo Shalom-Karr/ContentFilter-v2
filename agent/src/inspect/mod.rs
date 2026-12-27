@@ -28,7 +28,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio::sync::watch;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info};
 
 use crate::blockpage::tls::{self, CaAuthority};
 use crate::config::FilterConfig;
@@ -36,18 +36,16 @@ use crate::dns::{blocklist, matcher, normalize_domain};
 use crate::pause::PauseManager;
 use crate::shared_config::SharedConfig;
 
-pub use browsers::cleanup;
+pub use browsers::{cleanup, has_left_policies, keep_scripts_out_of_browsers, keep_sites_off_this_pc, remove_left_policies};
 use recent::Recent;
 
 pub const PROXY_ADDR: &str = "127.0.0.1:17443";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const CHECK_INTERVAL: Duration = Duration::from_secs(10);
-const LIST_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Sites whose certificate is kept, and sites recorded in watch-only mode.
 const REMEMBERED: usize = 1000;
 const LISTS_DIR: &str = r"C:\ProgramData\ContentFilter\blocklists";
 pub const BANKS: &str = "banks.txt";
-pub const BANKS_URL: &str = "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/bank/domains";
 /// Never read, on top of the downloaded list of banks. Whole endings such as `gov` count too.
 const PRIVATE_SITES: [&str; 45] = [
     "gov", "mil", "bank", "health", "nhs.uk", "paypal.com", "venmo.com", "stripe.com", "intuit.com", "plaid.com",
@@ -174,26 +172,15 @@ fn decode_path(path: &str) -> String {
     out
 }
 
-/// The list of banks, refreshed daily. None until there is one: without it nothing may be inspected.
+/// The list of banks from our signed channel. None until there is one: without it nothing may be inspected.
 async fn bank_list() -> Option<Vec<String>> {
-    let path = &Path::new(LISTS_DIR).join(BANKS);
-    if crate::lists::refresh(Path::new(LISTS_DIR), &[BANKS], false).await.is_some() {
-        return blocklist::parse_domain_file(path).ok().filter(|banks| !banks.is_empty());
-    }
-    let age = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok());
-    if age.is_none_or(|age| age > LIST_MAX_AGE) {
-        let download = async { crate::dns::download_client(Duration::from_secs(20)).get(BANKS_URL).send().await?.error_for_status()?.text().await };
-        match download.await {
-            Ok(text) if text.lines().count() > 1000 => {
-                if let Err(e) = std::fs::write(path, text) {
-                    warn!("Could not save the list of banks: {e}");
-                }
-            }
-            Ok(_) => warn!("The downloaded list of banks looks wrong, not using it"),
-            Err(e) => warn!("Could not download the list of banks: {e}"),
-        }
-    }
-    blocklist::parse_domain_file(path).ok().filter(|banks| !banks.is_empty())
+    let folder = Path::new(LISTS_DIR);
+    crate::lists::refresh(folder, &[BANKS], false).await;
+    banks_in(folder)
+}
+
+fn banks_in(folder: &Path) -> Option<Vec<String>> {
+    blocklist::parse_domain_file(&folder.join(BANKS)).ok().filter(|banks| !banks.is_empty())
 }
 
 pub async fn run(shared: Arc<SharedConfig>, pause: Arc<PauseManager>, shutdown_rx: &mut watch::Receiver<bool>) {
@@ -232,6 +219,8 @@ async fn follow_settings(shared: &SharedConfig, pause: &PauseManager) {
                 }
                 if inspector.is_some() {
                     browsers::use_proxy();
+                    // Our proxy has an address of this PC too.
+                    browsers::keep_sites_off_this_pc(false);
                     if !ACTIVE.swap(true, Ordering::Relaxed) {
                         info!("Inspecting web pages in managed browsers");
                     }
@@ -243,6 +232,8 @@ async fn follow_settings(shared: &SharedConfig, pause: &PauseManager) {
                     inspector.pass_everything();
                 }
                 browsers::lock_proxy();
+                // At work a site may need a program on this PC, for example to sign something. The browser asks there.
+                browsers::keep_sites_off_this_pc(!config.allow_work_tools);
                 if ACTIVE.swap(false, Ordering::Relaxed) {
                     info!("Web page inspection is off");
                 }

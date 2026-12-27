@@ -211,6 +211,7 @@ h5.cat-wide{margin-top:.5rem;font-size:.875rem;font-weight:600}
 .domain-list{display:flex;flex-direction:column;gap:.375rem}
 .domain-row{display:flex;align-items:center;gap:.5rem;padding:.375rem .5rem;background:var(--bg);border-radius:var(--radius);font-size:.8125rem}
 .domain-row .domain{flex:1;font-family:monospace}
+.domain-row .note{display:block;color:var(--text-muted)}
 .domain-add{display:flex;gap:.5rem;margin-top:.5rem}
 .domain-add input{flex:1}
 
@@ -385,7 +386,17 @@ th.number,td.number{text-align:right}
   .stack-table tr:not(.loading-row) td{padding:0;border:0;min-width:0}
   .stack-table td:nth-child(4){flex-basis:100%;overflow-wrap:anywhere}
   .stack-table td:empty{display:none}
+  .requests td:last-child:has(.answer),.requests td:has(.badge){flex-basis:100%}
+  .answer select.form-input{flex:1}
 }
+
+/* Requests to open a site */
+.answer{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+.answer select.form-input{width:auto;min-width:8rem;min-height:44px}
+.answer .btn{min-height:44px}
+.requests td{overflow-wrap:anywhere}
+.requests td:nth-child(2){min-width:11rem}
+.requests td small{display:block;margin-top:.25rem;color:var(--text-muted)}
 
 /* One PC in tabs */
 #all-pcs{margin-bottom:.75rem}

@@ -1,0 +1,56 @@
+# Category: Sports
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): American sport websites, Association football websites, Baseball websites
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+90min.com
+actionnetwork.com
+aroundtherings.com
+as.com
+athletique.com
+badjocks.com
+barstoolsports.com
+baseball-almanac.com
+baseballprospectus.com
+bbref.com
+besoccer.com
+bigsoccer.com
+bigteams.com
+cyclingnews.com
+dcrainmaker.com
+defector.com
+fangraphs.com
+fieldlevel.com
+filgoal.com
+footballfanscensus.com
+hudl.com
+iffhs.com
+insidethegames.biz
+justwomenssports.com
+kingfut.com
+kissingsuzykolber.com
+letsrun.com
+maxpreps.com
+mlb.mlb.com
+myfootballclub.co.uk
+mylocalpitch.com
+myoldmansaid.com
+outkick.com
+punditarena.com
+retrosheet.org
+rsssf.org
+sbnation.com
+scout.com
+socceramerica.com
+soxaholix.com
+sportbible.com
+sports-reference.com
+sports.yahoo.com
+stadiumdb.com
+survivinggrady.com
+texags.com
+theathletic.com
+thebiglead.com
+theclassical.org
+topdrawersoccer.com
+transfermarkt.co.uk
+wissports.net

@@ -1,0 +1,45 @@
+# Category: Jobs
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): Employment websites, Freelance marketplace websites
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+99designs.com
+adzuna.co.uk
+adzuna.fr
+aftercollege.com
+airtasker.com
+askfortask.com
+careerarc.com
+careerbuilder.com
+careerstructure.com
+cv-library.co.uk
+designclue.co
+designcrowd.com
+dice.com
+entelo.com
+fieldnation.com
+fiverr.com
+freelancer.com
+glassdoor.com
+goto.jobs
+indeed.com
+jobberman.com
+jobindex.dk
+jobstreet.com
+magnet.me
+mygwork.com
+mynavi.jp
+projects.co.id
+rozee.pk
+scripted.com
+seek.com.au
+shiftgig.com
+simplyhired.com
+snagajob.com
+theapolis.de
+theladders.com
+themuse.com
+thumbtack.com
+toptal.com
+upwork.com
+wahm.com
+wayup.com

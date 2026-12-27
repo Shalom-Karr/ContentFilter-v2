@@ -2,6 +2,7 @@
 const EVENT_NAMES = {
   blocked: 'Site blocked', allowed: 'Site allowed', app_blocked: 'Program closed',
   would_block: 'Would be blocked', would_block_app: 'Program would be closed',
+  program_swapped: 'Another program took the place of an allowed one', program_refused: 'Program kept offline', would_block_net: 'Program would be kept offline',
   full_block_on: 'Full Internet Block turned on', full_block_off: 'Full Internet Block turned off',
   watch_only_on: 'Watch-only turned on', watch_only_off: 'Watch-only turned off',
   pause: 'Filter paused', resume: 'Filter resumed', policy_applied: 'Settings received',

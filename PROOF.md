@@ -295,6 +295,132 @@ Windows 11 VM, signatures 1.467.152.0, mostly test builds with the test key and 
 
 Not shown: a power-off while files are being replaced (only a Windows crash), and an uninstall in which the filter comes back and stays.
 
+### Run R: 0.5.2 before publishing (2026-12-26 and 27)
+
+Windows 11 VM, test builds with the test key and a local test server. The programs' last change was a fix found in this run (V90). Unless it says "last build", a result is from the build before that fix.
+
+- **Install and update** (last build): a new install of 0.5.2 and the update from it to a newer test version worked, and the PC kept its place on the dashboard.
+- **"Only installed programs can go online":**
+  - An unapproved program got no TCP, UDP or ping, no home network and no other program on the PC. With the switch off everything was open.
+  - An allowed program got online about 2 to 4 seconds after each start, also 30 seconds, 2 minutes and 5 minutes after a restart. In five series it was online in 28 of 30, 28 of 30, 48 of 50, 58 of 60 and 10 of 10 tries.
+  - After a change of the settings an allowed program got online again.
+  - A second program with the same name in other letters, in a folder that tells them apart, was refused and reported (V88).
+  - Edge, Chrome 159 and Firefox 162 opened allowed sites and not the blocked ones. None asked about other apps.
+  - WhatsApp was refused and listed, and went online after it was allowed.
+  - Printing: a raw print job reached a listener with the switch on and off. No real printer was used.
+- **The agent was ended by force:** the 6 blocking rules and 206 rules for programs stayed. A new agent ran after 4.5 seconds, and names failed for about 6.5 seconds. An unapproved program got through in 0 of 140 tries. A program that goes on using an address without looking up its name again stays offline until it does.
+- **Tunnel programs:** v2ray was closed after 0.9 to 2.9 seconds, also when moved or shared for reading only.
+- **Fault found and fixed: a tunnel program with locked contents stayed open (V90).** Before: open in three of three runs. Last build: closed after about 10 seconds and reported in three of three, and the same with the whole file locked. A harmless program that was locked for 3 seconds stayed open, and so did a locked one that an administrator had installed.
+- **Defender:** no detection.
+- **Seen once, cause unknown:** right after a hard reset of the VM an allowed program was refused 6 of 6 times. It did not happen again.
+- **Windows in the VM froze twice, cause not proven.** On December 25 with the published 0.5.1, 17 minutes after the start, and on December 27 with 0.5.2, one minute after it. Both times the two processors stood at the same two places in the Windows kernel. Probably a fault of VirtualBox 7.2.24: someone else reported the same picture on a PC with their own programs ([VirtualBox issue 1068](https://github.com/VirtualBox/virtualbox/issues/1068), open). The filter has no driver, but it was installed both times here, and this VM has not yet been seen to freeze without it.
+
+- **Watch-only mode** (last build), with programs that a standard user started on the desktop: an unapproved program went online and was listed as "would be kept offline", a renamed v2ray also as "would be closed". An allowed program was not listed. With watch-only off, the first was refused and the second closed.
+- **Full Internet Block** (last build): an unlisted program was closed. A listed one that an administrator had installed stayed open.
+- **A standard user** (last build) could not change DNS, the hosts file, the services, the filter's files or the clock. No other DNS server gave an address. A blocked site never opened in 120 seconds while example.com stayed up.
+- **Many programs at once** (last build): while 80 programs were being started, a change on the dashboard reached the PC after 15 seconds. **How fast Edge starts meanwhile is not known:** every measurement so far ran while the PC that runs the VM was too busy (84 to 99% on December 27), so none of them counts.
+- **Speed** (last build, 2 processors and 4 GB): the agent used 0.7 to 1% of one core and about 103 MB at rest. A page opened in 0.23 seconds with the switch on and 0.24 with it off.
+
+- **How long an address stays open** (last build, a run of 5 hours): seven addresses were looked up once. The unused ones lost their permit 4 hours later. Tries after 4:10, 4:30 and 5:00 hours were refused, and open again right after a new lookup. One that was used after 1 hour kept its permit until 5:02. An address that was never looked up was refused.
+- **Long downloads** (same run): two of 3.9 GB each ran for 5 hours on their first connection. New connections to both addresses still opened then.
+- The run was ended after 5 hours and 5 minutes from outside, because the drive of the PC that runs the VM was nearly full.
+- **20 refused programs at once** (last build): all 20 were running in each of three measurements of 91 seconds. Of 3,648 tries none got online. The agent's memory went from 94 to 96 MB. Its processor use stayed at about 2% of one core, but the PC that runs the VM was busy, so that is not an exact figure.
+- **The VM was saved for 10 minutes and resumed** (last build): both services ran when first looked at after 24 seconds. Edge showed a page after 54 seconds, a blocked site showed our page after 55, and an unapproved program was refused after 67.
+- **An administrator deletes one of our firewall rules** (last build). Each rule came back by itself, after 11 to 27 seconds, and the dashboard showed each repair. **Until then that one gap is open:**
+  - Without the outgoing IPv4 rule for programs, an unapproved program was online for 6 to 21 seconds, in 3 of 3 tries, and refused again afterwards.
+  - Without the outgoing IPv4 rule for addresses, an address that was never looked up was open, in 2 of 2 tries, and refused again afterwards.
+  - The other rules for programs came back too. Whether something got through meanwhile was not measured. Deleting a rule again and again was not tried.
+
+- **Sites opened on request** (last build). The request was sent the way the block page sends it, and approved the way the dashboard does, both without a click:
+  - The block page offered 15 minutes, 1 hour, 1 day, 1 week and Always.
+  - 15 minutes: open after 23 seconds. It closed about 8 seconds after the end, and a running download was cut.
+  - Always: open after 30 seconds and still open 14 minutes later.
+  - "Close now" on a site opened for 1 hour: closed after 30 seconds.
+  - 15 minutes again, with the network cable off from 4 minutes before the end until 4 minutes after it, and the clock set back 1 hour by an administrator: 9 seconds after the end the filter called the site blocked and its address was closed, with the cable still off. It stayed closed when the cable was back.
+  - The ends of 1 hour, 1 day and 1 week were not waited for. "Open until" was read on the server, not on the page.
+  - 15 minutes with a restart of Windows without internet: still open before the end, closed 4 seconds after it. The same with the clock set back 1 hour just before the restart: closed 118 seconds after the end, because the time the PC was off is not counted. Several such restarts in a row were not tried.
+- **Hidden site names** (last build): three names that publish keys for them (ECH) came back without keys through the filter.
+- **OpenVPN 2.7.10 and WireGuard 1.1.1 without signature and under other names** (last build): both closed with "Work tools" off and left running with it on. No VPN connection was made.
+
+Not tested: sleep and wake (the VM cannot sleep), Office, a game with anti-cheat, backup programs, a second antivirus, Teams and Zoom, a hotspot, IKEv2, a real printer, a real network share, IPv6 to the internet, Windows 10, how fast a browser or a call recovers after the agent was ended, and a start by a short 8.3 path.
+
+### Category lists, measured (2026-12-24)
+
+Measured on a development PC with `tests/lists/measure.mjs`, which uses the filter's rule: a listed name also covers every name below it. Not measured in a VM or a browser. "Before" is a set of lists built that day with the sources of 0.5.0, "after" one built with the new sources. Neither is published yet.
+
+- **Test sets** (`tests/lists/`, each file names its source): registers of gambling regulators, the New Jersey register of cannabis shops, and websites of the articles in Wikipedia categories (addresses from Wikidata). None of them was copied into our lists. Names of a test set can still be on a public source by themselves.
+- Sites whose name has no address any more were left out (not checked for Adult), and sites that are something else were taken out by hand before anything was matched. The names for Adult are stored as hashes.
+- **Outside test:** it counted 8 of 37 New Jersey sites on the lists of 0.4.0. The regulator's page now gives 34 different names.
+
+| List | Test set | Matched before | Matched after | Names before | Names after | Size after |
+|---|---|---|---|---|---|---|
+| adult | Wikipedia | 73 of 83 (88%) | 76 of 83 (92%) | 555092 | 621237 | 10.5 MB |
+| gambling | New Jersey, licensed | 5 of 34 (15%) | 23 of 34 (68%) | 6759 | 156745 | 2.8 MB |
+|  | Ontario, licensed | 6 of 82 (7%) | 63 of 82 (77%) |  |  |  |
+|  | Pennsylvania and Michigan, licensed | 17 of 45 (38%) | 35 of 45 (78%) |  |  |  |
+|  | Switzerland, blocked there as illegal | 44 of 1041 (4%) | 532 of 1041 (51%) |  |  |  |
+| malware | 262 phishing addresses reported that day | 35 of 262 (13%) | 35 of 262 (13%) | 279524 | 279524 | 5.0 MB |
+| drugs | New Jersey, licensed cannabis shops | 0 of 290 (0%) | 4 of 290 (1%) | 26029 | 1203 | 0.0 MB |
+|  | Wikipedia | 2 of 43 (5%) | 6 of 43 (14%) |  |  |  |
+| proxy | Wikipedia | 30 of 37 (81%) | 30 of 37 (81%) | 15436 | 15433 | 0.3 MB |
+| dating | Wikipedia | 52 of 88 (59%) | 53 of 88 (60%) | 10549 | 10569 | 0.2 MB |
+| violence | Wikipedia | 6 of 30 (20%) | 7 of 30 (23%) | 360 | 384 | 0.0 MB |
+| ads | Wikipedia | 18 of 34 (53%) | 18 of 34 (53%) | 103853 | 103853 | 2.1 MB |
+| ai | Wikipedia | 37 of 70 (53%) | 51 of 70 (73%) | 132 | 506 | 0.0 MB |
+| alcoholtobacco | Wikipedia | 8 of 61 (13%) | 16 of 61 (26%) | 116 | 473 | 0.0 MB |
+| chat | Wikipedia | 7 of 54 (13%) | 15 of 54 (28%) | 268 | 294 | 0.0 MB |
+| comics | Wikipedia | 8 of 65 (12%) | 10 of 65 (15%) | 721 | 853 | 0.0 MB |
+| crypto | Wikipedia | 35 of 57 (61%) | 35 of 57 (61%) | 1465 | 1440 | 0.0 MB |
+| education | Wikipedia | 16 of 48 (33%) | 17 of 48 (35%) | 207 | 1894 | 0.0 MB |
+| filesharing | Wikipedia | 11 of 29 (38%) | 11 of 29 (38%) | 977 | 976 | 0.0 MB |
+| food | Wikipedia | 12 of 43 (28%) | 13 of 43 (30%) | 104 | 382 | 0.0 MB |
+| forums | Wikipedia | 8 of 47 (17%) | 8 of 47 (17%) | 1761 | 1750 | 0.0 MB |
+| gaming | Wikipedia | 77 of 91 (85%) | 77 of 91 (85%) | 33741 | 33642 | 0.6 MB |
+| gossip | Wikipedia | 16 of 46 (35%) | 16 of 46 (35%) | 663 | 662 | 0.0 MB |
+| health | Wikipedia | 13 of 44 (30%) | 19 of 44 (43%) | 95 | 2149 | 0.0 MB |
+| jobs | Wikipedia | 17 of 41 (41%) | 17 of 41 (41%) | 60799 | 60831 | 1.2 MB |
+| money | Wikipedia | 9 of 50 (18%) | 16 of 50 (32%) | 7148 | 7960 | 0.1 MB |
+| music | Wikipedia | 40 of 65 (62%) | 44 of 65 (68%) | 633 | 729 | 0.0 MB |
+| news | Wikipedia | 6 of 47 (13%) | 7 of 47 (15%) | 4734 | 5349 | 0.1 MB |
+| piracy | Wikipedia | 14 of 26 (54%) | 14 of 26 (54%) | 64444 | 64444 | 1.3 MB |
+| religion | Wikipedia | 13 of 37 (35%) | 23 of 37 (62%) | 192 | 1404 | 0.0 MB |
+| remotecontrol | Wikipedia | 16 of 27 (59%) | 16 of 27 (59%) | 181 | 181 | 0.0 MB |
+| shopping | Wikipedia | 10 of 42 (24%) | 11 of 42 (26%) | 37025 | 39477 | 0.7 MB |
+| socialmedia | Wikipedia | 10 of 73 (14%) | 42 of 73 (58%) | 3808 | 9113 | 0.1 MB |
+| sports | Wikipedia | 10 of 52 (19%) | 25 of 52 (48%) | 2447 | 4137 | 0.1 MB |
+| travel | Wikipedia | 8 of 45 (18%) | 11 of 45 (24%) | 125 | 547 | 0.0 MB |
+| videos | Wikipedia | 68 of 119 (57%) | 68 of 119 (57%) | 3755 | 3656 | 0.1 MB |
+| weapons | Wikipedia | 10 of 60 (17%) | 15 of 60 (25%) | 96 | 262 | 0.0 MB |
+| webmail | Wikipedia | 19 of 22 (86%) | 19 of 22 (86%) | 444 | 444 | 0.0 MB |
+
+Short links and Astrology have no test set: too few sites with an article.
+
+**Wrong blocks**
+
+| Check | Before | After |
+|---|---|---|
+| 383 everyday sites (`tests/lists/allow.txt`), blocked by the seven basic kinds | 2: drugs.com and rxlist.com, under Drugs | 0 |
+| The 5,000 most visited sites (Tranco N4ZGW, 2026-12-23), wrong ones found by hand in the seven basic kinds | 13: seven under Dating (Eventbrite, Meetup and Mailchimp's list-manage.com among them), four under Adult, one each under Proxy and Violence | None of these 13: they were taken out by name because of this check |
+
+The UT1 list of drug sites also held help for addicts, such as Cocaine Anonymous, and the Parkinson's Foundation. 45 such names are now taken out. The build stops if a basic kind blocks one of the 383 sites.
+
+**Memory** (`agent/examples/list_memory.rs`: loads the files with the agent's code in a program of its own, three runs with the same result. The agent itself was not run)
+
+| Lists | Before | After |
+|---|---|---|
+| The seven basic ones | 74 MB | 86 MB |
+| All 36 | 101 MB | 115 MB |
+
+While settings or lists are loaded anew, the old and the new set are there together, so it is twice that for a moment.
+
+**Limits**
+
+- The test sets are small and lean to English and to sites known enough for an article. They say little about unknown sites.
+- **Malware:** 35 of 262 addresses that OpenPhish reported within the day were on the list. Lists reach PCs only with a release, so in daily use it will be fewer.
+- **Drugs, Violence and Chat stay weak**, Weapons, Alcohol and tobacco, Comics, News, Forums, Travel, Shopping and Food too. Dating did not get better.
+- Some sites among the top 5,000 are a matter of opinion and stay blocked, such as Tailscale and DNS providers under Proxy, and `mybluehost.me`, which holds new sites of many people, under Malware.
+- The test sets and the lists are from one day. The numbers change with every build.
+
 ## Gap list (2026-12-24, updated for 0.5.0)
 
 ### 1. Install

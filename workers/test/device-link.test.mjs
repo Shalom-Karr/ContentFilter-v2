@@ -290,6 +290,135 @@ test('an approved unblock request becomes an allowed domain', async () => {
   assert.deepEqual((await sync(d.token)).body.policy.whitelisted_domains, ['blocked.example']);
 });
 
+/** Asks for a site as the PC does. Without `minutes` it is a filter before 0.5.2. */
+const askFor = async (d, domain, minutes) => (await call('POST', '/devices/unblock-request', d.token, { domain, minutes })).body.id;
+const answer = (id, status, minutes, who = 'owner') => call('PUT', `/unblock-requests/${id}`, as(who), { status, minutes });
+const requestRow = id => db.prepare('SELECT * FROM unblock_requests WHERE id = ?').bind(id).first();
+const endsIn = async (id, seconds) => db.prepare("UPDATE unblock_requests SET open_until = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?) WHERE id = ?").bind(`${seconds} seconds`, id).run();
+const minutesLeft = until => Math.round((Date.parse(until) - Date.now()) / 60000);
+
+test('a site is asked for and opened for one of five times only', async () => {
+  const d = await newDevice('five-times');
+  for (const minutes of [15, 60, 1440, 10080, 0]) {
+    const id = await askFor(d, `t${minutes}.example`, minutes);
+    assert.equal((await requestRow(id)).asked_minutes, minutes);
+  }
+  for (const minutes of [30, -15, 61, 1.5, '60', 'always', null, true, [60], 1e9]) {
+    assert.equal((await call('POST', '/devices/unblock-request', d.token, { domain: 'wrong.example', minutes })).status, 400, `asked ${minutes}`);
+    const id = await askFor(d, 't60.example', 60);
+    assert.equal((await answer(id, 'approved', minutes)).status, 400, `approved ${minutes}`);
+    assert.equal((await requestRow(id)).status, 'pending');
+  }
+});
+
+test('the time counts from the approval, is the one the manager chose, and ends by itself', async () => {
+  const d = await newDevice('for-a-time');
+  const id = await askFor(d, 'hour.example', 10080);
+  await db.prepare("UPDATE unblock_requests SET created_at = datetime('now', '-3 days') WHERE id = ?").bind(id).run();
+  const before = (await sync(d.token)).body;
+  assert.ok(Math.abs(Date.parse(before.time) - Date.now()) < 5000);
+  assert.deepEqual([before.policy.whitelisted_domains, before.policy.site_ends], [[], []]);
+
+  assert.equal((await answer(id, 'approved', 15)).status, 200);
+  const open = (await sync(d.token)).body;
+  const { open_until } = await requestRow(id);
+  assert.equal(minutesLeft(open_until), 15, 'shorter than asked, and not from the request');
+  assert.deepEqual([open.policy.whitelisted_domains, open.policy.site_ends], [['hour.example'], [{ site: 'hour.example', until: open_until }]]);
+  assert.notEqual(open.revision, before.revision);
+  await new Promise(done => setTimeout(done, 1100));
+  assert.equal((await sync(d.token)).body.revision, open.revision, 'a sync in between changes nothing');
+  assert.deepEqual((await call('GET', `/devices/${d.id}`, as('owner'))).body.approved_sites, [{ id, domain: 'hour.example', open_until }]);
+
+  // Exactly at the end. A filter that knows no ends reads only the list, so it closes the site with this answer.
+  await endsIn(id, '+0');
+  const ended = (await sync(d.token)).body;
+  assert.deepEqual([ended.policy.whitelisted_domains, ended.policy.site_ends, ended.revision], [[], [], before.revision]);
+  assert.deepEqual((await call('GET', `/devices/${d.id}`, as('owner'))).body.approved_sites, []);
+  assert.equal((await answer(id, 'revoked')).status, 409);
+  assert.equal((await requestRow(id)).status, 'approved', 'it ended, nobody closed it');
+});
+
+test('an approval from before has no end, and a filter that asks for no time gets one only from the manager', async () => {
+  const d = await newDevice('no-end');
+  // As the server before 0.5.2 writes them.
+  await db.prepare("INSERT INTO unblock_requests (id, device_id, domain, reason) SELECT 'before', ?, 'before.example', ''").bind(d.id).run();
+  await db.prepare("UPDATE unblock_requests SET status = 'approved', reviewed_by = 'owner', reviewed_at = datetime('now', '-1 year') WHERE id = 'before'").run();
+  const [plain, timed] = [await askFor(d, 'plain.example'), await askFor(d, 'timed.example')];
+  assert.equal((await requestRow(plain)).asked_minutes, null);
+  await answer(plain, 'approved');
+  await answer(timed, 'approved', 60);
+  const { policy } = (await sync(d.token)).body;
+  assert.deepEqual(policy.whitelisted_domains, ['before.example', 'plain.example', 'timed.example']);
+  assert.deepEqual(policy.site_ends.map(end => end.site), ['timed.example']);
+});
+
+test('the newer wish counts while a request waits, and changing it has a limit', async () => {
+  const d = await newDevice('wishes');
+  const id = await askFor(d, 'wish.example', 0);
+  assert.equal(await askFor(d, 'wish.example', 15), id);
+  assert.equal(await askFor(d, 'wish.example'), id);
+  assert.equal((await requestRow(id)).asked_minutes, 15, 'a filter that says no time changes nothing');
+  let last;
+  for (let i = 0; i < 20; i++) last = await call('POST', '/devices/unblock-request', d.token, { domain: 'wish.example', minutes: i % 2 ? 15 : 60 });
+  assert.equal(last.status, 429);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM unblock_requests WHERE device_id = ?').bind(d.id).first()).n, 1);
+  // Without a time in the answer, as from a page that was open before the update: what was asked for.
+  const other = await askFor(d, 'other.example', 60);
+  await answer(other, 'approved');
+  assert.equal(minutesLeft((await requestRow(other)).open_until), 60);
+});
+
+test('of two answers at the same moment the first counts', async () => {
+  const d = await newDevice('two-answers');
+  await save(d.id, { settings: { blacklisted_domains: ['twice.example'] } });
+  for (let i = 0; i < 5; i++) {
+    const id = await askFor(d, 'twice.example', 60);
+    const answers = await Promise.all([answer(id, 'approved', 15), answer(id, 'denied'), answer(id, 'approved', 60)]);
+    assert.deepEqual(answers.map(a => a.status).sort(), [200, 409, 409]);
+    const row = await requestRow(id), first = answers.findIndex(a => a.status === 200);
+    assert.deepEqual([row.status, row.open_until && minutesLeft(row.open_until)], [['approved', 15], ['denied', null], ['approved', 60]][first]);
+    assert.equal((await answer(id, 'approved', 0)).status, 409, 'nor a later one');
+    assert.equal((await requestRow(id)).open_until, row.open_until);
+  }
+  assert.deepEqual((await sync(d.token)).body.policy.blacklisted_domains, ['twice.example'], 'an answer that did not count changes no list');
+});
+
+test('a blocked site that opens for a time is blocked again afterwards', async () => {
+  const d = await newDevice('blocked-again');
+  await save(d.id, { settings: { blacklisted_domains: ['games.example', 'news.example'] } });
+  const games = await askFor(d, 'games.example', 60);
+  await answer(games, 'approved', 60);
+  await answer(await askFor(d, 'news.example', 0), 'approved', 0);
+  const lists = async () => { const { policy } = (await sync(d.token)).body; return [policy.whitelisted_domains, policy.blacklisted_domains]; };
+  assert.deepEqual(await lists(), [['games.example', 'news.example'], ['games.example']]);
+  await endsIn(games, '-1');
+  assert.deepEqual(await lists(), [['news.example'], ['games.example']]);
+});
+
+test('a site can be asked for again while it is open, and the longest approval counts until it is ended', async () => {
+  const d = await newDevice('again');
+  const site = async () => { const { policy } = (await sync(d.token)).body; return [policy.whitelisted_domains.length, policy.site_ends.map(end => minutesLeft(end.until))]; };
+  const first = await askFor(d, 'again.example', 1440);
+  await answer(first, 'approved', 1440);
+  const ended = await askFor(d, 'again.example', 15);
+  assert.notEqual(ended, first);
+  await answer(ended, 'approved', 15);
+  assert.deepEqual(await site(), [1, [1440]]);
+  await endsIn(ended, '-1');
+  const longer = await askFor(d, 'again.example', 10080);
+  await answer(longer, 'approved', 10080);
+  assert.deepEqual(await site(), [1, [10080]]);
+
+  assert.equal((await answer(longer, 'revoked')).status, 200);
+  assert.deepEqual(await site(), [0, []], 'closed early, with every approval for this site');
+  assert.deepEqual(await Promise.all([first, ended, longer].map(async id => (await requestRow(id)).status)), ['revoked', 'approved', 'revoked'], 'the one that was over stays as it was');
+
+  // Someone who also puts the site on the list means always.
+  await answer(await askFor(d, 'again.example', 15), 'approved', 15);
+  await save(d.id, { settings: { whitelisted_domains: ['again.example'] } });
+  assert.deepEqual(await site(), [1, []]);
+});
+
 test('device logs are visible in the dashboard', async () => {
   const d = await newDevice('logs');
   await call('POST', '/devices/logs', d.token, { logs: [{ event_type: 'blocked', details: '{"domain":"bad.example"}', timestamp: '2026-01-01 00:00:00' }] });
@@ -741,6 +870,7 @@ test('presets use only categories and hours the PC understands', async () => {
     assert.deepEqual(policy.categories, preset.settings.categories, name);
     assert.deepEqual(policy.schedules, preset.settings.schedules, name);
     assert.equal(policy.safe_search, preset.settings.safe_search, name);
+    assert.deepEqual([policy.strict_udp, policy.only_installed], name === 'child' ? [true, true] : [false, false], name);
     assert.equal(policy.mode, { child: 'sites', teen: 'kinds', adult: 'all', work: 'all' }[name], name);
     assert.deepEqual(policy.allowed_categories, preset.settings.allowed_categories, `${name} allows nothing that it also blocks`);
     assert.ok(['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence'].every(c => policy.categories.includes(c)), `${name} is not weaker than the default`);
@@ -776,6 +906,40 @@ test('a PIN can only pause, and the work and call switches reach the PC', async 
   assert.equal((await call('PUT', `/devices/${d.id}/pin`, as('owner'), { pin_permissions: 'pause' })).status, 400);
   assert.equal((await call('PUT', `/devices/${d.id}/pin`, as('owner'), { pin_permissions: '["pause","uninstall"]' })).status, 200);
   assert.deepEqual((await sync(d.token)).body.policy.pin_permissions, ['pause']);
+});
+
+test('only installed programs go online: the choice reaches the PC, an older PC is refused, and nonsense too', async () => {
+  const d = await newDevice('programs'), policy = async () => (await sync(d.token)).body.policy;
+  assert.deepEqual([(await policy()).only_installed, (await policy()).online_programs], [false, []], 'off on every PC until someone turns it on');
+  const chat = { program: 'chat.exe', publisher: 'Chat Company Inc.' };
+  for (const version of ['0.4.0', '0.5.0', '0.5.1']) {
+    await call('POST', '/devices/sync', d.token, { version });
+    const refused = await save(d.id, { settings: { only_installed: true } });
+    assert.deepEqual([refused.status, refused.body.error], [409, 'Needs filter version 0.5.2. Update this PC first.'], version);
+    assert.equal((await save(d.id, { settings: { online_programs: [chat] } })).status, 200, 'a list alone changes nothing there');
+  }
+  await call('POST', '/devices/sync', d.token, { version: '0.5.2' });
+  assert.equal((await save(d.id, { settings: { only_installed: true, online_programs: [chat, { ...chat, program: 'CHAT.EXE' }, { ...chat, extra: 1 }] } })).status, 200);
+  assert.deepEqual([(await policy()).only_installed, (await policy()).online_programs], [true, [chat]]);
+
+  for (const settings of [
+    { only_installed: 'yes' }, { online_programs: 'chat.exe' }, { online_programs: ['chat.exe'] }, { online_programs: [{ program: 'chat.exe' }] },
+    { online_programs: [{ program: 'C:\\chat.exe', publisher: 'x' }] }, { online_programs: [{ program: '', publisher: 'x' }] }, { online_programs: [{ program: 'chat.exe', publisher: '' }] },
+    { online_programs: [{ program: 'chat.exe', publisher: 'x'.repeat(201) }] }, { online_programs: Array.from({ length: 201 }, (_, i) => ({ program: `${i}.exe`, publisher: 'x' })) },
+  ]) {
+    const why = JSON.stringify(settings).slice(0, 80);
+    assert.equal((await save(d.id, { settings })).status, 400, why);
+    assert.equal((await call('POST', '/devices', as('owner'), { name: 'wrong', settings })).status, 400, why);
+  }
+  // Stored by some other way, it still does not reach the PC.
+  await db.prepare(`UPDATE devices SET settings = '{"only_installed":"yes","online_programs":[{"program":"a.exe"},7,null]}' WHERE id = ?`).bind(d.id).run();
+  assert.deepEqual([(await policy()).only_installed, (await policy()).online_programs], [false, []]);
+});
+
+test('a PC can say that the rules for programs are not in place', async () => {
+  const d = await newDevice('programs-problem');
+  await call('POST', '/devices/sync', d.token, { version: '0.5.2', problems: ['programs', 'made up'] });
+  assert.deepEqual((await call('GET', `/devices/${d.id}`, as('owner'))).body.reported.problems, ['programs']);
 });
 
 const audited = async id => (await db.prepare('SELECT action, details FROM audit_log WHERE target_id = ? ORDER BY rowid').bind(id).all()).results;

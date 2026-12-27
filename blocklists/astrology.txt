@@ -65,3 +65,24 @@ oroscopo.it
 vedicrishi.in
 askastrologer.com
 astrologyking.com
+# With content from Curlie.org, the largest human-edited directory of the web (CC BY 3.0). Copy of 2026-02-02, only front pages among the 1,000,000 most visited sites, checked by hand at the top.
+alabe.com
+ask-oracle.com
+astrocamp.com
+astrograph.com
+astrogyan.com
+astrolutely.com
+elsaelsa.com
+findyourfate.com
+georgianicols.com
+goravani.com
+horoscope.co.uk
+ichingonline.net
+indastro.com
+learntarot.com
+newagestore.com
+onlineclarity.co.uk
+patrickarundell.com
+premastrologer.com
+skyscript.co.uk
+worldnumerology.com

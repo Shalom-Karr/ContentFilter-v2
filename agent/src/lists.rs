@@ -70,7 +70,12 @@ fn accept(dir: &Path, stored: Option<Manifest>, data: &[u8], signature: &[u8], v
     }
 }
 
-/// Brings these files up to date. Returns whether any changed, or None if there is no signed channel yet.
+/// Whether this PC ever received signed lists. Until then it has only the starter list of setup.
+pub fn received(dir: &Path) -> bool {
+    stored(dir, verify_lists).is_some()
+}
+
+/// Brings these files up to date. Returns whether any changed, or None if there are no signed lists yet.
 pub async fn refresh(dir: &Path, names: &[&str], now: bool) -> Option<bool> {
     let _ = std::fs::create_dir_all(dir);
     let client = crate::dns::download_client(DOWNLOAD_TIMEOUT);

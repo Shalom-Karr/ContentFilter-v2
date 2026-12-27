@@ -134,11 +134,7 @@ Domains are stored in `HashSet<String>` collections, one per category. A site on
 
 Four more reasons are not lists: `BlockedByManager` (the manager's own blocked sites), `OffHours` (closed at this hour, see [Set hours](#set-hours)), `NotListed` (the PC opens only the sites on the list) and `Unknown` (the PC opens only some kinds of sites, and this one is on no list of theirs).
 
-**Public blocklists:** Until signed lists are published (see [Category lists](#category-lists)), the agent downloads blocklists from public sources:
-- **Steven Black hosts** — unified hosts, porn, gambling, social media variants
-- **OISD** — open-source security blocklist (small and nsfw tiers)
-
-Downloaded lists are **merged** with existing curated entries (HashSet union) rather than overwriting, so manually added domains survive public list updates. Cached for 24 hours in `C:\ProgramData\ContentFilter\blocklists\`.
+**Where they come from:** only our signed lists (see [Category lists](#category-lists)). Until a PC has them, it uses the first gambling list that setup wrote, reports the problem `lists`, and asks again every 15 minutes.
 
 **Loading:** Reads `.txt` files from `C:\ProgramData\ContentFilter\blocklists\`. Supports formats:
 - Bare domain: `example.com`
@@ -225,7 +221,7 @@ The dashboard stores rows of days, a start, an end and `opens`, plus the manager
 Off unless the dashboard turns it on (`inspect_https`). `agent/src/inspect` runs a proxy on `127.0.0.1:17443`, and browser policies point Chrome, Edge, Brave, Vivaldi, Opera, Firefox and Zen at it. It signs pages with this PC's own CA, the one the block page uses.
 
 - **Blocks** single pages (`host/path` starts, compared in one spelling so `/G%61mes` matches `/games`) and file types, by `Content-Type` and by the ending of the address for programs.
-- **Never reads** banks (UT1 list, refreshed daily), a built-in list of government, health and payment sites, sign-in pages and patient portals found by their name on any site (such as `login.` or `mychart.`, unless the manager blocked a page there), and the manager's own private sites. If the bank list cannot be loaded, nothing is inspected.
+- **Never reads** banks (UT1 list, from our signed channel), a built-in list of government, health and payment sites, sign-in pages and patient portals found by their name on any site (such as `login.` or `mychart.`, unless the manager blocked a page there), and the manager's own private sites. If the bank list cannot be loaded, nothing is inspected.
 - **Bad certificates** are not hidden. The site is checked against the public roots first, and if that fails the connection is passed through so the browser shows its own warning.
 - **Site blocking still applies**, because the proxy looks names up through the DNS filter and its own traffic passes the same firewall rules.
 - **Limits:** programs that ignore the browser policies get site blocking only. Pages use HTTP/1.1. A site that sends video under another content type is not recognised.
@@ -234,26 +230,58 @@ Page content is neither stored nor logged. The certificates of the 1000 sites us
 
 ### Category lists
 
-The agent takes the lists from our signed channel: `lists.json` (version, and SHA-384 of each file) and `lists.json.sig`, next to the program updates and signed with the same key (`agent/src/lists.rs`). It checks every 6 hours and when "Check for updates" is pressed, and downloads only lists that changed and are in use. A bad signature, a changed file or an older version is refused and the current lists stay. The signature is kept next to the list and checked every time it is read, so a planted `lists.json` counts as none. Until a first signed set is published, the agent collects the lists from the public sources itself.
+The agent takes the lists from our signed channel: `lists.json` (version, and SHA-384 of each file) and `lists.json.sig`, next to the program updates and signed with the same key (`agent/src/lists.rs`). It checks every 6 hours and when "Check for updates" is pressed, and downloads only lists that changed and are in use. A bad signature, a changed file or an older version is refused and the current lists stay. The signature is kept next to the list and checked every time it is read, so a planted `lists.json` counts as none. The agent takes no list from anywhere else. A PC that never received signed lists keeps the first gambling list from setup and reports the problem `lists`.
 
 To publish new lists:
 
-1. `cargo run --release -p content-filter-agent --example build_lists <new folder>` collects them from the sources below and adds our own few sites from `blocklists/`. It stops if a list is suspiciously short or blocks an everyday site (`MUST_OPEN` in `agent/src/dns/blocklist.rs`); compare the counts it prints with last time.
+1. `cargo run --release -p content-filter-agent --example build_lists <new folder>` collects them from the sources below and adds our own sites from `blocklists/` and the Polish gambling register. It stops if a list is suspiciously short, if any list blocks a site of `MUST_OPEN` (`agent/src/dns/blocklist.rs`), or if a basic kind blocks a site of `tests/lists/allow.txt`. Compare the counts it prints with last time, and measure: `node tests/lists/measure.mjs <new folder> <tranco csv> <phishing feed>`. The top sites come from https://tranco-list.eu, the feed from https://openphish.com/feed.txt; both can be left out. `DETAILS=1` also prints the missed and the wrongly blocked names.
 2. `release-sign lists <key file> <folder> <year.month.day>`
-3. Upload every `.txt` file, `lists.json` and `lists.json.sig` to the latest GitHub release. Every later release needs them too, because PCs read from the latest one.
+3. Upload every `.txt` file, `lists.json` and `lists.json.sig` to the latest GitHub release. `LISTS-LICENSES.txt` and `GPL-3.0.txt` are among them: the build writes them, and they are not in `lists.json`, because a PC refuses a set with such names. Every later release needs them too, because PCs read from the latest one.
 
-| Category | Source |
-|---|---|
-| Adult | StevenBlack hosts (`porn-only`), OISD NSFW |
-| Gambling, Social media | StevenBlack hosts (`gambling-only`, `social-only`) |
-| Malware | HaGeZi threat intelligence feeds, medium |
-| Drugs | The Block List Project |
-| VPNs and proxies | HaGeZi |
-| Videos, Music, Games, Dating, Chat, Violence, Shopping, News, Sports, Banking and money, Crypto, Jobs, Forums and blogs, Web mail, File sharing, Celebrities, Comics, Remote control, Short links | UT1 blacklists, Université Toulouse Capitole, CC BY-SA 4.0 |
-| Illegal downloads, Ads and trackers | HaGeZi, GPL-3.0 |
-| Religion, Education, Travel, Food, Health, Astrology, Weapons, Alcohol and tobacco, AI | Only our own short lists in `blocklists/` (67 to 206 names each) |
+| Category | Public sources | Our own list (`blocklists/`) also has |
+|---|---|---|
+| Adult | OISD NSFW, HaGeZi NSFW | |
+| Gambling | HaGeZi gambling, medium; the Polish register of blocked gambling sites | Sites with a British licence |
+| Malware | HaGeZi threat intelligence feeds, medium | |
+| Drugs | UT1 | Licensed cannabis shops in New York, sites that sell medicines illegally (Czech register), Curlie |
+| Violence | UT1 (`agressif`, `dangerous_material`), ShadowWhisperer (`Shock`) | |
+| VPNs and proxies | HaGeZi | |
+| Dating | UT1 | Curlie |
+| Social media | HaGeZi, UT1, v2fly | |
+| Chat | UT1, v2fly | |
+| AI | UT1, ShadowWhisperer, v2fly | |
+| Illegal downloads, Ads and trackers | HaGeZi | |
+| Videos, Games, Crypto, Forums and blogs, Web mail, File sharing, Celebrities, Remote control, Short links | UT1 | |
+| Music, Shopping, News, Sports, Banking and money, Jobs, Comics | UT1 | Curlie |
+| Religion, Education, Travel, Food, Health, Astrology, Weapons, Alcohol and tobacco | None | Curlie |
 
-All lists are a demo. The Chat (268 sites) and Violence (360 sites) lists are small, and the UT1 lists hold wrong entries: `misfiled` in `blocklist.rs` takes out the well-known ones, not all of them. Videos also closes YouTube Music, which is part of YouTube.
+What the sources ask for (read on 2026-12-24):
+
+| Source | Licence | What it asks for |
+|---|---|---|
+| [HaGeZi](https://github.com/hagezi/dns-blocklists) | [GPL-3.0](https://github.com/hagezi/dns-blocklists/blob/main/LICENSE) | A list made from it is under GPL-3.0 too, and a copy of the licence goes with it |
+| [OISD](https://oisd.nl) | [GPL-3.0](https://github.com/sjhgvr/oisd/blob/main/LICENSE) | The same |
+| [v2fly](https://github.com/v2fly/domain-list-community), as plain lists by [MetaCubeX](https://github.com/MetaCubeX/meta-rules-dat) | MIT, the plain lists [GPL-3.0](https://github.com/MetaCubeX/meta-rules-dat/blob/master/LICENSE) | The same |
+| [UT1, Université Toulouse Capitole](https://dsi.ut-capitole.fr/blacklists/index_en.php), read from a [copy that is renewed daily](https://github.com/cbuijs/ut1) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) | Name the source; the same licence, or GPL-3.0 where it is mixed with a list above |
+| [ShadowWhisperer](https://github.com/ShadowWhisperer/BlockLists) | [Unlicense](https://github.com/ShadowWhisperer/BlockLists/blob/master/LICENSE) | Nothing |
+| [Curlie](https://curlie.org/docs/en/rdf.html) | [CC BY 3.0](https://curlie.org/docs/en/license.html) | This sentence: With content from Curlie.org - the largest human-edited directory of the web. Contribute by submitting a website or becoming an editor. |
+| [Gambling Commission, Great Britain](https://www.gamblingcommission.gov.uk/public-register/businesses/download) | [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/) | This sentence: Contains public sector information licensed under the Open Government Licence v3.0. |
+| [Polish register of gambling sites](https://hazard.mf.gov.pl/), Ministry of Finance of Poland | None stated, see below | We name it as the source |
+| [New York, licensed cannabis shops](https://data.ny.gov/d/jskf-tt3q) | [OPEN-NY terms](https://data.ny.gov/dataset/OPEN-NY-Terms-Of-Use/77gx-ii52) | Lawful use |
+| [SUKL, Czech Republic](https://opendata.sukl.cz) | [Its own open data terms](https://opendata.sukl.cz/podminky-uziti-otevrenych-dat) | Name SUKL as the source |
+
+**Which data may be in one file:** `build_lists` knows the licence of every source and stops when a source is unknown or two do not go together. Then it writes `LISTS-LICENSES.txt`.
+
+- **CC BY-SA 4.0 and GPL-3.0:** allowed in that direction, and the file is under GPL-3.0. [Creative Commons](https://creativecommons.org/share-your-work/licensing-considerations/compatible-licenses/) and the [FSF](https://www.gnu.org/licenses/license-list.html#ccbysa) both say so.
+- **CC BY 3.0 (Curlie) and GPL-3.0:** kept apart. The FSF names only CC BY 4.0 as fit for the GPL. So Gambling and Chat have no names from Curlie. That costs one match: Chat has 15 of 54 instead of 16.
+- **CC BY 3.0 and CC BY-SA 4.0:** together, under CC BY-SA 4.0. The [Creative Commons FAQ](https://creativecommons.org/faq/#can-i-combine-material-under-different-creative-commons-licenses-in-my-work) allows mixing BY into BY-SA. It does not speak of these two versions.
+- **Open Government Licence v3.0:** its text says it fits CC BY 4.0, which fits the GPL.
+
+**The Polish register** states no licence. We think its use is allowed, for these reasons from the Polish [act of 11 August 2021 on open data and the reuse of public sector information](https://eli.gov.pl/api/acts/DU/2023/1524/text.html): everyone may reuse what a public office offers in its own computer system (article 5), without conditions and free of charge except in the cases the act names (articles 14 and 17). An office that sets conditions has to say so where it offers the data (article 11, paragraph 4), and on 2026-12-24 we found none on the pages of the register or in its description for programs, only the line "Copyrights Ministerstwo Finansów" at the foot. One point stays open: the rule that silence means "no conditions" is written only for the official bulletin and the data portal (article 11, paragraph 5), and this register is on a site of its own. This is our reading, not legal advice.
+
+The names from Curlie are front pages from a copy of 2026-02-02 that are also among the million most visited sites of Tranco, except under Dating, where all are in. The most visited ones were checked by hand. The names from the British, New York and Czech registers are of 2026-12-24 and do not renew themselves. In the British register only companies with a licence for remote casino, bingo or betting were taken: it also has charities with a lottery.
+
+How many sites each list matches is in [PROOF.md](../PROOF.md). `misfiled` in `blocklist.rs` takes out known sites that a public list has in the wrong place, not all of them. Videos also closes YouTube Music, which is part of YouTube.
 
 ---
 
@@ -275,7 +303,7 @@ Installed atomically in a WFP transaction on startup:
 | Permit own process DNS | 53 UDP/TCP | **PERMIT** (weight 15) | Let our agent forward DNS queries |
 | Block all DNS | 53 UDP/TCP | BLOCK | Prevent direct DNS to external resolvers |
 | Block DoH, one rule per address | 443 TCP | BLOCK | Encrypted DNS servers of 11 providers, IPv4 and IPv6 (`DOH_SERVERS` in `rules.rs`) |
-| Block DoT | 853 TCP | BLOCK | DNS over TLS |
+| Block DoT and DoQ | 853 TCP/UDP | BLOCK | DNS over TLS and over QUIC |
 | Block OpenVPN | 1194 UDP/TCP | BLOCK | OpenVPN protocol |
 | Block WireGuard | 51820 UDP | BLOCK | WireGuard protocol |
 | Block L2TP | 1701 UDP | BLOCK | L2TP VPN |
@@ -287,12 +315,16 @@ Installed atomically in a WFP transaction on startup:
 | Block WARP | 2408 UDP | BLOCK | Cloudflare WARP |
 | Block web proxies | 8080, 3128 TCP | BLOCK | HTTP and Squid proxies |
 | Permit local network | Any, local addresses | **PERMIT** (weight 5) | This PC, the home network, DHCP |
-| Block address not from DNS | All TCP, 443 UDP | BLOCK (weight 1) | Everything the address gate below has not permitted |
+| Block QUIC to an address not from DNS | 443 UDP | BLOCK (weight 3) | The address gate below permits the others |
+| Permit UDP and ping | UDP, ICMP type 8, ICMPv6 type 128 | **PERMIT** (weight 2) | Calls and games use UDP by address. Left out with `strict_udp` |
+| Permit network messages | ICMP types 3, 11, 12; ICMPv6 types 1 to 4, 130 to 136, 143 | **PERMIT** (weight 2) | "Packet too large" and "cannot get there", and how IPv6 finds routers and neighbours |
+| Block address not from DNS | Every protocol and port | BLOCK (weight 1) | Everything the address gate below has not permitted: all TCP, and tunnels such as GRE, ESP and 6in4 |
 
 **`allow_work_tools`** (off unless the server sends it) is for git over SSH and a VPN from work. It opens this and nothing else:
 
 - The rules for SSH (22 TCP), IKEv2 (500, 4500 UDP), L2TP (1701 UDP), OpenVPN (1194 UDP and TCP) and WireGuard (51820 UDP) are left out, for every program
 - The programs of WireGuard and OpenVPN are no longer closed: `wireguard.exe`, `openvpn.exe`, the folder `C:\Program Files\OpenVPN*`, and files signed by their makers. A program under Blocked apps is still closed. Other VPN programs on the list below stay closed. Some that are not on it bring their own `openvpn.exe` or `wireguard.exe`, and those parts are no longer closed either
+- ESP (protocol 50) may go to any address. IPsec VPNs send their data in it when no router on the way changes addresses
 - Windows may ask the DNS servers of a work VPN, see [Upstream forwarding](#upstream-forwarding)
 
 The other rules stay, and connections still only go to addresses our DNS server handed out, also inside the tunnel. **The price:** with SSH or such a VPN, a person who has a server elsewhere can go around the filter, for example with a proxy on the server's private address. WireGuard and OpenVPN are free and need no permission from an office, so this is easier than with the older VPNs. Use the switch for someone who needs these tools for work, not for a child.
@@ -312,22 +344,106 @@ The list is part of the program, so it changes only with an update. Before a rel
 
 ### Connections only to addresses from our DNS
 
-Two rules in `rules.rs` block all TCP and UDP 443 (QUIC) to every address. Only these are permitted:
+The rules in `rules.rs` block TCP, UDP 443 (QUIC) and every protocol that is neither TCP, UDP nor ICMP, to every address. Only these are permitted:
 
 - the local network and this PC
-- addresses our DNS server returned for an allowed site. `agent/src/wfp/gate.rs` adds the permit before the DNS answer is sent
+- addresses our DNS server returned for an allowed site, for TCP, UDP and ICMP. `agent/src/wfp/gate.rs` adds the permit before the DNS answer is sent
 
-When a site becomes blocked or a pause ends, addresses used only by blocked sites are withdrawn. Permits not renewed by a lookup for 24 hours are dropped. The agent checks the permits every 15 seconds.
+When a site becomes blocked or a pause ends, addresses used only by blocked sites are withdrawn. The agent checks the permits every 15 seconds.
+
+**How long an address stays open:** 4 hours after the last lookup. An open TCP connection counts as a lookup, so a long download, a mail program or a remote session is not cut, and the 4 hours begin when it ends. No program is told to remember an answer for more than 1 hour (`limit_remembering` in `agent/src/dns/server.rs`), so Windows and browsers ask again long before the address closes. The other 3 hours are for programs that look a name up once and connect later. Before 0.5.1 it was 24 hours, also for open connections. What goes over UDP and needs a permit (QUIC, and with `strict_udp` calls and games too) is cut once when it lasts more than 4 hours without a new lookup, because Windows does not say where UDP goes.
+
+**Why every port stays open:** mail, games, calls, printers and remote access use hundreds of ports. Someone with a server of their own can put a proxy on port 443 as well, so a list of ports would break programs and stop nobody. The ports in the table above are blocked for permitted addresses too.
+
+**During a pause** every name is answered, so the address of every site that is looked up opens. The blocked ports and protocols stay blocked, and programs still cannot use an address without a lookup. When the pause ends, the addresses of blocked sites are withdrawn and connections to them end.
 
 **It fails closed.** The blocking rules are persistent. The permits belong to the agent's own WFP session, so Windows removes them if the agent is killed, and only the local network can be reached until it runs again. A normal stop, which only SYSTEM can ask for, leaves the current permits in place so an update does not cut open calls and downloads. All of it is in the one sublayer that versions before 0.5.0 also empty at start, so going back to an older version does not leave the PC without internet.
 
 Limits:
 
 - A blocked site that shares an address with an allowed site in use can still be reached by a program that skips DNS. Separating them needs a signed kernel driver.
-- UDP on other ports is not limited, because calls in Zoom, Teams and browsers and many games use it by address. A VPN that only uses UDP on an unusual port is not stopped by this, unless its program is known (Layer 3) or `strict_udp` is on.
+- **UDP on other ports is not limited**, because calls in Zoom, Teams and browsers and many games use it by address. A VPN or proxy that uses UDP on an unusual port is not stopped by this, unless its program is known (Layer 3) or `strict_udp` is on.
+- **Ping is not limited** unless `strict_udp` is on. Any program can put data into a ping, and no condition of Windows' firewall sees its size or contents, so a slow tunnel made of pings gets through. Other ICMP messages that nobody needs are blocked.
+- **The local network is open**, except the ports in the table above. A proxy or VPN server on another device in the house can be used on any other port. Browsers under our policy and Windows' own proxy setting cannot be pointed at it, but a program with a proxy setting of its own can. 100.64.0.0/10 counts as local too, because some providers and routers use it.
+- **Virtual machines and shared connections.** A virtual machine in NAT mode (VirtualBox, VMware) uses the internet through a program on this PC, so the rules count for it. A bridged one puts its packets on the network card below Windows' own network code, where no rule of ours sees them, also not during Full Internet Block. The same is true for other programs with a network driver of their own, which only an administrator can install. Traffic that Windows itself passes on (its mobile hotspot, and virtual machines of Hyper-V) is not limited either: blocking it would end the mobile hotspot, and setup turns the Hyper-V features off. Put the programs of virtual machines under Blocked apps where they are not needed.
+- **Connections that others start** to this PC are left to Windows' own firewall, which asks for an administrator before it lets a program accept them.
 - Programs that connect to built-in addresses without DNS stop working. Telegram Desktop is a likely example; not tested.
 
-**`strict_udp`** (off unless the server sends it) limits UDP on every port the same way. DNS, the local network and getting an address from the router keep working. Calls by address stop, or fall back to TCP if the program can, and many online games stop. It is meant for a PC where a VPN of this kind was found. Known VPN ports are blocked either way.
+**`strict_udp`** ("Block unknown calls", off unless the server sends it) limits UDP on every port, and ping, the same way. DNS, the local network and getting an address from the router keep working. Calls by address stop, or fall back to TCP if the program can, and many online games stop. It is meant for a PC where a VPN of this kind was found. Known VPN ports are blocked either way.
+
+### Only installed programs can go online
+
+`FilterConfig.only_installed`, off unless the server sends it (the Child preset turns it on). The rules above say which addresses are open, for every program alike. This switch says which programs may use them. `agent/src/wfp/programs.rs` holds the rules, `agent/src/process/online.rs` decides about each program.
+
+**The rules** are in a sublayer of their own, "ShalomKarr Filter, programs". Windows lets a connection through only if both sublayers do, so neither can open what the other blocks. For IPv4 and IPv6, for connections that go out and those that come in:
+
+| Weight | Rule |
+|---|---|
+| 6 | Block pings that go out, for everyone, also for Windows and administrators: Windows' core sends the pings of all programs, so the firewall cannot tell whose they are |
+| 1 | Block TCP and UDP for everyone. Without an address, so it also counts inside the house and on this PC itself (127.0.0.1) |
+| 5 | Permit SYSTEM, Windows' service accounts, and programs an administrator started with the Windows prompt (`ALE_USER_ID` with a security descriptor), and `System`, the core of Windows |
+| 5 | Permit each installed program, by its exact path (`ALE_APP_ID`), four rules for each |
+
+Other protocols are left to the rules above: a standard user cannot open them, and Windows needs some to find routers and neighbours.
+
+**What counts as installed.** The file is on the drive of Windows, and nobody but Windows and administrators owns or can change the file or its folder, or can move or delete one of the folders above it. The rights are read, not guessed from the path: some folders in Program Files and Windows are open to everyone. Of the Store apps only those count that come with Windows (`COME_WITH_WINDOWS`), because anyone can install from the Store without an administrator: the apps that Microsoft names as preinstalled in [Policy-based in-box app removal](https://learn.microsoft.com/en-us/windows/configuration/policy-based-inbox-app-removal/policy-based-inbox-app-removal) without Quick Assist, those of Windows 10 in [Keep removed apps from returning during an update](https://learn.microsoft.com/en-us/windows/application-management/remove-provisioned-apps-during-update) without App Installer, Family Safety, and parts of Windows such as the Store itself and Windows Security. Others of Microsoft, such as WinDbg or Power Automate, need the manager like every Store app. Other drives, USB sticks and shared folders never count: whoever prepared them chose the rights that Windows reads there.
+
+**Which file is looked at.** A path is only a name, and the person chooses names. So the agent takes the name of the running process as Windows keeps it, opens that file once in the exact form (`\\?\`), and asks the open file for its rights, its original name and its full name (`Image` in `agent/src/process/identity.rs`). It then asks Windows whether this file is what runs. If not, or if Windows does not say, the program gets nothing. Windows' own protected processes say nothing; they are left out where only an administrator could have put the file there. Ordinary paths are not enough, because Windows changes some names before it looks. Its function for version information does so even with an exact path, so the agent reads that part of the file itself. A program that was started under another name than the full one of its file is refused, because the rules go by the full one. The process monitor and the program list of Full Internet Block use the same open file. When the file of a running program cannot be opened, or what is in it is locked, the monitor tries again at each look. After 5 tries, about 10 seconds, it closes the program if a person started it and people can change the place it is in. An installed program is never closed for this, nor one on another PC. A game on another drive that keeps its own file locked would be closed; add it by installing it on the drive of Windows.
+
+**Windows' own tools** and languages that run what they are given stay offline for people, wherever the file is and whatever it is called (file name and original name). Windows itself, services and administrators can still use them. The list is `TOOLS`, from Microsoft's recommended block list for App Control and more of the same kind:
+
+| Kind | Examples | What an ordinary home notices |
+|---|---|---|
+| Commands and scripts | `powershell`, `cmd`, `wscript`, `cscript`, `mshta`, `wmic`, `wsl` | Nothing. Scripts that download something stop |
+| Programs that run a library or a package | `rundll32`, `regsvr32`, `dllhost`, `msiexec`, `installutil`, `wwahost` | Little. An installer that loads parts from the internet needs the Windows prompt. Old Store apps made of web pages stop |
+| Compilers and debuggers | `msbuild`, `csc`, `vbc`, `dotnet`, `cdb` | Nothing. A program started through `dotnet.exe` stops |
+| Fetching and sending | `curl`, `ftp`, `tftp`, `certutil`, `bitsadmin`, `nslookup`, `ssh` | Nothing |
+| Languages | `python`, `node`, `java`, `perl`, `ruby`, AutoHotkey | Minecraft: Java Edition cannot join servers. Lessons in programming lose the network |
+
+`ping` and `tracert` do not work while the switch is on. Remote Desktop stays as it is. Office macros run inside Word and Excel, which must go online, so they are not stopped by this.
+
+**How the agent learns a program.** Nothing is listed in advance. Every 2 seconds it looks at the programs that people started, and Windows tells it at once about each connection that these rules refused (`FwpmNetEventSubscribe1`). An installed program is then permitted for good. So the first connection of a program that was never seen before can fail once, and works when the program or the person tries again. One look takes about a second at most and reads at most 4 signatures; what is left comes with the next look, installed programs first. New settings and the check of the rules come before the messages about refused connections. What is learned is kept in `known-programs.json` in the agent's folder, and the rights are read again every 10 minutes and at each start.
+
+Why not otherwise: a list of all programs in advance would be some thousand rules on an ordinary PC and still miss the next one. Conditions on the account or the integrity level alone cannot tell a browser from a self-made program, because both run as the same person. The firewall has no reliable condition for a whole folder.
+
+**It fails closed.** The rules are persistent, so without the agent a new program stays offline and a known one has what it has today, the local network. If the rules cannot be installed, the rules for addresses stay as they are, the dashboard shows a problem (`programs`), and the agent tries again every 2 seconds. Uninstall removes them. When an update is undone, setup removes them and the browser policies below before the old version starts, because one from before 0.5.2 does not know them. If that fails, the reason is in the result of the update, and setup's service tries again at each start of the PC.
+
+**An older setup program** (0.5.1 and before) does not know these rules. Used to uninstall 0.5.2, it leaves them behind, and programs that were not seen before stay offline although there is no filter. Start the setup program of 0.5.2 or later then: it finds rules or browser policies without a filter, asks, and removes them, with all else of the filter in the network settings, certificates and browsers. That needs an administrator, but no code, because no filter is there. Installing again with it also puts everything in order.
+
+**A program in a personal folder** can be allowed by the manager, on the page of the PC; a family can do so for its own PCs. What is saved is the maker in the signature and the original name inside the file, never a path or file name (`online_programs`). The person could put another file in its place, so the agent holds the file while the program runs: nobody can change, rename or delete it then. Only after that it lets Windows check the signature; what was found out before does not count. It also checks that every running program of that path runs that very file, then and again every 2 seconds. If another one appears under the name, the maker's program is closed out on this PC until the settings change, and the manager sees a bypass attempt (`program_swapped`). The permits belong to the agent's session and end with the program or the agent. A tool from the list cannot be allowed, and neither can a file of more than 400 MB, because the check would take too long. A Store app is allowed by its package name and the maker's id. Everyone can make Windows tell large and small letters apart in a folder of their own, and the firewall does not: a second file there would have the permit of the first. So a program below such a folder is closed out in the same way, whether a second one runs or not. What is left: up to 2 seconds until the agent notices, once until the settings change or the agent starts anew.
+
+**What the manager sees:** each refused program once a day (`program_refused`: file name, reason, and maker if Windows trusts the signature), at most 30 a day. The path is not sent, because it holds the person's name.
+
+**With other settings**
+
+| Setting | What counts |
+|---|---|
+| Watch-only mode | Nothing is refused. Every 2 seconds the agent looks which programs have a connection and records what it would refuse (`would_block_net`). Very short connections are missed |
+| Full Internet Block | Both count, so the stricter rule wins |
+| Pause | Opens sites, not programs. The switch stays on |
+| Work tools | Decides about ports and VPNs, this switch about programs. With both on, SSH programs (`ssh`, `scp`, PuTTY, WinSCP) may go online when they are installed; the other tools may not |
+| Block unknown calls | Independent. The Child preset turns both on |
+
+**Browsers.** While the switch is on, policies in `HKLM` for Chrome, Edge, Brave, Vivaldi and Opera forbid remote control of the browser, running it without a window, turning on developer mode for extensions, and helper programs of extensions that were not installed by an administrator. This can stop the link between a browser extension and a password manager that was installed for one person only. A policy that someone else set stays. They go when the switch goes off and at uninstall. Firefox has no such policies.
+
+**What this stops**
+
+- A program that someone wrote or downloaded, started from the desktop, Downloads, Temp, another drive or a USB stick: no TCP, no UDP, no ping, not to the internet, not to other devices in the house, not to programs on this PC
+- The same program under the name of an installed one, or put in the place of an allowed one
+- A script in PowerShell, Python, Node and the other tools above, as long as it uses its own connection
+- An installed browser that a self-made program steers through the browser's own remote control, except Firefox
+
+**What it does not stop**
+
+- **Code inside an allowed program.** A person can change the memory of their own programs, load a library into them, or start some of them with settings that make them run a script. Windows allows that, and only a driver or App Control could forbid it. This is the largest gap. It takes more skill than writing a tunnel, and tools for it exist
+- **Programs that run add-ons or scripts of their own**: editors, games with mods, programs built on a browser engine, Office macros
+- **A browser window inside another program** (WebView2). The page is loaded by Microsoft's own installed program, so it works for a self-made one too. It reaches only the sites that are open
+- **Web pages** that carry other data through a site that is open. Only the list of sites limits that
+- **Names.** Windows' DNS service asks for every program, and the filter's DNS server cannot see for which. With "Only sites on my list" or "Only kinds of sites I allow" the filter does not pass on names that are not open, so nothing leaves this way. With "Everything except what I block" a slow tunnel through names of one's own domain stays possible
+- **Windows' own services.** Its transfer service (BITS) fetches and sends files for any program, and its file sharing opens shared folders in the house for any program. Both reach only addresses that are open
+- **Another account** on this PC, if the person knows its password
+
+Not yet seen on a PC: everything in this section is covered by unit tests only.
 
 ### Full Internet Block
 
@@ -350,6 +466,7 @@ Limits:
 - **It fails closed** like the address gate: the rules are persistent and the setting is saved, so ending the agent or restarting the PC changes nothing. Uninstall removes them, and an older version empties the sublayer at start.
 - **A web proxy on another device** is no way out for a browser, on a printer port either: the ports are open to Windows' own programs only. What remains: a device in the house that works with someone on this PC can receive what is printed, and pass it on. Windows' file transfer service (BITS) runs in `svchost.exe`, so a device that offers a proxy on port 5357 or 5358 could be used through it.
 - **Not open:** SMB (445). It would open every shared folder in the house, and current Windows 11 reaches a shared printer over other ports anyway. A printer that another PC shares does not work during the block; one with its own network connection does. WSD printers that print over port 80 or 3911 must be added by IPP or as a TCP/IP printer. The makers' own scan and ink programs cannot reach the printer.
+- **Not seen:** a bridged virtual machine, see the limits in the section above.
 - **DNS:** every name leads to the block page, in every mode, also allowed sites, page parts and Windows Update, except exactly our server's name. Names that no public server knows (one word, or an ending such as `.local`, `.lan`, `.home` or `.internal`, see `is_never_public` in `agent/src/dns/netcfg.rs`) are asked only of servers inside the network and accepted only with addresses inside it. A printer whose name has a public ending, such as `.box`, must be added by its address. Blocked names are not logged during the block, because every program keeps looking for the internet.
 - **Page checking:** the proxy refuses every request and ends open connections, because it runs inside the agent, which the firewall lets out.
 - **Updates:** setup cannot go online itself then. It takes the agent's word (`server_reached` in `/api/pause-status`) for whether the new version reaches our server.
@@ -358,8 +475,11 @@ Limits:
 ### Persistence and auto-repair
 
 - Rules are created as **persistent** (survive engine restarts)
-- Every **15 seconds**, the manager compares the installed rules with the expected set
-- If they differ, all rules are reinstalled. The same check retries when the Windows firewall service starts late
+- `programs.rs` does the same for its own sublayer
+- Every **15 seconds**, the manager compares every filter in our sublayer with those it installed: the number Windows gave it, and what it does (layer, action, weight, addresses, ports, protocols and programs). So one that was deleted, replaced or changed is noticed, and so is one that someone else added
+- The permits of `gate.rs` are compared by number. Windows has no function to change a filter, only to delete it and add a new one, and that gets a new number. The rules are also compared by content, because they are kept on the disk
+- If anything differs, all of it is put back, filters of others in our sublayer are removed, and the manager sees a bypass attempt (`firewall_changed`). The same check retries when the Windows firewall service starts late
+- **Limit:** only our own sublayer is looked at. An administrator can add a sublayer with rules that win over ours, and the check does not see that
 - Rules stay in place when the service stops, so Safe Mode is not a way around them. Only uninstall removes them
 - The watchdog starts the agent again when it stops or hangs, so rules keep being checked
 
@@ -372,7 +492,7 @@ All WFP API calls (`FwpmEngineOpen0`, `FwpmFilterAdd0`, etc.) are wrapped in saf
 | What | How often | Why not a message from Windows |
 |---|---|---|
 | Firewall rules | 15 seconds | `FwpmFilterSubscribeChanges0` exists, but it would also report every address the agent itself permits, many a minute. Only an administrator can change the rules, and it can only be tested by changing a PC's firewall |
-| Running programs | 2 seconds | Without polling this needs either a signed kernel driver or event tracing, which an administrator can stop without a trace. Reading the list of programs is quick, and each program is examined only once |
+| Running programs, looked at twice: to close some, and for the rules for programs | 2 seconds | Without polling this needs either a signed kernel driver or event tracing, which an administrator can stop without a trace. Reading the list of programs is quick, and each program is examined only once |
 | Hosts file | 3 seconds | One small file. Reading it costs less than watching the folder |
 | Browser proxy policies | 10 seconds | Part of the loop that also follows pauses and the list of banks |
 
@@ -408,8 +528,9 @@ Detects and kills applications that could be used to bypass the filter.
    - **Name match** (case-insensitive): e.g., `tor.exe`
    - **Path match**: e.g., contains `\Tor Browser\`
    - **Original name**: the name the maker put inside the file, so renaming `openvpn.exe` does not help
-   - **Maker**: part of the company name in the file's signature, for example `Psiphon`
-   - **Contents**: Tor and its helpers, v2ray, Xray, sing-box and Clash (mihomo) are recognised by a text inside the file (`way_around` in `agent/src/process/identity.rs`). Checked on 2026-12-24 with v2ray 5.53.0, Xray 26.12.22, sing-box 1.14.11, mihomo 1.19.35 and nekoray 4.0.1. A copy that was packed or built to hide this text is not found
+   - **Maker**: part of the company name in the file's signature, for example `Psiphon`. Here the signature is not checked, because the name only ever closes a program: a faked one closes the program of whoever faked it. Where a signature lets a program run (Full Internet Block, below), Windows checks it first, without going online
+   - **Contents**: Tor and its helpers, v2ray, Xray, sing-box, Clash (mihomo), OpenVPN and WireGuard are recognised by a text inside the file (`way_around` in `agent/src/process/identity.rs`). Checked on 2026-12-24 with v2ray 5.53.0, Xray 26.12.22, sing-box 1.14.11, mihomo 1.19.35 and nekoray 4.0.1, and with `openvpn.exe` 2.5.10, 2.6.12 and 2.7.10 and WireGuard for Windows 1.1.1. So a copy of these without its signature and original name is still closed. A copy that was packed or built to hide this text is not found, and neither are other VPN programs without their signature, for example those built on OpenVPN 3 or on WireGuard's library
+   - What was found in a file is remembered until the file changes. The change is taken from the number in Windows' own journal of the drive, because anyone can give a file the size and time of another. On a drive without such a journal, a file is read again for each start
 3. If matched: `TerminateProcess` immediately
 4. Log the blocked launch (app name, process name, PID, path, reason)
 
@@ -467,7 +588,9 @@ Prevents bypassing the filter by changing system network settings.
 1. **On startup**, capture known-good values for all monitored settings
 2. **When something under `HKLM\SOFTWARE\Policies` changes**, Windows tells the agent, which compares the browser policies a second later. It also looks every 15 seconds by itself. The hosts file is read every 3 seconds
 3. **If changed:** revert immediately by writing the known-good values back. Values that are already right are not written or logged
-4. **Hosts file:** stored as a SHA-256 hash + content backup in memory; if the hash changes, the file is overwritten with the backup
+4. **Hosts file:** its content is kept in memory; if the file is changed or deleted, the content is written back (`watchdog/src/hosts_guard.rs`, used by both services). A file that cannot be read when the service starts, because another program holds it, is learned as soon as it can be read
+
+   What is there when the service starts is taken as right. Nothing on the PC could say otherwise: many PCs have entries of their own there, for example for work. Only an administrator can change the file, and who changes it while the filter does not run could change a saved copy as well. It also gives little: an address from the hosts file opens only if our DNS server gave out the same one for an allowed site
 5. **Proxy settings** are policies written every 10 seconds, so there is nothing per user to watch. A PC that needs a proxy to reach the internet must have it set for the whole PC by an administrator. Uninstalling removes the policies. While page checking is off, a complete proxy policy of another product stays as it is. Turning page checking on replaces it, and turning it off does not bring it back
 
 The watchdog also puts back the hosts file, on its own. It does not watch the registry.
@@ -498,7 +621,7 @@ When a domain is blocked, the DNS resolver returns `127.0.0.1`. The browser then
   - The blocked domain name
   - The category (Adult, Gambling, Malware, etc.), or "Blocked by the manager". During Full Internet Block the header says so, and there is no Request Unblock button
   - A timestamp
-  - A **Request Unblock** button, which posts to the agent's own `/api/request-unblock`; the agent passes the request to the server
+  - "For how long?" with five choices, 1 hour chosen, and a **Request Unblock** button, which posts to the agent's own `/api/request-unblock`; the agent passes the request to the server
   - A **Report a problem** form
   - Footer branding: `filter.shalomkarr.com`
 
@@ -573,7 +696,7 @@ Each service gives a sign of life every 5 seconds through a Windows event, and c
 | Property | Agent | Watchdog |
 |----------|-------|----------|
 | Runtime | tokio (async) | std threads (no runtime) |
-| Dependencies | Many (DNS, WFP, SQLite, crypto) | Minimal (Win32 API, sha2) |
+| Dependencies | Many (DNS, WFP, SQLite, crypto) | Minimal (Win32 API) |
 | Binary size | 11.3 MB | 0.6 MB |
 | Attack surface | Larger | Minimal |
 
@@ -599,11 +722,11 @@ To close this, setup would have to keep a second, signed copy of the agent, and 
 
 ### WFP rule lifecycle
 
-WFP filter rules are created as persistent (not tied to the engine session). During normal operation, even if the agent process crashes, the WFP rules remain active in the kernel. Every 15 seconds the agent compares the installed rules with the expected set and reinstalls them if they differ. A clean stop leaves them in place; only uninstall removes the rules and the sublayer.
+WFP filter rules are created as persistent (not tied to the engine session). During normal operation, even if the agent process crashes, the WFP rules remain active in the kernel. Every 15 seconds the agent compares the installed rules, one by one, with those it installed and puts them back if anything differs. A clean stop leaves them in place; only uninstall removes the rules and the sublayer.
 
 ### Registry protection
 
-The agent and the watchdog each revert changes to the hosts file. DNS and proxy settings are kept by the agent alone, which the watchdog restarts if it stops.
+The agent and the watchdog each revert changes to the hosts file, from the same code. DNS and proxy settings are kept by the agent alone, which the watchdog restarts if it stops.
 
 ### Service hardening
 
@@ -613,7 +736,7 @@ The agent and the watchdog each revert changes to the hosts file. DNS and proxy 
 - An administrator can still take ownership of the files or run a program as SYSTEM. The person being filtered should have a standard Windows account
 - **An administrator can end both processes.** They have no right to do so on the processes themselves (`watchdog/src/ended.rs`), but that is only a speed bump: `taskkill` in an administrator's window switches on the debug privilege and passes it. We do not try to prevent it with a critical-process flag or a driver. Instead the internet stays closed while the agent is dead, Windows starts it again, and the manager is told
 - The watchdog notes each end of the agent that nobody asked for in `ended.log`, and at its own start notes that it was ended itself. The agent sends the notes as bypass attempts. Three ends of the agent within five minutes show as an alert on the dashboard for a day. A crash counts too, because it looks the same from outside
-- Windows restarts a service that ends unexpectedly after 5, 10 and then every 30 seconds
+- **Both services ended at once:** then neither can start the other, and Windows does it. Setup tells it to at install and at each update (`set_recovery` in `installer/src/main.rs`, `sc failure`): a service that ends unexpectedly is started again after 5 seconds the first time, 10 seconds the second time and 30 seconds each time after that. The count goes back to zero after a day without a failure. Measured in the VM ([PROOF.md](../PROOF.md)): the filter ran again after about 11 seconds in one run and 6 seconds in another. Until then the firewall rules keep the internet closed. A normal stop is not an unexpected end, so Windows does not undo it; only SYSTEM can ask for one
 
 ---
 
@@ -633,6 +756,7 @@ Stored at `C:\ProgramData\ContentFilter\config.dat`.
   "dns_upstream": "1.1.1.3",
   "categories": ["Adult", "Gambling", "Malware", "Drugs", "Proxy"],
   "whitelisted_domains": [],
+  "site_ends": [],
   "blacklisted_domains": [],
   "blocked_apps": [],
   "schedules": [],
@@ -680,6 +804,19 @@ Dashboard config changes usually take effect within about 30 seconds without res
 
 5. **Auto-whitelist** — The API endpoint domain (`filter.shalomkarr.com`) is automatically whitelisted so config sync always works, in every mode
 
+### Sites opened on request
+
+A person asks for a site for 15 minutes, 1 hour, 1 day, 1 week or always. The time is only a wish. `reviewUnblockRequest()` in `workers/src/blocklists.ts` takes what the manager chose, counts it from the approval and stores the end in `open_until`. An empty `open_until` is always, as with every approval from before.
+
+- **In the policy:** the site is in `whitelisted_domains` and, with its end, in `site_ends`. When the time is over the server leaves out both. So the revision changes when an approval begins and when it ends, not in between.
+- **On the PC:** the agent looks every 10 seconds which ends have passed (`follow_time` in `agent/src/dns/mod.rs`), closes the site, and takes back its firewall permits as after a change of the settings. It needs no server for this. The ends are in the settings file, so they hold over a restart.
+- **The PC's clock does not decide** (`agent/src/clock.rs`). Each sync brings the server's time, and the agent counts on from it with a counter that no setting changes. While a site is open for a time, the agent keeps the time once a minute in `last-time.dat`. After a start without internet it takes the later of that and the PC's clock. So setting the clock back, which needs an administrator, wins at most the time the PC was off and a little over a minute, at each restart (118 seconds in the VM), and a clock that is ahead closes the site early until the server answers. A pause is different: it follows the PC's clock, and ends with a restart.
+- **Several approvals for one site:** the one that lasts longest counts, and "Close now" ends all of them. A site that is also on the manager's list stays open.
+- **A blocked site** stays in `blacklisted_domains` when it opens for a time, so it is blocked again afterwards. Always takes it out of that list.
+- **Filters before 0.5.2** know no ends. They close the site with the first sync after it, about 30 seconds later, and without internet not before they are online again. The dashboard says so.
+- **Two answers at the same moment:** only a waiting request can be answered, so the first counts and the other gets 409.
+- **Limit:** with web page checking on, a connection that already goes through the agent's proxy stays open until the browser or the site ends it, as after any other change.
+
 ### How sites open: three modes
 
 Each PC has one `mode`. The manager picks it in the dashboard, or a preset fills it in.
@@ -711,6 +848,7 @@ Only an IT partner or a super admin can turn it on. A family account can turn it
 | DNS | Answers every site, records `would_block` with the site and category |
 | Firewall | Our blocking rules are taken out, and the address gate lets every address through. What the rules would have blocked is not recorded |
 | Process monitor | Closes nothing, records `would_block_app` |
+| "Only installed programs can go online" | Refuses nothing, records `would_block_net` |
 | Web page checking | Lets every page through |
 
 - **Who can turn it on:** the setting comes only from the server, in the policy a PC gets with its own token. The server takes it from the PC's manager or a super admin. The local web server on the PC has no way to set it, and only SYSTEM can write the config file.
@@ -727,7 +865,7 @@ Only an IT partner or a super admin can turn it on. A family account can turn it
 
 ### Presets
 
-`dashboard/presets.js` holds the four presets. They are ordinary settings: mode, categories, safe search, allowed sites and set hours. Their hours have no `opens`, so they also work on older filters.
+`dashboard/presets.js` holds the four presets. They are ordinary settings: mode, categories, safe search, allowed sites and set hours. Their hours have no `opens`, so they also work on older filters. Child also turns on `strict_udp` and `only_installed`; both are shown in the form with what they cost, and can be switched off there. The other presets leave these two as they are. A PC whose filter is older than 0.5.2 is not offered `only_installed`, and the server refuses it.
 
 | Preset | Mode | Opens | No internet |
 |--------|------|-------|-------------|
@@ -780,7 +918,7 @@ The activation key works for one PC. Setup makes the device token itself and sav
 2. **Create install directory** — `C:\Program Files\ShalomKarr Filter\`
 3. **Write config** — `config.json` with device_id, account_id, device_token, api_endpoint
 4. **Download programs** — agent, watchdog and tray from the latest GitHub release, checked against the signed `update.json`, into the install directory
-5. **First gambling list** — Writes the 10 sites of `blocklists/gambling.txt` to `C:\ProgramData\ContentFilter\blocklists\`. It matters only until the agent has downloaded the full lists, or while it cannot. The DNS server the agent asks (1.1.1.3) already blocks adult and malware sites, but not gambling
+5. **First gambling list** — Writes the about 900 sites of `blocklists/gambling.txt` to `C:\ProgramData\ContentFilter\blocklists\`. It matters only until the agent has downloaded the full lists, or while it cannot. The DNS server the agent asks (1.1.1.3) already blocks adult and malware sites, but not gambling
 6. **Register uninstaller** — Writes to `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ShalomKarrFilter` for Add/Remove Programs
 7. **Create Start Menu shortcut** — Dashboard `.url` shortcut in Start Menu
 8. **Register tray app and browser extension** — Adds `ShalomKarrFilterTray.exe` to `HKLM\...\Run` for auto-start at login, and writes the [browser policies](#policies-that-setup-writes)
@@ -838,7 +976,7 @@ Leaving the hash out of the sync would not help: a token could still ask for it,
 
 1. User opens the status page (`http://127.0.0.1/`, Start Menu or tray) and enters the PIN. Five wrong tries refuse all PINs for 1 minute, doubling each time up to 64. The count is kept over a restart, in `pin-tries.dat`
 2. Selects pause duration (up to `max_pause_minutes` set by admin)
-3. Agent pauses DNS blocking for that duration (WFP rules stay active). With Full Internet Block on, the pause brings back the ordinary firewall rules and lets every program open that is not under Blocked apps: internet without a browser would be of no use. When the pause ends, programs that are not listed are closed again. Give no pause permission to someone who should not be able to do this
+3. Agent pauses DNS blocking for that duration. The firewall rules stay active, but every site that is looked up opens, so a pause is open internet apart from the blocked ports and protocols. With Full Internet Block on, the pause brings back the ordinary firewall rules and lets every program open that is not under Blocked apps: internet without a browser would be of no use. When the pause ends, programs that are not listed are closed again. Give no pause permission to someone who should not be able to do this
 4. Timer counts down; filtering resumes automatically, or at once with "Turn filter back on", which needs no PIN
 5. The pause is logged and uploaded to the backend
 
@@ -927,9 +1065,9 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 | `DELETE` | `/api/devices/{id}/pin` | Session | Remove the PIN |
 | `GET` | `/api/devices/{id}/logs` | Session | Activity logs of one PC. Filters: event_type, from and before; `X-Total-Count` gives the number of all matches |
 | `GET` | `/api/devices/{id}/unblock-requests` | Session | Device-specific unblock requests |
-| `POST` | `/api/devices/sync` | Device | Send the applied revision, the pause that is running and any problems; get the current policy, its revision and any pause command. Also marks the device as seen |
+| `POST` | `/api/devices/sync` | Device | Send the applied revision, the pause that is running and any problems; get the current policy, its revision, the server's `time` and any pause command. Also marks the device as seen |
 | `POST` | `/api/devices/logs` | Device | Upload activity logs. An entry with an `id` is stored once, however often it is sent. At most 1000 entries at once. 429 over the [limit of the account](#what-a-pc-can-store), and the PC sends them again. 403 when the account is suspended or denied |
-| `POST` | `/api/devices/unblock-request` | Device | Ask the admin to allow a domain. 20 per hour per PC. Whole endings are refused |
+| `POST` | `/api/devices/unblock-request` | Device | Ask the admin to allow a domain. `minutes` is 15, 60, 1440, 10080 or 0 for always; missing from filters before 0.5.2. For a site that already waits, the newer time counts. 20 per hour per PC, and 20 changes of the time. Whole endings are refused |
 | `POST` | `/api/devices/reports` | Device | Send a problem report. The PC picks the id, so sending twice stores it once. 20 per hour per PC |
 | `GET` | `/api/reports` | Session | Problem reports from the account's PCs |
 | `PUT` | `/api/reports/{id}` | Session | `{"done": true}` or `false` |
@@ -957,7 +1095,7 @@ Static HTML in `dashboard/`, without a build step. Each page loads `app.js`, the
 | `PUT` | `/api/partners/{id}/suspend` | Super Admin | Suspend partner, or an active family |
 | `PUT` | `/api/partners/{id}/activate` | Super Admin | Reactivate partner, or a suspended family. 409 for a family that never confirmed its address |
 | `GET` | `/api/unblock-requests` | Session | List all unblock requests (filterable by status) |
-| `PUT` | `/api/unblock-requests/{id}` | Session | Approve or deny an unblock request, or end an approval (`revoked`) |
+| `PUT` | `/api/unblock-requests/{id}` | Session | Approve (`minutes` as above) or deny a waiting unblock request, or end an approval (`revoked`). 409 when it was already answered |
 
 **Device auth:** `Authorization: Bearer <device_token>`. The token is issued once at activation and only its SHA-256 is stored. PINs are checked on the PC, so they work offline.
 
@@ -1081,7 +1219,7 @@ uninstall_challenges (id TEXT PK, device_id FK, challenge_code, response_code,
                      expires_at, used DEFAULT 0, created_at)
 blocklist_entries   (not used; no address reads or writes it)
 unblock_requests    (id TEXT PK, device_id FK, domain, reason, status DEFAULT 'pending',
-                     reviewed_by, reviewed_at, created_at)
+                     reviewed_by, reviewed_at, created_at, asked_minutes, open_until)
 problem_reports     (id TEXT PK, device_id FK, kind, domain, message, version, created_at, received_at, done_at)
 email_otps          (id TEXT PK, account_id FK, code, purpose, expires_at, used DEFAULT 0, created_at, challenge_hash)
 password_resets     (id TEXT PK, account_id FK, code, expires_at, used DEFAULT 0, created_at)
@@ -1218,7 +1356,7 @@ A small extension (Manifest V3) that shows the filter's status and asks for a bl
 
 - **Badge:** nothing when the filter is on, `P` when paused, `!` when watch-only or not running. It is one status for the whole PC, read once a minute from `http://127.0.0.1/api/pause-status`
 - **Popup:** the status and the current site. It says that a site is blocked or not blocked only when the filter on the PC says so, and "Not known" otherwise
-- **Request Unblock:** only for a tab that shows our block page, which the popup knows by the page's title. It sends the domain to `http://127.0.0.1/api/request-unblock`, and the agent passes it to the server. If the browser shows an error instead of the block page, the button stays off
+- **Request Unblock:** only for a tab that shows our block page, which the popup knows by the page's title. It sends the domain and the chosen time to `http://127.0.0.1/api/request-unblock`, and the agent passes it to the server. If the browser shows an error instead of the block page, the button stays off
 - **Permissions:** `activeTab`, `alarms`, and `http://127.0.0.1/*`
 
 ### Does it install by itself?
@@ -1308,7 +1446,7 @@ Each line can be checked in the code. Other filters were not measured, so there 
 | **Encrypted DNS** | Known servers blocked by name (Proxy list) and by address (11 providers), DNS over TLS by port, and turned off in browsers by policy | `agent/src/wfp/rules.rs`, `agent/src/registry/` |
 | **VPN and proxy ports** | OpenVPN, WireGuard, L2TP, PPTP, IKEv2, SSH, SOCKS, WARP, Tor. `allow_work_tools` opens SSH, L2TP, IKEv2, OpenVPN and WireGuard | `agent/src/wfp/rules.rs` |
 | **Repair** | Agent and watchdog restart each other. Firewall rules, DNS settings, browser policies and the hosts file are put back | `watchdog/`, `agent/src/wfp/manager.rs`, `agent/src/registry/` |
-| **Agent program** | The watchdog compares its SHA-256 every 30 seconds and puts a changed or removed program back | `watchdog/src/file_integrity.rs` |
+| **Agent program** | The watchdog compares it with its copy every 30 seconds and puts a changed or removed program back | `watchdog/src/file_integrity.rs` |
 | **Settings file** | In a folder only SYSTEM can open, and encrypted by Windows | `agent/src/secret.rs`, `agent/src/lockdown.rs` |
 | **Block page** | On the PC itself, with dark mode and pausing by PIN | `agent/src/blockpage/` |
 | **Server** | Cloudflare Workers and D1. The source is in this repository | `workers/` |

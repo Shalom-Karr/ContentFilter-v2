@@ -1,0 +1,47 @@
+# Category: Food
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): Online food ordering, Online food retailers of the United States
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+10bis.co.il
+apetito.com
+bookatable.co.uk
+chefcookit.com
+chowbus.com
+chownow.com
+deliverydudes.com
+doordash.com
+eatstreet.com
+eda.yandex
+ele.me
+fantuan.ca
+favordelivery.com
+food.bolt.eu
+foodora.com
+foodora.se
+getir.com
+glovoapp.com
+grubhub.com
+hellofresh.de
+homechef.com
+ifood.com.br
+just-eat.co.uk
+justeat.it
+justeattakeaway.com
+lezzoo.com
+menulog.com.au
+pedidosya.com.ar
+pinkdot.com
+postmates.com
+rebelfoods.com
+samokat.ru
+seamless.com
+skipthedishes.com
+sunbasket.com
+swiggy.com
+talabat.com
+thrivemarket.com
+tokushimaru.jp
+ubereats.com
+webstaurantstore.com
+wolt.com
+zerocater.com

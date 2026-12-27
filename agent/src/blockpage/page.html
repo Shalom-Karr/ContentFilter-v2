@@ -111,6 +111,7 @@
   .unblock-btn {
     display: block;
     width: 100%;
+    min-height: 44px;
     padding: 10px;
     margin-top: 16px;
     background: var(--accent-light);
@@ -124,6 +125,16 @@
     text-decoration: none;
   }
   .unblock-btn:hover { opacity: 0.85; }
+  .times { border: 0; margin-top: 16px; }
+  .times legend { font-size: 14px; }
+  .times div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .times label { flex: 1 0 auto; position: relative; margin: 0; font-size: 14px; cursor: pointer; }
+  .times input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .times span { display: flex; align-items: center; justify-content: center; min-width: 60px; min-height: 44px; padding: 0 6px; border: 1px solid var(--border); border-radius: 8px; }
+  .times :checked + span { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-light); color: var(--accent); font-weight: 600; }
+  .times :focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (max-width: 520px) { .times label { flex-basis: 30%; } }
+  #unblock-btn { background: var(--accent); color: var(--card); }
   .second { background: none; border-color: var(--border); color: var(--text); }
   h2 { font-size: 16px; margin: 24px 0 12px; }
   .hint, #report-done { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
@@ -155,6 +166,7 @@
       <span class="info-label">Time</span>
       <span class="info-value" id="blocked-time">—</span>
     </div>
+    <fieldset class="times" id="times"><legend>For how long?</legend><div><label><input type="radio" name="minutes" value="15"><span>15 minutes</span></label><label><input type="radio" name="minutes" value="60" checked><span>1 hour</span></label><label><input type="radio" name="minutes" value="1440"><span>1 day</span></label><label><input type="radio" name="minutes" value="10080"><span>1 week</span></label><label><input type="radio" name="minutes" value="0"><span>Always</span></label></div></fieldset>
     <button type="button" class="unblock-btn" id="unblock-btn">Request Unblock</button>
     <button type="button" class="unblock-btn second" id="report-open">Report a problem</button>
     <form id="report" hidden>
@@ -184,7 +196,7 @@
   if (category === 'FullBlock') {
     document.querySelector('h1').textContent = 'Full Internet Block is on';
     document.querySelector('.header p').textContent = 'This PC has no internet. Printing over WiFi works.';
-    document.getElementById('unblock-btn').hidden = true;
+    document.getElementById('unblock-btn').hidden = document.getElementById('times').hidden = true;
   }
   // Null when those hours ended after the site was looked up.
   if (category === 'OffHours' && hours) {
@@ -200,20 +212,20 @@
     OffHours: hours && hours.list_opens ? 'Not on the allowed list' : 'No-internet hours', NotListed: 'Not on the allowed list', Unknown: 'We do not know this site', BlockedByManager: 'Blocked by the manager' };
   document.getElementById('blocked-category').textContent = plainNames[category] || category;
   document.getElementById('blocked-time').textContent = new Date().toLocaleString();
-  var btn = document.getElementById('unblock-btn');
+  var btn = document.getElementById('unblock-btn'), times = document.getElementById('times');
   btn.onclick = function() {
-    btn.disabled = true;
+    btn.disabled = times.disabled = true;
     btn.textContent = 'Sending...';
     fetch('/api/request-unblock', {
       method: 'POST',
       credentials: 'omit',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ domain: domain, reason: 'Requested from the block page' })
+      body: JSON.stringify({ domain: domain, reason: 'Requested from the block page', minutes: Number(times.querySelector(':checked').value) })
     }).then(function(r) {
       if (!r.ok) throw new Error();
       btn.textContent = 'Request sent';
     }).catch(function() {
-      btn.disabled = false;
+      btn.disabled = times.disabled = false;
       btn.textContent = 'Could not send. Try again';
     });
   };

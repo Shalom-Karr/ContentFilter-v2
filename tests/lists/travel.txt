@@ -1,0 +1,49 @@
+# Category: Travel
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): Online travel agencies, Travel websites, Vacation rental
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+airbnb.com
+aviasales.ru
+busbud.com
+cheapair.com
+cheaptickets.com
+cleartrip.com
+clickandboat.com
+clickbus.com.br
+cofman.com
+dayuse.com
+easemytrip.com
+elong.com
+esky.pl
+expedia.com
+flightfox.com
+govoyagin.com
+guidetoiceland.is
+hitchwiki.org
+hotelquickly.com
+hotwire.com
+inyourpocket.com
+makemytrip.com
+maps.hitchwiki.org
+niumba.com
+omio.com
+onthebeach.co.uk
+opodo.com
+otalo.com
+plumguide.com
+priceline.com
+qunar.com
+raileurope.com
+redbus.in
+skift.com
+sonder.com
+tourradar.com
+traum-ferienwohnungen.de
+travelmuse.com
+travelocity.com
+travelstart.co.za
+tripping.com
+trippy.com
+viva.com
+vrbo.com
+wanderu.com

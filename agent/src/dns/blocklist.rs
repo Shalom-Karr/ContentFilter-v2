@@ -250,6 +250,15 @@ impl BlocklistManager {
             && (*self.safe_search.read().unwrap() || safesearch::safe_host(domain).is_none())
     }
 
+    /// Replaces the sites the manager opened. Returns true if this changed anything.
+    pub fn set_opened(&self, sites: HashSet<String>) -> bool {
+        let mut whitelist = self.whitelist.write().unwrap();
+        let changed = *whitelist != sites;
+        *whitelist = sites;
+        changed
+    }
+
+    #[cfg(test)]
     pub fn add_whitelist(&self, domain: &str) {
         self.whitelist
             .write()
@@ -273,6 +282,23 @@ impl BlocklistManager {
             is_whitelisted || blacklist.contains(d)
         });
         is_whitelisted
+    }
+
+    /// Why `domain` may not open because it is only another name for `target`. With only allowed sites or kinds open, or
+    /// at night, every other name counts as blocked. That is about the name that was asked, and not about where it leads.
+    pub fn why_not_led_to(&self, domain: &str, target: &str) -> Option<FilterCategory> {
+        use FilterCategory::{BlockedByManager, FullBlock, NotListed, OffHours, Unknown};
+        let why = self.is_blocked(target).filter(|c| !matches!(c, FullBlock | NotListed | OffHours | Unknown));
+        why.filter(|c| *c == BlockedByManager || !self.is_opened_by_manager(domain))
+    }
+
+    /// Whether an address that was opened for these names must close now: the name that was asked, then where it leads,
+    /// with spaces between. A name with a safe version counts too, which drops the normal search addresses.
+    pub fn closes(&self, opened: &str) -> bool {
+        let (domain, targets) = opened.split_once(' ').unwrap_or((opened, ""));
+        self.is_blocked(domain).is_some()
+            || self.safe_host(domain).is_some()
+            || targets.split_whitespace().any(|target| self.why_not_led_to(domain, target).is_some())
     }
 
     /// Check whether a domain is blocked.
@@ -382,180 +408,14 @@ pub fn category_filename(cat: FilterCategory) -> &'static str {
     }
 }
 
-/// The `-only` lists: the plain ones of the same name also hold thousands of advertising and statistics
-/// sites, and ordinary pages break without those.
-fn public_blocklist_urls(cat: FilterCategory) -> Vec<&'static str> {
-    match cat {
-        FilterCategory::Adult => vec![
-            "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts",
-            "https://nsfw.oisd.nl/domainswild",
-        ],
-        FilterCategory::Gambling => vec![
-            "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/gambling-only/hosts",
-        ],
-        FilterCategory::Malware => vec![
-            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif.medium-onlydomains.txt",
-        ],
-        FilterCategory::SocialMedia => vec![
-            "https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/social-only/hosts",
-        ],
-        FilterCategory::Drugs => vec![
-            "https://raw.githubusercontent.com/blocklistproject/Lists/master/drugs.txt",
-        ],
-        FilterCategory::RemoteControl => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/remote-control/domains"],
-        FilterCategory::Piracy => vec!["https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/anti.piracy-onlydomains.txt"],
-        FilterCategory::Videos => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/audio-video/domains"],
-        FilterCategory::Music => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/radio/domains"],
-        FilterCategory::Comics => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/manga/domains"],
-        FilterCategory::Gossip => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/celebrity/domains"],
-        FilterCategory::Sports => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/sports/domains"],
-        FilterCategory::Forums => vec![
-            "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/forums/domains",
-            "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/blog/domains",
-        ],
-        FilterCategory::Webmail => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/webmail/domains"],
-        FilterCategory::FileSharing => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/filehosting/domains"],
-        FilterCategory::Crypto => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/bitcoin/domains"],
-        FilterCategory::Money => vec![
-            "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/bank/domains",
-            "https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/financial/domains",
-        ],
-        FilterCategory::Jobs => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/jobsearch/domains"],
-        FilterCategory::Shopping => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/shopping/domains"],
-        FilterCategory::News => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/press/domains"],
-        FilterCategory::ShortLinks => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/shortener/domains"],
-        FilterCategory::Ads => vec!["https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt"],
-        FilterCategory::Gaming => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/games/domains"],
-        FilterCategory::Violence => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/agressif/domains"],
-        FilterCategory::Proxy => vec![
-            "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/doh-vpn-proxy-bypass-onlydomains.txt",
-        ],
-        FilterCategory::Dating => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/dating/domains"],
-        FilterCategory::Chat => vec!["https://raw.githubusercontent.com/olbat/ut1-blacklists/master/blacklists/chat/domains"],
-        // Only our own short list in blocklists/.
-        FilterCategory::Weapons | FilterCategory::AlcoholTobacco | FilterCategory::Ai | FilterCategory::Astrology | FilterCategory::Travel | FilterCategory::Food | FilterCategory::Health | FilterCategory::Education | FilterCategory::Religion => vec![],
-        FilterCategory::OffHours | FilterCategory::NotListed | FilterCategory::BlockedByManager | FilterCategory::Unknown | FilterCategory::FullBlock => vec![],
-    }
-}
-
-/// Well-known sites the public list of a category has although they are something else.
-fn misfiled(cat: FilterCategory) -> HashSet<&'static str> {
-    let sites = match cat {
-        // Music is a choice of its own.
-        FilterCategory::Videos => include_str!("../../../blocklists/music.txt"),
-        FilterCategory::Music => "programme-tv.net programme.tv rtve.es rtl.de rtl.fr rtbf.be francetvinfo.fr cwtv.com wgntv.com wbaltv.com \
-            woodtv.com ketv.com cesoirtv.com",
-        FilterCategory::Forums => "facebook.com facebook.net twitter.com gravatar.com badoo.com mlb.com vox.com imo.im",
-        FilterCategory::Webmail => "imo.im office365.com orkut.com",
-        FilterCategory::FileSharing => "behance.net imgur.com freepik.com istockphoto.com alamy.com sandisk.com snap.com slack-files.com \
-            filesusr.com 1und1.de 123-reg.co.uk",
-        FilterCategory::Gossip => "macrumors.com appleinsider.com nikonrumors.com canonrumors.com mlbtraderumors.com myheritage.com \
-            stripes.com freepeople.com healthypeople.gov scotlandspeople.gov.uk english.gov.cn",
-        FilterCategory::Comics => "angelfire.com kulichki.com galeon.com filestube.com",
-        FilterCategory::Money => "stripe.com trustarc.com truste.com lowes.com macys.com tesco.com walmart.ca mcdonalds.com delta.com \
-            jal.co.jp purdue.edu energystar.gov laposte.fr poste.it",
-        FilterCategory::Jobs => "bet365.com betfair.com betway.com football.com christianpost.com graph.org clickbank.net erodate.pl",
-        FilterCategory::Shopping => "booking.com trustpilot.com klarna.com",
-        FilterCategory::RemoteControl => "webex.com goto.com gotomeeting.com copilot.com azure-devices.net jumpcloud.com",
-        FilterCategory::ShortLinks => "t.co lnkd.in forms.gle app.link page.link wp.me we.tl flic.kr digg.com hover.com eepurl.com",
-        _ => "",
-    };
-    sites.split_whitespace().collect()
-}
-
-/// Refreshes stale lists on disk. Returns true if any file changed.
-pub async fn download_public_blocklists(dir: &Path, categories: &[FilterCategory]) -> bool {
-    let _ = std::fs::create_dir_all(dir);
-    let mut changed = false;
-
-    let client = super::download_client(std::time::Duration::from_secs(60));
-
-    for &cat in categories {
-        let urls = public_blocklist_urls(cat);
-        if urls.is_empty() {
-            continue;
-        }
-
-        let path = dir.join(category_filename(cat));
-        // The list itself can be a starter file from the installer, so its date says nothing.
-        let stamp = path.with_extension("downloaded");
-        if path.exists() {
-            if let Ok(meta) = std::fs::metadata(&stamp) {
-                if let Ok(modified) = meta.modified() {
-                    let age = std::time::SystemTime::now()
-                        .duration_since(modified)
-                        .unwrap_or_default();
-                    if age < std::time::Duration::from_secs(86400) {
-                        info!(category = ?cat, "Blocklist fresh (<24h), skipping download");
-                        continue;
-                    }
-                }
-            }
-        }
-
-        let mut all_domains = Vec::new();
-        for url in urls {
-            info!(category = ?cat, url = %url, "Downloading blocklist");
-            match client.get(url).send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    match resp.text().await {
-                        Ok(text) => {
-                            for line in text.lines() {
-                                let line = line.trim();
-                                if line.is_empty() || line.starts_with('#') {
-                                    continue;
-                                }
-                                let domain = extract_domain(line);
-                                if !domain.is_empty()
-                                    && domain != "localhost"
-                                    && domain != "broadcasthost"
-                                    && domain != "local"
-                                {
-                                    all_domains.push(domain.to_string());
-                                }
-                            }
-                        }
-                        Err(e) => warn!(url = %url, error = %e, "Failed to read blocklist body"),
-                    }
-                }
-                Ok(resp) => warn!(url = %url, status = %resp.status(), "Blocklist download failed"),
-                Err(e) => warn!(url = %url, error = %e, "Blocklist download error"),
-            }
-        }
-
-        let misfiled = misfiled(cat);
-        all_domains.retain(|domain| !matcher::matches_any(domain, |d| misfiled.contains(d)));
-        if !all_domains.is_empty() {
-            // Merge with existing curated entries instead of overwriting
-            let mut merged: std::collections::HashSet<String> = all_domains.into_iter().collect();
-            if path.exists() {
-                if let Ok(existing) = parse_domain_file(&path) {
-                    for d in existing {
-                        merged.insert(d);
-                    }
-                }
-            }
-            let count = merged.len();
-            let mut sorted: Vec<_> = merged.into_iter().collect();
-            sorted.sort();
-            if let Err(e) = std::fs::write(&path, sorted.join("\n")) {
-                warn!(category = ?cat, error = %e, "Failed to write blocklist file");
-            } else {
-                info!(category = ?cat, count, "Saved merged blocklist");
-                let _ = std::fs::write(&stamp, "");
-                changed = true;
-            }
-        }
-    }
-    changed
-}
-
 pub(crate) fn parse_domain_file(path: &Path) -> io::Result<Vec<String>> {
-    let file = std::fs::File::open(path)?;
-    let reader = io::BufReader::new(file);
+    parse_domains(io::BufReader::new(std::fs::File::open(path)?))
+}
+
+pub fn parse_domains(list: impl BufRead) -> io::Result<Vec<String>> {
     let mut domains = Vec::new();
 
-    for line in reader.lines() {
+    for line in list.lines() {
         let line = line?;
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -589,25 +449,36 @@ fn extract_domain(line: &str) -> &str {
     } else {
         ""
     };
-    domain.strip_prefix("*.").unwrap_or(domain)
+    domain.strip_prefix("*.").or_else(|| domain.strip_prefix("+.")).unwrap_or(domain)
 }
 
 /// Sites that no category may block, because half the web stops working or nobody would understand why.
 /// Checked before lists are published.
-pub const MUST_OPEN: [&str; 24] = [
+pub const MUST_OPEN: [&str; 50] = [
     "googletagmanager.com", "google-analytics.com", "doubleclick.net", "googleadservices.com", "googleapis.com", "gstatic.com",
     "google.com", "bing.com", "microsoft.com", "windowsupdate.com", "office.com", "live.com", "apple.com", "icloud.com",
     "cloudflare.com", "github.com", "amazonaws.com", "akamaihd.net", "wikipedia.org", "khanacademy.org", "nasa.gov",
     "zoom.us", "paypal.com", "chase.com",
+    // On a public list once although they are something else, or needed by the pages of many other sites.
+    "slack.com", "teams.microsoft.com", "intercom.io", "sentry.io", "gravatar.com", "nvidia.com", "splcenter.org", "nizkor.org",
+    "eventbrite.com", "meetup.com", "list-manage.com", "mashable.com", "drugs.com", "rxlist.com", "parkinson.org", "ca.org",
+    "gamblersanonymous.org", "cancerresearchuk.org", "barnardos.org.uk", "cloudfront.net", "azureedge.net", "fastly.net", "github.io",
+    "cdn.jsdelivr.net", "letsencrypt.org", "digicert.com",
 ];
 
 /// Sites of `MUST_OPEN` that a category is about. None of these categories is on unless someone chooses it.
-const BELONGS: [(&str, FilterCategory); 5] = [
+const BELONGS: [(&str, FilterCategory); 11] = [
     ("khanacademy.org", FilterCategory::Education),
     ("paypal.com", FilterCategory::Money),
     ("chase.com", FilterCategory::Money),
     ("google-analytics.com", FilterCategory::Ads),
     ("doubleclick.net", FilterCategory::Ads),
+    ("drugs.com", FilterCategory::Health),
+    ("rxlist.com", FilterCategory::Health),
+    ("meetup.com", FilterCategory::SocialMedia),
+    ("parkinson.org", FilterCategory::Health),
+    ("ca.org", FilterCategory::Health),
+    ("cancerresearchuk.org", FilterCategory::Health),
 ];
 
 /// The sites of `MUST_OPEN` that the list file of this category would block by mistake.
@@ -616,11 +487,6 @@ pub fn wrongly_blocked(category: FilterCategory, list: &Path) -> io::Result<Vec<
     Ok(MUST_OPEN.into_iter()
         .filter(|site| !BELONGS.contains(&(*site, category)) && matcher::matches_any(site, |d| listed.contains(d)))
         .collect())
-}
-
-/// Whether a category has a public list, which can fail to download.
-pub fn has_public_list(category: FilterCategory) -> bool {
-    !public_blocklist_urls(category).is_empty()
 }
 
 #[cfg(test)]
@@ -657,6 +523,7 @@ mod tests {
             (Astrology, "horoscope.com"), (Weapons, "glock.com"), (AlcoholTobacco, "marlboro.com"), (Shopping, "etsy.com"),
             (News, "nytimes.com"), (Sports, "espn.com"), (Money, "capitalone.com"), (Ai, "character.ai"), (Videos, "www.youtube.com"),
             (Music, "open.spotify.com"), (Music, "music.youtube.com"),
+            (Gambling, "www.paddypower.com"), (Drugs, "curaleaf.com"), (Dating, "farmersonly.com"),
         ] {
             assert!(blocks(category, site), "{category:?} {site}");
             assert_eq!(wrongly_blocked(category, &ours.join(category_filename(category))).unwrap(), [""; 0], "{category:?}");
@@ -708,12 +575,6 @@ mod tests {
     }
 
     #[test]
-    fn a_music_site_on_the_public_video_list_stays_out_of_videos() {
-        assert!(misfiled(FilterCategory::Videos).contains("spotify.com"));
-        assert!(!misfiled(FilterCategory::Videos).contains("youtube.com"));
-    }
-
-    #[test]
     fn a_list_that_blocks_an_everyday_site_is_noticed() {
         let file = std::env::temp_dir().join(format!("filter-must-open-{}.txt", std::process::id()));
         std::fs::write(&file, "0.0.0.0 bet.example\n0.0.0.0 www.googletagmanager.com\n").unwrap();
@@ -759,6 +620,7 @@ mod tests {
         assert_eq!(extract_domain("  0.0.0.0 example.com  # comment"), "example.com");
         assert_eq!(extract_domain("# comment"), "");
         assert_eq!(extract_domain("*.example.com"), "example.com");
+        assert_eq!(extract_domain("+.example.com"), "example.com");
     }
 
     #[test]

@@ -15,9 +15,9 @@
       <div class="card" style="margin-bottom:1.5rem">
         <div class="card-header"><h2>Pending Requests, oldest first</h2></div>
         <div class="table-wrap">
-          <table>
-            <thead><tr><th>Device</th><th>Domain</th><th>Reason</th><th>Requested</th><th>Actions</th></tr></thead>
-            <tbody id="pending-list"><tr class="loading-row"><td colspan="5"><span class="spinner"></span></td></tr></tbody>
+          <table class="stack-table requests">
+            <thead><tr><th>Device</th><th>Domain</th><th>Asked for</th><th>Reason</th><th>Requested</th><th>Open for</th></tr></thead>
+            <tbody id="pending-list"><tr class="loading-row"><td colspan="6"><span class="spinner"></span></td></tr></tbody>
           </table>
         </div>
         <div class="pagination" id="pending-pagination" style="padding:1rem"></div>
@@ -26,8 +26,8 @@
       <div class="card">
         <div class="card-header"><h2>History</h2></div>
         <div class="table-wrap">
-          <table>
-            <thead><tr><th>Device</th><th>Domain</th><th>Reason</th><th>Decision</th><th>Decided</th></tr></thead>
+          <table class="stack-table requests">
+            <thead><tr><th>Device</th><th>Domain</th><th>Decision</th><th>Reason</th><th>Decided</th></tr></thead>
             <tbody id="history-list"><tr class="loading-row"><td colspan="5"><span class="spinner"></span></td></tr></tbody>
           </table>
         </div>

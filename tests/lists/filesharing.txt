@@ -1,0 +1,33 @@
+# Category: FileSharing
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): File hosting, Cloud storage, Online backup services
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+4shared.com
+backblaze.com
+chomikuj.pl
+diino.com
+disk.yandex.com
+drive.google.com
+drive.proton.me
+elephantdrive.com
+fileserve.com
+gladinet.com
+hightail.com
+jumpshare.com
+keepvault.com
+kiteworks.com
+livedrive.com
+mediafire.com
+mimedia.com
+nextcloud.com
+one.google.com
+onedrive.live.com
+pastebin.com
+putfile.com
+resilio.com
+securesafe.com
+syncdocs.com
+syncplicity.com
+tarsnap.com
+titanfile.com
+wetransfer.com

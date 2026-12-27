@@ -5,7 +5,7 @@ use serde::Deserialize;
 use tokio::sync::watch;
 use tracing::{error, info, warn};
 
-use crate::config::{known_categories, recovery, ConfigError, FilterCategory, FilterConfig, Mode, Schedule};
+use crate::config::{known_categories, recovery, ConfigError, FilterCategory, FilterConfig, Mode, OnlineProgram, Schedule, SiteEnd};
 use crate::console::{self, RemoteCommand};
 use crate::dns::BlockedDomainCache;
 use crate::logging::{self, ActivityLogger};
@@ -27,6 +27,8 @@ const WATCH_WITHOUT_SERVER: Duration = Duration::from_secs(10 * 60);
 struct SyncResponse {
     revision: String,
     policy: Policy,
+    /// Older servers send none.
+    time: Option<chrono::DateTime<chrono::Utc>>,
     pause: Option<PauseCommand>,
     #[serde(default)]
     commands: Vec<RemoteCommand>,
@@ -42,6 +44,8 @@ struct Policy {
     allowed_categories: Vec<FilterCategory>,
     mode: Option<Mode>,
     whitelisted_domains: Vec<String>,
+    #[serde(default)]
+    site_ends: Vec<SiteEnd>,
     blacklisted_domains: Vec<String>,
     blocked_apps: Vec<String>,
     whitelist_only: bool,
@@ -51,6 +55,10 @@ struct Policy {
     allow_work_tools: bool,
     #[serde(default)]
     strict_udp: bool,
+    #[serde(default)]
+    only_installed: bool,
+    #[serde(default)]
+    online_programs: Vec<OnlineProgram>,
     #[serde(default)]
     full_block: bool,
     #[serde(default)]
@@ -87,6 +95,7 @@ fn merge(current: &FilterConfig, revision: String, policy: Policy) -> FilterConf
         allowed_categories: policy.allowed_categories,
         mode: policy.mode,
         whitelisted_domains: policy.whitelisted_domains,
+        site_ends: policy.site_ends,
         blacklisted_domains: policy.blacklisted_domains,
         blocked_apps: policy.blocked_apps,
         whitelist_only: policy.whitelist_only,
@@ -96,6 +105,8 @@ fn merge(current: &FilterConfig, revision: String, policy: Policy) -> FilterConf
         allowed_programs: policy.allowed_programs,
         allow_work_tools: policy.allow_work_tools,
         strict_udp: policy.strict_udp,
+        only_installed: policy.only_installed,
+        online_programs: policy.online_programs,
         schedules: policy.schedules,
         utc_offset_minutes: policy.utc_offset_minutes,
         safe_search: policy.safe_search.unwrap_or(true),
@@ -173,6 +184,9 @@ async fn sync_once(
     let reported = state(shared, pause).await;
     let resp = fetch(client, &config, &reported, true).await?;
     shared.set_server_reached();
+    if let Some(time) = resp.time {
+        shared.set_time(time);
+    }
 
     if let Some(hash) = &resp.recovery_hash {
         recovery::keep(hash);
@@ -438,6 +452,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_server_says_when_a_site_closes_and_what_time_it_is() {
+        let answer = RESPONSE
+            .replacen('{', r#"{ "time": "2031-05-01T10:00:00.000Z","#, 1)
+            .replacen("\"policy\": {", r#""policy": { "site_ends": [{ "site": "ok.example", "until": "2031-05-01T11:00:00Z" }],"#, 1);
+        let resp: SyncResponse = serde_json::from_str(&answer).unwrap();
+        let merged = merge(&FilterConfig::safe_defaults(), resp.revision, resp.policy);
+        let at = |time: &str| merged.open_sites(time.parse().unwrap()).len();
+        assert_eq!((at("2031-05-01T10:59:59Z"), at("2031-05-01T11:00:00Z")), (1, 0));
+        let old: SyncResponse = serde_json::from_str(RESPONSE).unwrap();
+        assert!(old.time.is_none() && old.policy.site_ends.is_empty(), "a server that knows no ends");
+
+        // The PC's own clock is years behind here.
+        let (api_endpoint, _asked) = fake_server("200 OK", answer.leak()).await;
+        let shared = SharedConfig::new(FilterConfig { api_endpoint, revision: "r2".into(), ..FilterConfig::safe_defaults() });
+        shared.mark_applied("r2");
+        sync_once(&client(), &shared, &Arc::default(), &Arc::default(), &mut None, &mut Instant::now()).await.unwrap();
+        assert!(shared.now().to_rfc3339().starts_with("2031-05-01T10:00"), "{}", shared.now());
+    }
+
+    #[tokio::test]
     async fn a_report_the_server_refuses_is_kept_with_its_reason() {
         let (api_endpoint, mut asked) = fake_server("400 Bad Request", r#"{"error":"Not a valid report"}"#).await;
         let config = FilterConfig { api_endpoint, ..FilterConfig::safe_defaults() };
@@ -518,6 +552,11 @@ mod tests {
         assert_eq!(merged.max_pause_minutes, 30);
         assert!(!merged.watch_only, "a server that does not know watch-only must not turn it on");
         assert!(!merged.strict_udp && !merged.allow_work_tools);
+        assert!(!merged.only_installed && merged.online_programs.is_empty(), "a server from before this switch");
+        let switch = r#""policy": { "only_installed": true, "online_programs": [{ "program": "chat.exe", "publisher": "Chat Company Inc." }],"#;
+        let resp: SyncResponse = serde_json::from_str(&RESPONSE.replacen("\"policy\": {", switch, 1)).unwrap();
+        let child = merge(&current, resp.revision, resp.policy);
+        assert!(child.only_installed && child.online_programs[0].publisher == "Chat Company Inc.");
         assert_eq!(merged.mode(), Mode::All, "a server that does not know modes");
         let kinds = RESPONSE.replacen("\"policy\": {", "\"policy\": { \"mode\": \"kinds\", \"allowed_categories\": [\"Education\"],", 1);
         let resp: SyncResponse = serde_json::from_str(&kinds).unwrap();

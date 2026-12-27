@@ -115,8 +115,9 @@ function pcNow(pc) {
 }
 
 const PC_PROBLEMS = {
-  settings_not_saved: 'its settings could not be saved there', lists: 'some category lists are not loaded yet',
+  settings_not_saved: 'its settings could not be saved there', lists: 'it has no category lists yet, or not all of them',
   pages: 'page checking is not working', firewall: 'the firewall rules are not in place yet',
+  programs: 'the rules that keep other programs offline are not in place yet',
 };
 
 /** Kinds of trouble, most urgent first: colour, badge, which PCs, and one sentence for one PC and for many. */

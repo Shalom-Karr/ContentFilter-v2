@@ -364,11 +364,37 @@ fn go_back(folder: &Path, journal: &mut Journal, reason: String) -> Result<Outco
     journal.stage = Stage::GoingBack;
     // Going back matters more than the note about it. An older note also leads back here.
     let _ = journal.save(folder);
-    if let Err(e) = swap(&folder.join("previous"), &|_, _| Ok(()), || Ok(())) {
+    let swapped = swap(&folder.join("previous"), &|_, _| Ok(()), || Ok(()));
+    // An older version knows neither these rules, which would leave every new program offline, nor these policies. One that
+    // does puts them back.
+    content_filter_agent::inspect::keep_scripts_out_of_browsers(false);
+    content_filter_agent::inspect::keep_sites_off_this_pc(false);
+    let left = patiently(remove_program_rules).is_err();
+    let marker = Path::new(INSTALL_DIR).join(RULES_LEFT);
+    if left {
+        let _ = files::save(&marker, b"");
+    }
+    let reason = if left { format!("{reason}. {RULES_LEFT_TEXT}") } else { reason };
+    if let Err(e) = swapped {
         start();
         return Err(format!("{reason}. Going back also failed: {e}"));
     }
     Ok(after_going_back(reason, start_and_check_old(journal)))
+}
+
+/// There while the rules for programs could not be removed for an older version.
+const RULES_LEFT: &str = "program-rules-left";
+const RULES_LEFT_TEXT: &str = "The firewall rules for programs could not be removed, so new programs stay offline. This is tried again at each start of the PC";
+
+fn remove_program_rules() -> std::io::Result<()> {
+    content_filter_agent::wfp::programs::remove().map(drop).map_err(std::io::Error::other)
+}
+
+/// At the start of the PC. The marker stays until it has worked.
+fn remove_left_rules(marker: &Path, remove: impl Fn() -> std::io::Result<()>) {
+    if marker.exists() && patiently(remove).is_ok() {
+        let _ = std::fs::remove_file(marker);
+    }
 }
 
 /// Returns false if the result could not be written. The journal then keeps it for the next start of the
@@ -388,6 +414,8 @@ fn finish(folder: &Path, journal: &mut Journal, outcome: Outcome) {
     if outcome.error.is_none() {
         crate::write_uninstall_entry(UNINSTALL_KEY, &journal.version);
         let _ = crate::create_start_menu_shortcut();
+        // The new version keeps these rules itself.
+        let _ = std::fs::remove_file(Path::new(INSTALL_DIR).join(RULES_LEFT));
         // The extension ID can change between versions.
         crate::install_extension_policy();
     }
@@ -428,6 +456,7 @@ fn update_folder() -> PathBuf {
 }
 
 fn resume() {
+    remove_left_rules(&Path::new(INSTALL_DIR).join(RULES_LEFT), remove_program_rules);
     let folder = update_folder();
     // Nearly every start of the PC. The watchdog pauses while someone holds the lock, so not even that.
     if !folder.join(JOURNAL).exists() {
@@ -564,6 +593,26 @@ mod tests {
         use content_filter_agent::shared_config::Problem;
         let names = serde_json::json!([Problem::SettingsNotSaved, Problem::Lists, Problem::ListsUnreadable]);
         assert_eq!(names, serde_json::json!(["settings_not_saved", "lists", "lists_unreadable"]));
+    }
+
+    #[test]
+    fn rules_that_could_not_be_removed_are_tried_again_until_they_are_gone() {
+        let marker = std::env::temp_dir().join(format!("rules-left-{}", std::process::id()));
+        let tries = std::cell::Cell::new(0);
+        let remove = |works: bool| {
+            let tries = &tries;
+            move || {
+                tries.set(tries.get() + 1);
+                if works { Ok(()) } else { Err(std::io::Error::other("busy")) }
+            }
+        };
+        remove_left_rules(&marker, remove(true));
+        assert_eq!(tries.get(), 0, "an ordinary start");
+        std::fs::write(&marker, b"").unwrap();
+        remove_left_rules(&marker, remove(false));
+        assert!(marker.exists() && tries.get() > 1);
+        remove_left_rules(&marker, remove(true));
+        assert!(!marker.exists());
     }
 
     #[test]

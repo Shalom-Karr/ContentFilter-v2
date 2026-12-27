@@ -15,6 +15,8 @@ pub enum WfpProtocol {
     Icmp,
     Igmp,
     Icmpv6,
+    /// What IPsec sends its data in, when nothing on the way needs it inside UDP.
+    Esp,
     Any,
 }
 
@@ -26,6 +28,7 @@ impl WfpProtocol {
             WfpProtocol::Icmp => Some(1),
             WfpProtocol::Igmp => Some(2),
             WfpProtocol::Icmpv6 => Some(58),
+            WfpProtocol::Esp => Some(50),
             WfpProtocol::Any => None,
         }
     }
@@ -145,6 +148,15 @@ const WORK_PORTS: [u16; 6] = [22, 1701, 500, 4500, 1194, 51820];
 /// Above ALL_OTHER_ADDRESSES and below every named block, which so also counts for permitted addresses.
 pub const PERMITTED_ADDRESS: u8 = 5;
 const ALL_OTHER_ADDRESSES: u8 = 1;
+/// Above ALL_OTHER_ADDRESSES: what may go to any address.
+const ANYWHERE: u8 = 2;
+/// Above ANYWHERE and still below PERMITTED_ADDRESS.
+const NOT_EVEN_ANYWHERE: u8 = 3;
+
+/// "Cannot get there", "too many steps" and "malformed": without them large packets can get lost for good.
+const ERRORS_V4: [u16; 3] = [3, 11, 12];
+/// The same with "too large", then how IPv6 finds routers, neighbours and groups. Without those there is no IPv6.
+const ERRORS_AND_NEIGHBOURS_V6: [u16; 12] = [1, 2, 3, 4, 130, 131, 132, 133, 134, 135, 136, 143];
 
 const LOCAL_V4: [(Ipv4Addr, u8); 8] = [
     (Ipv4Addr::new(127, 0, 0, 0), 8),
@@ -172,11 +184,19 @@ fn address_rules(strict_udp: bool) -> Vec<WfpRule> {
     let mut rules: Vec<_> = local
         .map(|(ip, prefix)| WfpRule::block("Permit local network").permit().nets(&[(ip, prefix)]).weight(PERMITTED_ADDRESS))
         .collect();
-    let others = |protocol| WfpRule::block("Block address not from DNS").protocol(protocol).weight(ALL_OTHER_ADDRESSES);
-    // All TCP, because Tor and similar programs use any port.
-    rules.push(others(WfpProtocol::Tcp));
-    // Of UDP only QUIC, unless strict: calls and games use other ports by address.
-    rules.push(if strict_udp { others(WfpProtocol::Udp) } else { others(WfpProtocol::Udp).port(443) });
+    // Every port, because Tor and similar programs use any, and every protocol: GRE, ESP, 6in4 and others carry tunnels.
+    rules.push(WfpRule::block("Block address not from DNS").weight(ALL_OTHER_ADDRESSES));
+    let anywhere = |what: &str, protocol| WfpRule::block(&format!("Permit {what}")).permit().protocol(protocol).weight(ANYWHERE);
+    rules.push(anywhere("network messages", WfpProtocol::Icmp).icmp_types(&ERRORS_V4));
+    rules.push(anywhere("network messages", WfpProtocol::Icmpv6).icmp_types(&ERRORS_AND_NEIGHBOURS_V6));
+    if !strict_udp {
+        // Calls and games use UDP by address, on any port but that of QUIC.
+        rules.push(anywhere("UDP", WfpProtocol::Udp));
+        rules.push(WfpRule::block("Block QUIC to an address not from DNS").port(443).protocol(WfpProtocol::Udp).weight(NOT_EVEN_ANYWHERE));
+        // No condition of the firewall sees how much a ping carries, so a tunnel made of pings gets through.
+        rules.push(anywhere("ping", WfpProtocol::Icmp).icmp_types(&[8]));
+        rules.push(anywhere("ping", WfpProtocol::Icmpv6).icmp_types(&[128]));
+    }
     rules
 }
 
@@ -184,6 +204,9 @@ pub fn default_rules(allow_work_tools: bool, strict_udp: bool) -> Vec<WfpRule> {
     let self_exe = own_program();
 
     let mut rules = address_rules(strict_udp);
+    if allow_work_tools {
+        rules.push(WfpRule::block("Permit IPsec of a work VPN").permit().protocol(WfpProtocol::Esp).weight(ANYWHERE));
+    }
 
     // Permit our own process for DNS (high weight so it overrides the blocks)
     rules.push(
@@ -245,6 +268,7 @@ pub fn default_rules(allow_work_tools: bool, strict_udp: bool) -> Vec<WfpRule> {
             .port(853)
             .protocol(WfpProtocol::Tcp),
     );
+    rules.push(WfpRule::block("Block DNS over QUIC (UDP 853)").port(853).protocol(WfpProtocol::Udp));
 
     // Block VPN ports
     let vpn_ports: &[(u16, WfpProtocol, &str)] = &[
@@ -439,7 +463,7 @@ mod tests {
         use WfpProtocol::{Tcp, Udp};
         for ip in ["203.0.113.7", "2001:db8::7"] {
             assert!(!opens(false, ip, 443, Tcp) && !opens(false, ip, 80, Tcp) && !opens(false, ip, 9001, Tcp));
-            assert!(!opens(false, ip, 443, Udp) && !opens(false, ip, 53, Udp));
+            assert!(!opens(false, ip, 443, Udp) && !opens(false, ip, 53, Udp) && !opens(false, ip, 853, Udp));
             assert_eq!((opens(false, ip, 3478, Udp), opens(true, ip, 3478, Udp)), (true, false));
         }
         for ip in ["127.0.0.1", "::1", "10.0.2.2", "172.31.0.1", "192.168.1.1", "fe80::1"] {
@@ -448,6 +472,26 @@ mod tests {
         assert!(opens(true, "255.255.255.255", 67, Udp), "the PC could not get an address");
         assert!(!opens(true, "192.168.1.1", 53, Udp) && !opens(true, "192.168.1.1", 1080, Tcp), "a named block counts everywhere");
         assert!(!opens(true, "172.32.0.1", 443, Tcp) && !opens(true, "11.0.0.1", 443, Tcp));
+    }
+
+    #[test]
+    fn protocols_that_carry_tunnels_leave_only_for_the_house() {
+        use WfpProtocol::{Any, Esp, Icmp, Icmpv6, Tcp};
+        for ip in ["203.0.113.7", "2001:db8::7"] {
+            for strict in [false, true] {
+                // `Any` stands for a protocol that no rule names, such as GRE.
+                assert!(!opens(strict, ip, 0, Any) && !opens(strict, ip, 0, Esp), "{ip}");
+                assert!(!opens(strict, ip, 13, Icmp) && !opens(strict, ip, 137, Icmpv6), "messages nobody needs: {ip}");
+                assert!(ERRORS_V4.iter().all(|kind| opens(strict, ip, *kind, Icmp)));
+                assert!(ERRORS_AND_NEIGHBOURS_V6.iter().all(|kind| opens(strict, ip, *kind, Icmpv6)));
+                assert_eq!((opens(strict, ip, 8, Icmp), opens(strict, ip, 128, Icmpv6)), (!strict, !strict), "ping {ip}");
+            }
+            let work = |protocol| permits(&default_rules(true, true), Way::Out, "", ip, 0, protocol);
+            assert!(work(Esp) && !work(Any) && !work(Tcp), "work tools open IPsec and nothing else");
+        }
+        for ip in ["192.168.1.1", "127.0.0.1", "fe80::1", "224.0.0.22"] {
+            assert!(opens(true, ip, 0, Any) && opens(true, ip, 8, Icmp), "{ip}");
+        }
     }
 
     #[test]

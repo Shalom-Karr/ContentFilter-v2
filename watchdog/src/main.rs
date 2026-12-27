@@ -1,5 +1,4 @@
 mod file_integrity;
-mod hosts_guard;
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -7,6 +6,7 @@ use std::time::{Duration, Instant};
 use content_filter_watchdog::ended;
 use content_filter_watchdog::files::setup_is_running;
 use content_filter_watchdog::heartbeat::{Beat, INTERVAL, WATCHDOG_BEAT};
+use content_filter_watchdog::hosts_guard::HostsGuard;
 use content_filter_watchdog::service_monitor::{finish_within, Peer};
 use tracing::{error, info};
 use windows_service::define_windows_service;
@@ -98,7 +98,7 @@ fn run_service() -> Result<(), Box<dyn std::error::Error>> {
 fn run_watchdog_loop(
     shutdown_rx: Option<&mpsc::Receiver<()>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let hosts = hosts_guard::HostsBaseline::capture();
+    let mut hosts = HostsGuard::start();
     let mut agent_file = file_integrity::TrustedCopy::new(AGENT_EXE_PATH);
     let beat = Beat::create(WATCHDOG_BEAT)?;
     let mut agent = Peer::agent();
@@ -133,8 +133,10 @@ fn run_watchdog_loop(
             remembered = Some(agent.pid());
         }
 
-        if let Err(e) = hosts.enforce() {
-            error!("Hosts file guard error: {e}");
+        match hosts.enforce() {
+            Ok(None) => {}
+            Ok(Some(_)) => tracing::warn!("The hosts file was changed and has been put back"),
+            Err(e) => error!("Hosts file guard error: {e}"),
         }
 
         if last_integrity_check.elapsed() >= INTEGRITY_CHECK_INTERVAL {

@@ -4,6 +4,8 @@ const dot = document.getElementById('statusDot');
 const statusText = document.getElementById('statusText');
 const domainEl = document.getElementById('currentDomain');
 const unblockBtn = document.getElementById('unblockBtn');
+const howLong = document.getElementById('howLong');
+const howLongRow = document.getElementById('howLongRow');
 const dashboardBtn = document.getElementById('dashboardBtn');
 const messageEl = document.getElementById('message');
 
@@ -43,7 +45,7 @@ async function init() {
       // shortcut: when the filter does not know, the title is enough. A site could copy it, which only lets
       // someone ask for a site that is open. Drop it if a request ever does more than ask.
       if (data.blocked ?? showsBlockPage) blockedDomain = site;
-      unblockBtn.disabled = !blockedDomain;
+      unblockBtn.disabled = howLongRow.hidden = !blockedDomain;
       if (!blockedDomain) unblockBtn.textContent = data.blocked === false ? 'This site is not blocked' : NOT_KNOWN;
     } else {
       throw new Error('API error');
@@ -57,14 +59,14 @@ async function init() {
 
 unblockBtn.addEventListener('click', async () => {
   if (!blockedDomain) return;
-  unblockBtn.disabled = true;
+  unblockBtn.disabled = howLong.disabled = true;
   unblockBtn.textContent = 'Sending...';
 
   try {
     const resp = await fetch(`${FILTER_API}/api/request-unblock`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ domain: blockedDomain, reason: 'Requested via browser extension' }),
+      body: JSON.stringify({ domain: blockedDomain, reason: 'Requested via browser extension', minutes: Number(howLong.value) }),
     });
     if (resp.ok) {
       messageEl.style.display = 'block';
@@ -78,7 +80,7 @@ unblockBtn.addEventListener('click', async () => {
     messageEl.style.color = '#ef4444';
     messageEl.textContent = 'Failed to send request';
     unblockBtn.textContent = 'Request Unblock';
-    unblockBtn.disabled = false;
+    unblockBtn.disabled = howLong.disabled = false;
   }
 });
 

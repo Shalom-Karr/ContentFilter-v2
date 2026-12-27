@@ -343,14 +343,7 @@ async fn answer_query(
     }
 
     debug!(domain = %domain, "Forwarding upstream");
-    // With only allowed sites or kinds open, or at night, every other name counts as blocked. That is about
-    // the name that was asked, which has passed, and not about where it leads.
-    let opened_by_manager = blocklist.is_opened_by_manager(&domain);
-    let why_blocked = |name: &str| {
-        use crate::config::FilterCategory::{BlockedByManager, FullBlock, NotListed, OffHours, Unknown};
-        let why = blocklist.is_blocked(name).filter(|c| !matches!(c, FullBlock | NotListed | OffHours | Unknown));
-        why.filter(|c| !opened_by_manager || *c == BlockedByManager)
-    };
+    let why_blocked = |name: &str| blocklist.why_not_led_to(&domain, name);
     let blocked = |name: &str| !lifted && why_blocked(name).is_some();
     let owner = networks.owner(&domain);
     let found = match &owner {
@@ -359,7 +352,7 @@ async fn answer_query(
         Some(owner) if owner.servers.is_empty() => Found::NoSuchName,
         Some(owner) => ask_network(packet, &owner.servers, OWNER_PATIENCE, &blocked).await,
     };
-    let response = match found {
+    let mut response = match found {
         Found::Reply(reply) => reply,
         Found::Public if owner.is_none_or(|owner| owner.may_be_public) => {
             let reply = forward_upstream(packet, &upstream).await;
@@ -379,6 +372,7 @@ async fn answer_query(
         Found::Silent => build_error_response(packet, id, question_end, RCODE_SERVFAIL),
         found => not_inside(&found),
     };
+    limit_remembering(&mut response);
     let addresses = answer_addresses(&response);
     if names_this_pc(&addresses) {
         warn!(domain = %domain, "Refused an answer that points at this PC");
@@ -402,12 +396,13 @@ async fn answer_query(
             }
         }
     }
-    crate::wfp::gate::allow(&domain, &addresses);
+    let path = [std::slice::from_ref(&domain), &targets].concat().join(" ");
+    crate::wfp::gate::allow(&path, &addresses);
     // The rules can have become stricter while the answer was on its way. Looked at after the permit: of a change that
     // comes later still, `forget_old_answers` takes the permit back.
     let lifted_now = pause.is_paused().await || blocklist.is_watching();
     if !lifted_now && (lifted || blocklist.is_blocked(&domain).is_some() || targets.iter().any(|name| why_blocked(name).is_some())) {
-        crate::wfp::gate::recheck(|name| name == domain);
+        crate::wfp::gate::recheck(|opened| opened == path);
         return Box::pin(answer_query(packet, blocklist, blocked_cache, pause, primary, secondary, networks)).await;
     }
     Ok(response)
@@ -625,7 +620,18 @@ fn address(kind: u16, data: &[u8]) -> Option<IpAddr> {
     }
 }
 
-/// The A and AAAA records in a reply.
+/// Programs must ask again while the firewall still has the address open.
+fn limit_remembering(packet: &mut [u8]) {
+    let longest = crate::wfp::gate::REMEMBER.as_secs() as u32;
+    let count = u16::from_be_bytes([packet[6], packet[7]]) as usize;
+    for (_, data) in records(packet, count) {
+        // The time stands before the length of the data.
+        let time = &mut packet[data.start - 6..data.start - 2];
+        let seconds = longest.min(u32::from_be_bytes([time[0], time[1], time[2], time[3]]));
+        time.copy_from_slice(&seconds.to_be_bytes());
+    }
+}
+
 /// The names an answer goes through to its addresses.
 fn cname_targets(packet: &[u8]) -> Vec<String> {
     let count = u16::from_be_bytes([packet[6], packet[7]]) as usize;
@@ -633,6 +639,7 @@ fn cname_targets(packet: &[u8]) -> Vec<String> {
     names.filter_map(|(_, data)| read_domain_name(packet, data.start).ok().map(|(name, _)| name)).collect()
 }
 
+/// The A and AAAA records in a reply.
 fn answer_addresses(packet: &[u8]) -> Vec<IpAddr> {
     let count = u16::from_be_bytes([packet[6], packet[7]]) as usize;
     records(packet, count).into_iter().filter_map(|(kind, data)| address(kind, &packet[data])).collect()
@@ -899,6 +906,27 @@ mod tests {
         reply.extend_from_slice(data);
     }
 
+    #[tokio::test]
+    async fn no_answer_is_remembered_longer_than_its_address_stays_open() {
+        let public = fake(|a| {
+            for days in [0u8, 7] {
+                add_record(a, DNS_TYPE_A, &[203, 0, 113, 99]);
+                let time = a.len() - 10;
+                a[time + 1] = days;
+            }
+            // Additional: here the same field holds flags.
+            a[11] = 1;
+            a.extend_from_slice(&[0, 0, 41, 4, 208, 0, 0, 0x80, 0, 0, 0]);
+            true
+        })
+        .await;
+        let (cache, pause) = (BlockedDomainCache::new(), PauseManager::new());
+        let reply = answer_query(&build_test_query("shop.example"), &lists(), &cache, &pause, public, public, &Networks::default()).await.unwrap();
+        let times: Vec<_> = records(&reply, 2).iter().map(|(_, data)| u32::from_be_bytes(reply[data.start - 6..data.start - 2].try_into().unwrap())).collect();
+        assert_eq!(times, [60, 3600]);
+        assert_eq!(reply[reply.len() - 11..], [0, 0, 41, 4, 208, 0, 0, 0x80, 0, 0, 0]);
+    }
+
     /// Uses the family servers, so that a test can put its own in their place.
     fn lists() -> BlocklistManager {
         let lists = BlocklistManager::new();
@@ -950,6 +978,29 @@ mod tests {
             true
         })
         .await
+    }
+
+    #[tokio::test]
+    async fn an_address_closes_when_the_name_behind_it_is_blocked_later() {
+        let lists = lists();
+        let ip: IpAddr = "203.0.113.61".parse().unwrap();
+        let leads = fake(move |a| {
+            add_record(a, DNS_TYPE_CNAME, &encode_domain_name("www.later.example"));
+            add_address(a, ip);
+            true
+        });
+        assert_eq!(look_up("short.example", &lists, leads.await, &[]).await, (0, vec![ip.to_string()]));
+        crate::wfp::gate::recheck(|opened| lists.closes(opened));
+        assert!(crate::wfp::gate::permits(ip));
+        lists.replace_category(crate::config::FilterCategory::Gambling, ["later.example".to_string()].into());
+        crate::wfp::gate::recheck(|opened| lists.closes(opened));
+        assert!(!crate::wfp::gate::permits(ip));
+
+        lists.add_whitelist("chosen.example");
+        assert!(lists.closes("other.example edge.example www.later.example"));
+        assert!(!lists.closes("www.chosen.example www.later.example"), "the manager opened that name");
+        lists.add_blacklist("later.example");
+        assert!(lists.closes("www.chosen.example www.later.example"), "and blocked this one");
     }
 
     #[tokio::test]

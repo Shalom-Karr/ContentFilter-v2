@@ -5,7 +5,7 @@
 //! shortcut: an allowed site on the same address as a blocked one opens that address, because telling
 //! them apart needs a signed kernel driver. Revisit once there is a driver signing certificate.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
@@ -14,13 +14,19 @@ use tracing::{error, info, warn};
 use windows::core::Error;
 use windows::Win32::NetworkManagement::WindowsFilteringPlatform::*;
 
-use super::engine::{host, Filter, Way, WfpEngine};
+use super::engine::{host, Filter, Installed, Net, Way, WfpEngine};
 use super::rules::{own_program, PERMITTED_ADDRESS};
+use crate::dns::port;
 
-const KEEP_UNUSED: Duration = Duration::from_secs(24 * 60 * 60);
+/// The longest time a program may remember an answer of our DNS server.
+pub const REMEMBER: Duration = Duration::from_secs(60 * 60);
+/// How long an address stays open after the last lookup or connection. Longer than REMEMBER, for programs that look
+/// a name up once and connect later.
+const KEEP_UNUSED: Duration = Duration::from_secs(4 * 60 * 60);
 /// Allowed addresses kept over a restart, so an update does not cut open calls and downloads.
 const SAVED: &str = r"C:\ProgramData\ContentFilter\allowed-addresses.json";
 struct Address {
+    /// The name that was asked and the names it leads to, with spaces between.
     domains: HashMap<String, Instant>,
     filter: Option<u64>,
 }
@@ -37,32 +43,51 @@ static GATE: Mutex<Gate> = Mutex::new(Gate { engine: None, addresses: None, only
 
 fn permit(engine: &WfpEngine, ip: IpAddr, only_us: bool, persistent: bool) -> Result<u64, Error> {
     let app = only_us.then(|| engine.get_app_id(&own_program())).transpose()?;
-    let result = engine.add_filter(&Filter {
-        name: "Permit address from DNS",
-        action: FWP_ACTION_PERMIT,
-        weight: PERMITTED_ADDRESS,
-        way: Way::Out,
-        v6: ip.is_ipv6(),
-        nets: &[host(ip)],
-        ports: &[],
-        local_ports: &[],
-        protocol: None,
-        apps: app.as_slice(),
-        persistent,
-    });
+    let result = engine.add_filter(&permit_rule(&[host(ip)], app.as_slice(), persistent));
     if let Some(blob) = app {
         unsafe { WfpEngine::free_app_id(blob) };
     }
     result
 }
 
+/// Of all protocols only TCP, UDP and ICMP: GRE, ESP and the like carry tunnels.
+fn permit_rule<'a>(net: &'a [Net; 1], apps: &'a [*mut FWP_BYTE_BLOB], persistent: bool) -> Filter<'a> {
+    let v6 = net[0].0.is_ipv6();
+    Filter {
+        name: "Permit address from DNS",
+        action: FWP_ACTION_PERMIT,
+        weight: PERMITTED_ADDRESS,
+        way: Way::Out,
+        v6,
+        nets: net,
+        ports: &[],
+        local_ports: &[],
+        protocols: if v6 { &[6, 17, 58] } else { &[6, 17, 1] },
+        apps,
+        persistent,
+    }
+}
+
+/// An open connection counts as a lookup of the site that was looked up last, so it is not cut.
+fn renew(addresses: &mut HashMap<IpAddr, Address>, connected: impl IntoIterator<Item = IpAddr>) {
+    for ip in connected {
+        if let Some(seen) = addresses.get_mut(&ip).and_then(|address| address.domains.values_mut().max()) {
+            *seen = Instant::now();
+        }
+    }
+}
+
+/// Whether these are exactly the filters with our numbers. Nobody can change a filter that is not kept on the
+/// disk, only delete it and add another, which gets a new number.
+fn are_only(found: &Installed, ours: impl Iterator<Item = u64>) -> bool {
+    found.keys().copied().eq(ours.collect::<BTreeSet<_>>())
+}
+
 impl Gate {
-    fn is_intact(&self) -> bool {
-        let addresses = self.addresses.iter().flatten().filter(|(_, a)| a.filter.is_some()).count();
-        self.engine
-            .as_ref()
-            .and_then(|engine| engine.our_filters(false).ok())
-            .is_some_and(|found| found.len() == addresses)
+    /// None if there are none yet, or Windows does not say.
+    fn is_intact(&self) -> Option<bool> {
+        let found = self.engine.as_ref()?.our_filters(false).ok()?;
+        Some(are_only(&found, self.addresses.iter().flatten().filter_map(|(_, address)| address.filter)))
     }
 
     fn open(&mut self) -> Result<(), Error> {
@@ -101,10 +126,13 @@ impl Gate {
 /// Installs the permits, or puts them back if they were changed. Called every few seconds.
 /// Returns whether they are in place.
 pub fn ensure(only_us: bool) -> bool {
+    let connected = port::connected_to();
     let mut gate = GATE.lock().unwrap();
+    renew(gate.addresses.get_or_insert_default(), connected.iter().map(|there| there.ip()));
     gate.forget_unused(|_, seen| seen.elapsed() < KEEP_UNUSED);
     let same = std::mem::replace(&mut gate.only_us, only_us) == only_us;
-    if same && gate.is_intact() {
+    let intact = gate.is_intact();
+    if same && intact == Some(true) {
         return true;
     }
     match gate.open() {
@@ -113,6 +141,11 @@ pub fn ensure(only_us: bool) -> bool {
             error!(%e, "Address filter is not in place, will retry");
             return false;
         }
+    }
+    drop(gate);
+    if intact == Some(false) {
+        warn!("Address permits had been changed, reinstalled");
+        super::report_change("permits reinstalled");
     }
     true
 }
@@ -232,19 +265,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn addresses_survive_a_restart_until_they_are_a_day_old() {
+    fn addresses_survive_a_restart_until_they_are_too_old() {
         let (fresh, old): (IpAddr, IpAddr) = ("203.0.113.7".parse().unwrap(), "203.0.113.8".parse().unwrap());
-        let day = KEEP_UNUSED.as_secs();
+        let too_old = KEEP_UNUSED.as_secs() + 60;
         let kept = from_saved(vec![
             (fresh, "a.example".into(), now_unix() - 60),
-            (fresh, "b.example".into(), now_unix() - day - 60),
-            (old, "c.example".into(), now_unix() - day - 60),
+            (fresh, "b.example".into(), now_unix() - too_old),
+            (old, "c.example".into(), now_unix() - too_old),
         ]);
         assert_eq!(kept.len(), 1);
         let json = serde_json::to_vec(&to_saved(&kept)).unwrap();
         let again: Vec<SavedAddress> = serde_json::from_slice(&json).unwrap();
         assert_eq!((again.len(), again[0].0, again[0].1.as_str()), (1, fresh, "a.example"));
         assert!((59..=61).contains(&(now_unix() - again[0].2)));
+    }
+
+    #[test]
+    fn an_address_is_forgotten_after_the_answer_was_and_an_open_connection_keeps_it() {
+        assert!(REMEMBER * 2 <= KEEP_UNUSED && KEEP_UNUSED <= Duration::from_secs(4 * 60 * 60));
+        let (used, unused): (IpAddr, IpAddr) = ("203.0.113.9".parse().unwrap(), "2001:db8::9".parse().unwrap());
+        let ago = |seconds| now_unix() - seconds;
+        let mut addresses = from_saved(vec![
+            (used, "older.example".into(), ago(60)),
+            (used, "newer.example".into(), ago(40)),
+            (unused, "other.example".into(), ago(40)),
+        ]);
+        renew(&mut addresses, [used, "203.0.113.10".parse().unwrap()]);
+        let mut fresh: Vec<_> = to_saved(&addresses).into_iter().filter(|(.., seen)| *seen > ago(20)).map(|(_, site, _)| site).collect();
+        fresh.sort();
+        assert_eq!((fresh, addresses.len()), (vec!["newer.example".to_string()], 2));
+    }
+
+    #[test]
+    fn as_many_permits_as_ours_are_not_enough() {
+        let found = |ids: &[u64]| ids.iter().map(|id| (*id, Vec::new())).collect::<Installed>();
+        let ours = || [7, 3].into_iter();
+        assert!(are_only(&found(&[3, 7]), ours()));
+        assert!(!are_only(&found(&[3, 8]), ours()), "one of ours was replaced");
+        assert!(!are_only(&found(&[3, 7, 8]), ours()) && !are_only(&found(&[3]), ours()));
+    }
+
+    #[test]
+    fn a_permit_opens_no_protocol_that_carries_tunnels() {
+        for (ip, protocols) in [("203.0.113.9", [6, 17, 1]), ("2001:db8::9", [6, 17, 58])] {
+            let net = [host(ip.parse().unwrap())];
+            let rule = permit_rule(&net, &[], false);
+            assert_eq!((rule.protocols, rule.nets), (&protocols[..], &net[..]));
+        }
     }
 
     #[test]

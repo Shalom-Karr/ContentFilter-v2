@@ -1,0 +1,26 @@
+# Category: Webmail
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): Webmail
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+fastmail.com
+fastmail.fm
+gmail.com
+gmx.com
+gmx.es
+gmx.fr
+gmx.net
+hey.com
+hushmail.com
+jmail.world
+mail.aol.com
+mail.com
+mail.google.com
+mail.live.com
+mail.yahoo.com
+mail.yandex.ru
+mail2web.com
+mailfence.com
+mailo.com
+outlook.live.com
+rocketmail.com
+tormail.org

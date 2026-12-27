@@ -1,0 +1,51 @@
+# Category: News
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): American and British news websites, National newspapers published in the United Kingdom
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+3quarksdaily.com
+al-monitor.com
+allheadlinenews.com
+americanbanker.com
+armenianweekly.com
+baltimorebrew.com
+bostinno.streetwise.co
+commonspace.scot
+crooked.com
+dailycaller.com
+dhivehinet.net.mv
+elitedaily.com
+eurasianet.org
+examiner.com
+forward.com
+hairenikweekly.com
+huffingtonpost.es
+indy100.com
+joe.ie
+mainebeacon.com
+minnpost.com
+mintpressnews.com
+morningstaronline.co.uk
+ms.now
+nationalfile.com
+news.yahoo.com
+newstatesman.com
+nj.com
+nowthisnews.com
+pagesix.com
+paidcontent.org
+piratewires.com
+rare.us
+rediff.com
+rewire.news
+richmonder.org
+salemreporter.com
+sohu.com
+takimag.com
+taskandpurpose.com
+tcdailyplanet.net
+techeye.net
+telegraph.co.uk
+thecityreporter.nyc
+theyeshivaworld.com
+truth-out.org
+voxxi.com

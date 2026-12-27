@@ -1,7 +1,7 @@
 use std::fmt;
-use std::fs;
 use std::time::Duration;
 
+use content_filter_watchdog::hosts_guard::HostsGuard;
 use sha2::{Digest, Sha256};
 use tokio::sync::{watch, Notify};
 use tracing::{error, info, warn};
@@ -12,7 +12,6 @@ use windows::Win32::System::Registry::*;
 use super::changes::{self, LOOK_ANYWAY, SETTLE};
 use super::{CHROMIUM, FIREFOX};
 
-const HOSTS_PATH: &str = r"C:\Windows\System32\drivers\etc\hosts";
 const HOSTS_INTERVAL: Duration = Duration::from_secs(3);
 static POLICIES_CHANGED: Notify = Notify::const_new();
 
@@ -28,8 +27,7 @@ impl fmt::Display for RegError {
 impl std::error::Error for RegError {}
 
 pub struct RegistryGuard {
-    hosts_hash: String,
-    hosts_backup: Vec<u8>,
+    hosts: HostsGuard,
 }
 
 fn win32_ok(err: WIN32_ERROR) -> Result<(), RegError> {
@@ -41,24 +39,13 @@ fn win32_ok(err: WIN32_ERROR) -> Result<(), RegError> {
 }
 
 impl RegistryGuard {
-    pub fn capture_baseline() -> Result<Self, Box<dyn std::error::Error>> {
-        let hosts_data = fs::read(HOSTS_PATH).unwrap_or_default();
-        let hosts_hash = sha256_bytes(&hosts_data);
-
+    pub fn capture_baseline() -> Self {
+        let hosts = HostsGuard::start();
         enforce_browser_policies();
-
-        info!(
-            "Registry baseline captured: hosts_hash={}",
-            &hosts_hash[..16],
-        );
-
-        Ok(Self {
-            hosts_hash,
-            hosts_backup: hosts_data,
-        })
+        Self { hosts }
     }
 
-    pub async fn run(&self, shutdown_rx: &mut watch::Receiver<bool>) {
+    pub async fn run(&mut self, shutdown_rx: &mut watch::Receiver<bool>) {
         let mut hosts = tokio::time::interval(HOSTS_INTERVAL);
         let mut policies = tokio::time::interval(LOOK_ANYWAY);
         changes::follow(r"SOFTWARE\Policies", &POLICIES_CHANGED);
@@ -79,24 +66,14 @@ impl RegistryGuard {
         }
     }
 
-    fn check_hosts(&self) {
-        let data = match fs::read(HOSTS_PATH) {
-            Ok(d) => d,
-            Err(e) => {
-                warn!("Failed to read hosts file: {e}");
-                return;
+    fn check_hosts(&mut self) {
+        match self.hosts.enforce() {
+            Ok(None) => {}
+            Ok(Some(changed)) => {
+                warn!("The hosts file was changed and has been put back");
+                log_bypass("hosts_file_tamper", &format!("new_hash={}", &sha256_bytes(&changed)[..16]));
             }
-        };
-
-        let hash = sha256_bytes(&data);
-        if hash != self.hosts_hash {
-            warn!("Hosts file tampered (hash mismatch), restoring backup");
-            if let Err(e) = fs::write(HOSTS_PATH, &self.hosts_backup) {
-                error!("Failed to restore hosts file: {e}");
-            } else {
-                info!("Hosts file restored");
-            }
-            log_bypass("hosts_file_tamper", &format!("new_hash={}", &hash[..16]));
+            Err(e) => error!("The hosts file could not be checked or put back: {e}"),
         }
     }
 }
@@ -226,7 +203,7 @@ pub(crate) mod tests {
         fn drop(&mut self) {
             let _ = unsafe { RegCloseKey(self.key) };
             for end in ["", ".LOG1", ".LOG2"] {
-                let _ = fs::remove_file(format!("{}{end}", self.file.display()));
+                let _ = std::fs::remove_file(format!("{}{end}", self.file.display()));
             }
         }
     }

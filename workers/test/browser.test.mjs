@@ -281,6 +281,135 @@ test('a site is either allowed or blocked, and an approval can be ended', async 
   assert.deepEqual((await policy()).whitelisted_domains, []);
 });
 
+/** Screenshots of a page in light and dark, at both widths. */
+async function bothThemes(name) {
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(theme => theme === 'light' ? document.documentElement.setAttribute('data-theme', 'light') : document.documentElement.removeAttribute('data-theme'), theme);
+    await page.emulateMedia({ colorScheme: theme });
+    await shot(`${name}-${theme}`);
+  }
+}
+const time = ms => page.evaluate(at => { const date = new Date(at); return date.toLocaleString([], { ...(date.toDateString() !== new Date().toDateString() && { month: 'short', day: 'numeric' }), hour: 'numeric', minute: '2-digit' }); }, ms);
+
+test('the manager sees for how long a site was asked for, approves that with one click, or another time', async () => {
+  const [a, old] = [await pc('Study PC', { blacklisted_domains: ['games.example'] }, '0.5.2'), await pc('Office PC', {}, '0.5.0')];
+  const ask = async (d, domain, minutes) => (await api('/devices/unblock-request', { domain, reason: 'Asked for in the filter window', minutes }, d.token)).body.id;
+  const row = id => again(() => db.prepare('SELECT * FROM unblock_requests WHERE id = ?').bind(id).first());
+  const [games, news, always, plain] = [await ask(a, 'games.example', 60), await ask(old, 'news.example', 15), await ask(a, 'school.example', 0), await ask(old, 'music.example')];
+  await page.goto(`${base}/admin/unblock-requests.html`);
+  const asked = domain => page.locator('#pending-list tr', { hasText: domain });
+  await asked('games.example').waitFor();
+  for (const [domain, words, chosen] of [['games.example', 'For 1 hour', '60'], ['news.example', 'For 15 minutes', '15'], ['school.example', 'Always', '0'], ['music.example', 'No time given', '0']]) {
+    assert.equal(await asked(domain).locator('td').nth(2).textContent(), words);
+    assert.equal(await asked(domain).locator('select').inputValue(), chosen);
+  }
+  assert.deepEqual([await asked('news.example').locator('small').count(), await asked('games.example').locator('small').count()], [1, 0], 'only the older filter needs the internet to close');
+  await bothThemes('requests-waiting');
+
+  // The wish changes after the page was loaded. What the manager saw is what counts.
+  await ask(a, 'games.example', 0);
+  await asked('games.example').locator('[data-action=approve]').click();
+  await asked('games.example').waitFor({ state: 'detached' });
+  const left = async id => Math.round((Date.parse((await row(id)).open_until) - Date.now()) / 60000);
+  assert.equal(await left(games), 60);
+  await asked('news.example').locator('select').selectOption('1440');
+  await asked('news.example').locator('[data-action=approve]').click();
+  await asked('news.example').waitFor({ state: 'detached' });
+  assert.equal(await left(news), 1440);
+  await asked('school.example').locator('[data-action=approve]').click();
+  await asked('school.example').waitFor({ state: 'detached' });
+  assert.equal((await row(always)).open_until, null);
+  await asked('music.example').locator('select').selectOption('15');
+  await asked('music.example').locator('[data-action=approve]').click();
+  await asked('music.example').waitFor({ state: 'detached' });
+  await again(() => db.prepare("UPDATE unblock_requests SET open_until = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 minute') WHERE id = ?").bind(plain).run());
+
+  await page.reload();
+  const done = domain => page.locator('#history-list tr', { hasText: domain });
+  await done('music.example').waitFor();
+  assert.equal(await done('games.example').locator('.badge').textContent(), `Open until ${await time((await row(games)).open_until)}`);
+  assert.equal(await done('school.example').locator('.badge').textContent(), 'Open always');
+  assert.match(await done('music.example').locator('.badge').textContent(), /^Ended /);
+  assert.equal(await done('music.example').locator('button').count(), 0);
+  assert.match(await done('news.example').textContent(), /The site closes when the PC is online\./);
+  assert.doesNotMatch(await done('games.example').textContent(), /when the PC is online/);
+  await bothThemes('requests-answered');
+
+  // The page of the PC, where a blocked site says until when it opens.
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  await part('sites');
+  const until1 = await time((await row(games)).open_until);
+  assert.match(await text('approved'), new RegExp(`games\\.example\\s*Open until ${until1}\\..*school\\.example\\s*Open always`, 's'));
+  assert.match(await text('blacklist'), new RegExp(`Not blocked: games\\.example is allowed until ${until1}`));
+  await page.locator('#approved').scrollIntoViewIfNeeded();
+  await bothThemes('pc-sites');
+  await page.locator('#approved .domain-row', { hasText: 'games.example' }).locator('button').click();
+  await until(() => !document.getElementById('approved').textContent.includes('games.example'));
+  assert.equal((await row(games)).status, 'revoked');
+  assert.doesNotMatch(await text('blacklist'), /Not blocked/);
+  await page.click('#all-pcs');
+  await open(old);
+  assert.match(await text('approved'), /news\.example\s*Open until .*This PC has an older filter\. The site closes when the PC is online\./s);
+});
+
+test('someone asks for a site with one tap for the time and one to send', async () => {
+  const file = name => readFileSync(new URL(`../agent/src/blockpage/${name}`, root), 'utf8');
+  let html = file('page.html').replace("params.get('domain') || host", "'games.example'").replace("params.get('category') || 'Restricted'", "'Gaming'");
+  let sent, answer = 200, known = { blocked: true };
+  const facts = { paused: false, watch_only: false, ready: true, problems: [], mode: 'all', categories: ['Adult'], allowed_sites: 5, hours: null, schedules: [], utc_offset_minutes: 0, version: '0.5.2', linked: true };
+  await page.route('http://pc.test/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/request-unblock') { sent = route.request().postDataJSON(); return route.fulfill({ status: answer, json: {} }); }
+    return path === '/api/status' ? route.fulfill({ json: facts }) : path === '/api/pause-status' ? route.fulfill({ json: known }) : route.fulfill({ contentType: 'text/html', body: html });
+  });
+  const sizes = () => page.locator('.times span').evaluateAll(all => all.map(one => one.getBoundingClientRect().height));
+  const press = name => page.locator('.times label', { hasText: name }).click();
+
+  await page.goto('http://pc.test/');
+  assert.equal(await page.locator('.times :checked').getAttribute('value'), '60');
+  assert.ok((await sizes()).every(height => height >= 44) && (await sizes()).length === 5);
+  await bothThemes('block-page');
+  await press('1 day');
+  answer = 502;
+  await page.click('#unblock-btn');
+  await until(() => document.getElementById('unblock-btn').textContent === 'Could not send. Try again');
+  answer = 200;
+  await press('Always');
+  await page.click('#unblock-btn');
+  await until(() => document.getElementById('unblock-btn').textContent === 'Request sent');
+  assert.deepEqual([sent.domain, sent.minutes], ['games.example', 0]);
+  assert.equal(await page.locator('#times input').first().isDisabled(), true);
+
+  html = file('page.html').replace("params.get('category') || 'Restricted'", "'FullBlock'");
+  await page.goto('http://pc.test/');
+  assert.deepEqual([await page.isVisible('#times'), await page.isVisible('#unblock-btn')], [false, false]);
+
+  html = file('status.html');
+  await page.goto('http://pc.test/');
+  await page.locator('#ask-open').click();
+  assert.ok((await sizes()).every(height => height >= 44));
+  await page.fill('#ask-site', 'games.example');
+  await bothThemes('status-page');
+  await page.click('#ask .main');
+  await until(() => /^Request sent: 1 hour\./.test(document.getElementById('ask-said').textContent));
+  assert.equal(sent.minutes, 60);
+  // With the keyboard, for a site that is open for a time already.
+  known = { blocked: false, open_until: new Date(Date.now() + 6e4).toISOString() };
+  await page.fill('#ask-site', 'games.example');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Enter');
+  await until(() => /^Request sent: 1 day\./.test(document.getElementById('ask-said').textContent));
+  assert.equal(sent.minutes, 1440);
+  known = { blocked: false, open_until: null };
+  sent = null;
+  await page.fill('#ask-site', 'open.example');
+  await page.click('#ask .main');
+  await until(() => /does not block this site/.test(document.getElementById('ask-said').textContent));
+  assert.equal(sent, null);
+});
+
 test('a single page is not taken for a whole site', async () => {
   const a = await pc('Study PC');
   await page.goto(`${base}/admin/devices.html`);
@@ -384,7 +513,10 @@ async function shot(name) {
     await page.setViewportSize({ width, height });
     await page.waitForTimeout(400);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
-    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}-${width}.png` });
+    if (process.env.SHOTS) for (const theme of ['dark', 'light']) {
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+      await page.screenshot({ path: `${process.env.SHOTS}/${name}-${width}-${theme}.png` });
+    }
   }
   await page.setViewportSize({ width: 1366, height: 900 });
 }
@@ -656,7 +788,126 @@ test('switches an old filter does not know cannot be turned on', async () => {
   await open(a);
   await part('blocking');
   assert.deepEqual([await page.isDisabled('#strict-udp'), await page.isDisabled('#allow-work-tools'), await page.isDisabled('#safe-search')], [true, true, false]);
+  assert.equal(await page.isDisabled('#only-installed'), true);
+  assert.match(await page.locator('label', { has: page.locator('#only-installed') }).innerText(), /Needs filter version 0\.5\.2/);
   assert.match(await page.locator('label', { has: page.locator('#strict-udp') }).innerText(), /Needs filter version 0\.5\.0/);
+});
+
+test('a program that was kept offline is allowed with one click, by its maker, and taken back', async () => {
+  const a = await pc('Study PC', { safe_search: true }, '0.5.2');
+  const seen = [
+    { app: 'mine.exe', reason: 'in a folder that the person can change, and its maker cannot be checked' },
+    { app: 'chat.exe', reason: 'in a folder that the person can change', program: 'chat.exe', publisher: 'Chat <b>Company</b> Inc.' },
+    { app: 'powershell.exe', reason: 'a tool that runs scripts or moves files' },
+    { app: 'player.exe', reason: 'from the Store, which needs no administrator', program: 'music.player', publisher: 'Store: abcdefghjkmnp' },
+  ];
+  const day = n => new Date(Date.now() - n * 86400000).toISOString();
+  await api('/devices/logs', { logs: [...seen.map(p => ({ event_type: 'program_refused', details: JSON.stringify(p), timestamp: day(0) })),
+    ...seen.map(p => ({ event_type: 'program_refused', details: JSON.stringify(p), timestamp: day(1) })), { event_type: 'program_refused', details: 'not json' },
+    { event_type: 'would_block_net', details: JSON.stringify({ app: 'later.exe', reason: 'x' }) }] }, a.token);
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  await part('blocking');
+  assert.equal(await page.isVisible('#online-lists'), false, 'nothing about it while it is off');
+  await flip('only-installed');
+  await page.locator('#online-refused .domain-row').nth(3).waitFor();
+  await quiet();
+  const rows = () => page.locator('#online-refused .domain-row').allInnerTexts();
+  assert.equal((await rows()).length, 4, 'each program once');
+  assert.match((await rows()).join('|'), /chat\.exe from Chat <b>Company<\/b> Inc\./);
+  assert.match((await rows()).join('|'), /player\.exe \(music\.player\)\s+from the Store/);
+  assert.equal(await page.locator('#online-refused button').count(), 2, 'a tool, and a program nobody signed, cannot be allowed');
+  await page.locator('#only-installed').evaluate(box => box.closest('.detail-section').scrollIntoView());
+  await shot('only-installed');
+
+  await page.locator('#online-refused .domain-row', { hasText: 'chat.exe' }).locator('button').click();
+  await quiet();
+  const chat = { program: 'chat.exe', publisher: 'Chat <b>Company</b> Inc.' };
+  assert.deepEqual([(await stored(a.id)).only_installed, (await stored(a.id)).online_programs, (await stored(a.id)).safe_search], [true, [chat], true]);
+  assert.equal((await rows()).length, 3, 'allowed, so it is not offered again');
+  assert.equal(await page.locator('#online-allowed .text').innerText(), 'chat.exe from Chat <b>Company</b> Inc.');
+  await part('overview');
+  assert.match(await page.locator('#summary').innerText(), /Only installed programs go online\s+1 more allowed by you/);
+  await part('blocking');
+  await page.click('#online-allowed button');
+  await quiet();
+  assert.deepEqual((await stored(a.id)).online_programs, []);
+  assert.equal((await rows()).length, 4);
+  assert.deepEqual(await page.evaluate(() => [document.querySelectorAll('#online-lists b').length, document.documentElement.scrollWidth <= innerWidth]), [0, true]);
+});
+
+test('the page says which name is really allowed, and a forged entry does not break it', async () => {
+  const a = await pc('Study PC', { only_installed: true }, '0.5.2');
+  const ok = { app: 'homework.exe', reason: 'in a folder that the person can change', program: 'tunnel.exe', publisher: 'Some Company' };
+  await api('/devices/logs', { logs: [ok, { ...ok, publisher: 7 }, { ...ok, publisher: ['x'] }, { ...ok, program: {} }, { ...ok, reason: { a: 1 } }, null, 'text', []]
+    .map(details => ({ event_type: 'program_refused', details: JSON.stringify(details) })) }, a.token);
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  await part('blocking');
+  await page.locator('#online-refused .domain-row').waitFor();
+  assert.deepEqual(await page.locator('#online-refused .text').allInnerTexts().then(all => all.map(text => text.split('\n')[0])), ['homework.exe (tunnel.exe) from Some Company']);
+  assert.equal(await page.locator('#online-refused button').getAttribute('aria-label'), 'Allow tunnel.exe from Some Company');
+});
+
+test('in watch-only mode the page lists what would be kept offline', async () => {
+  const a = await pc('Study PC', { only_installed: true }, '0.5.2');
+  await db.prepare(`UPDATE devices SET settings = '{"only_installed":true,"watch_only":true}' WHERE id = ?`).bind(a.id).run();
+  await api('/devices/logs', { logs: [{ event_type: 'program_refused', details: '{"app":"before.exe","reason":"x"}' }, { event_type: 'would_block_net', details: '{"app":"now.exe","reason":"x"}' }] }, a.token);
+  await page.goto(`${base}/admin/devices.html`);
+  await open(a);
+  await part('blocking');
+  await page.locator('#online-refused .domain-row').waitFor();
+  assert.deepEqual([await text('online-refused-title'), await page.locator('#online-refused strong').allInnerTexts()], ['Would be kept offline', ['now.exe']]);
+});
+
+test('the preset for a child turns two switches on, the others leave them, and an old PC is not offered them', async () => {
+  const a = await pc('Study PC', {}, '0.5.2'), old = await pc('Old PC', {}, '0.5.1'), on = await pc('Third PC', { strict_udp: true }, '0.5.2');
+  const box = id => page.locator(`#preset-box [data-switch=${id}]`);
+  const both = async () => [await box('strict_udp').isChecked(), await box('only_installed').isChecked()];
+  const openForm = async d => {
+    await open(d);
+    await part('blocking');
+    await page.click('[data-action=openPresets]');
+  };
+  const choose = name => page.click(`.preset[data-preset=${name}]`);
+  const saveForm = async () => {
+    await page.click('#preset-save');
+    await page.locator('#preset-modal.open').waitFor({ state: 'detached' });
+    await quiet();
+  };
+  await page.goto(`${base}/admin/devices.html`);
+  await openForm(a);
+  assert.deepEqual(await both(), [false, false]);
+  await choose('child');
+  assert.deepEqual(await both(), [true, true]);
+  assert.match(await page.locator('#preset-box label:has([data-switch=strict_udp])').innerText(), /Video calls and some games stop/);
+  assert.match(await page.locator('#preset-box label:has([data-switch=only_installed])').innerText(), /Discord, Spotify and some games stop/);
+  await box('strict_udp').evaluate(input => input.closest('label').scrollIntoView());
+  await shot('preset-child-programs');
+  for (const other of ['teen', 'adult', 'work']) {
+    await choose(other);
+    assert.deepEqual(await both(), [false, false], other);
+  }
+  await choose('child');
+  await box('strict_udp').evaluate(input => input.click());
+  await saveForm();
+  let now = await stored(a.id);
+  assert.deepEqual([now.mode, now.strict_udp, now.only_installed], ['sites', undefined, true], 'it can be switched off there');
+
+  await openForm(on);
+  await choose('adult');
+  assert.deepEqual(await both(), [true, false], 'what was on stays on');
+  await saveForm();
+  now = await stored(on.id);
+  assert.deepEqual([now.strict_udp, now.only_installed], [true, undefined]);
+
+  await openForm(old);
+  await choose('child');
+  assert.deepEqual([await both(), await box('only_installed').isDisabled()], [[true, false], true]);
+  assert.match(await page.locator('#preset-box label:has([data-switch=only_installed])').innerText(), /Needs filter version 0\.5\.2 on this PC/);
+  await saveForm();
+  now = await stored(old.id);
+  assert.deepEqual([now.mode, now.strict_udp, now.only_installed], ['sites', true, undefined]);
 });
 
 test('full internet block says what stops, and keeps the list of programs', async () => {
@@ -1068,6 +1319,32 @@ test('a PC can be opened, changed and closed with the keyboard alone', async () 
   assert.equal(await page.evaluate(() => document.activeElement.dataset.arg), a.id);
 });
 
+test('kinds with a small list say so, on the PC and in the presets', async () => {
+  const a = await pc('Study PC', { mode: 'all' });
+  await page.goto(`${base}/admin/devices.html`);
+  const small = await page.evaluate(() => SMALL_LISTS.filter(id => CATEGORIES[id]));
+  assert.ok(small.length > 5 && small.length === await page.evaluate(() => SMALL_LISTS.length), 'every one is a kind we have');
+  const said = box => page.locator(`${box} .cat-item`, { hasText: 'Small list: many sites are missing.' }).locator('input, select')
+    .evaluateAll(all => all.map(e => e.dataset.category ?? e.dataset.arg).sort());
+  await open(a);
+  await part('blocking');
+  await page.locator('#cat-grid').scrollIntoViewIfNeeded();
+  await shot('small-lists');
+  for (const width of [1366, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.deepEqual(await said('#cat-grid'), [...small].sort(), `the PC at ${width}`);
+    await page.click('[data-action=openPresets]');
+    for (const preset of ['teen', 'adult']) {
+      await page.click(`.preset[data-preset=${preset}]`);
+      assert.deepEqual(await said('#preset-box'), [...small].sort(), `${preset} at ${width}`);
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    assert.ok(await page.locator('#preset-box .cat-item').evaluateAll(all => all.every(e => e.scrollWidth <= e.clientWidth)), `cut off at ${width}`);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/small-lists-preset-${width}.png` });
+    await page.keyboard.press('Escape');
+  }
+});
+
 test('no page is wider than a phone', async () => {
   const a = await pc('Study PC', { blacklisted_domains: ['news.example'], whitelisted_domains: ['news.example'] });
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1444,8 +1721,10 @@ test('Full Internet Block comes first on its tab, and the overview says it is on
 
 test('every tab fits 1366 and 390 px, and a phone picks it from a list', async () => {
   const a = await pc('A PC with quite a long name in the office on the second floor', { mode: 'kinds', categories: LOCKED, allowed_categories: ['News', 'Education'], inspect_https: true, full_block: true, allowed_programs: ['winword.exe', 'a-program-with-quite-a-long-name-from-the-office.exe'],
-    whitelisted_domains: [`${'long-'.repeat(11)}name.example`], blocked_apps: ['game.exe'], schedules: [{ days: [0, 1, 2, 3, 4], start: 1320, end: 360 }] });
-  await api('/devices/logs', { logs: [{ event_type: 'blocked', details: JSON.stringify({ domain: `${'long-'.repeat(11)}name.example`, category: 'Adult' }) }] }, a.token);
+    whitelisted_domains: [`${'long-'.repeat(11)}name.example`], blocked_apps: ['game.exe'],
+    strict_udp: true, only_installed: true, online_programs: [{ program: 'a-program-with-quite-a-long-name-from-the-office.exe', publisher: 'A Company With A Long Name And Partners Limited' }], schedules: [{ days: [0, 1, 2, 3, 4], start: 1320, end: 360 }] });
+  await api('/devices/logs', { logs: [{ event_type: 'blocked', details: JSON.stringify({ domain: `${'long-'.repeat(11)}name.example`, category: 'Adult' }) },
+    { event_type: 'program_refused', details: JSON.stringify({ app: `${'long-'.repeat(11)}name.exe`, reason: 'in a folder that the person can change', program: `${'long-'.repeat(11)}name.exe`, publisher: 'Another Company With A Long Name' }) }] }, a.token);
   await page.goto(`${base}/admin/devices.html`);
   await open(a);
   for (const width of [1366, 390]) {

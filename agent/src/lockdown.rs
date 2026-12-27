@@ -111,8 +111,17 @@ pub fn unlock() -> bool {
 /// For uninstall, after the services have stopped. Setup calls this itself, so it also works when the agent's
 /// program is damaged. Returns true if the network, certificates and proxy no longer have anything of ours.
 pub fn cleanup() -> bool {
+    clean(false)
+}
+
+/// For a PC whose filter an older setup program has removed without knowing everything of it.
+pub fn cleanup_after_uninstall() -> bool {
+    clean(true)
+}
+
+fn clean(after_uninstall: bool) -> bool {
     use crate::{blockpage, dns, inspect, wfp};
-    let ok = [dns::netcfg::cleanup(), wfp::manager::cleanup(), blockpage::tls::remove_ca_from_store(), inspect::cleanup(), leave_safe_mode()];
+    let ok = [dns::netcfg::cleanup(), wfp::manager::cleanup(), blockpage::tls::remove_ca_from_store(), inspect::cleanup(after_uninstall), leave_safe_mode()];
     ok.iter().all(|done| *done)
 }
 

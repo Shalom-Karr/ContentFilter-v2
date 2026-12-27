@@ -1,5 +1,6 @@
 pub mod monitor;
 mod allowed;
+pub mod online;
 pub mod identity;
 
 pub use monitor::{running_programs, ProcessMonitor};

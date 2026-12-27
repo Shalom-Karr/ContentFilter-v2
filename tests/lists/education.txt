@@ -1,0 +1,52 @@
+# Category: Education
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): American educational websites, Educational websites, Educational technology companies of the United States
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+2u.com
+60secondrecap.com
+abcmouse.com
+abcya.com
+altschool.com
+amplify.com
+angellearning.com
+brainpop.com
+brightstorm.com
+byjus.com
+codewars.com
+coursehero.com
+edraak.org
+edu-sharing.com
+edufocal.com
+eliademy.com
+enotes.com
+escholar.com
+exercism.org
+factmonster.com
+freecodecamp.org
+gradescope.com
+ineedapencil.ck12.org
+inkling.com
+ixl.com
+kadenze.com
+leetcode.com
+livemochas.com
+masterclass.com
+measurementinc.com
+ndla.no
+netacad.com
+online.stanford.edu
+openlearning.com
+openstax.org
+p2pu.org
+petersonacademy.com
+quizlet.com
+saylor.org
+shadowhealth.com
+sparknotes.com
+storybots.com
+teacherspayteachers.com
+teachertube.com
+thegreatcourses.com
+wi-phi.com
+woz-u.com
+wyzant.com

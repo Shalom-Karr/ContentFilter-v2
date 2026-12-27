@@ -1,0 +1,51 @@
+# Category: Forums
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): Internet forums, Blog hosting services, Question-and-answer websites
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+avvo.com
+bleepingcomputer.com
+blogger.com
+chacha.com
+collectspace.com
+contractoruk.com
+davesgarden.com
+digitalspy.com
+dslreports.com
+edugeek.net
+egloos.com
+fandom.com
+forocoches.com
+forum.hr
+forums.nexopia.com
+ghost.org
+groups.yahoo.com
+gulli.com
+hatena.ne.jp
+hubski.com
+kaskus.co.id
+kizlarsoruyor.com
+kuro5hin.org
+letsrun.com
+linuxquestions.org
+medium.com
+neowin.net
+opennet.ru
+pages.github.com
+physicsoverflow.org
+pistonheads.com
+plurk.com
+questionhub.google.com
+radio.userland.com
+rootschat.com
+scienceblogs.com
+siliconinvestor.com
+skyscrapercity.com
+substack.com
+suomi24.fi
+talcanal.pt
+tistory.com
+todayhumor.co.kr
+whirlpool.net.au
+xda-developers.com
+zhidao.baidu.com
+zombiehunters.org

@@ -202,6 +202,19 @@
         </div>
 
         <div class="detail-section">
+          <h3>Programs that go online</h3>
+          <label class="toggle rule"><input type="checkbox" id="only-installed" data-action="toggleSetting" data-arg="only_installed"><span class="toggle-track"></span>
+            <span><strong>Only installed programs can go online</strong><small>Programs that someone saved on this PC without an administrator, and script tools such as PowerShell, get no internet and no home network. Discord, Spotify and some games stop until you allow them here.<span class="needs-update"> Needs filter version 0.5.2 on this PC.</span></small></span></label>
+          <div id="online-lists" hidden>
+            <h4>Allowed by you</h4>
+            <div class="domain-list" id="online-allowed"></div>
+            <h4 id="online-refused-title"></h4>
+            <div class="domain-list" id="online-refused"></div>
+            <p class="hint list-note">Allow only programs you know. The person can change files next to such a program, so someone skilled could go online through it. It is safer to have an administrator install the program for all users.</p>
+          </div>
+        </div>
+
+        <div class="detail-section">
           <h3>Blocked apps</h3>
           <p class="hint">Enter the program's file name, for example discord.exe. It is closed whenever someone opens it.</p>
           <div class="domain-list" id="blocked-apps"></div>
@@ -369,7 +382,7 @@
       <button class="btn btn-ghost btn-sm" data-close-modal>Close</button>
     </div>
     <div class="modal-body">
-      <p class="hint">Nothing changes until you save. Saving replaces how sites open on this PC, its kinds of sites, safe search, your list and the hours. Everything else stays.</p>
+      <p class="hint">Nothing changes until you save. Saving replaces how sites open on this PC, its kinds of sites, safe search, your list, the hours and the two switches for programs. Everything else stays.</p>
       <div id="preset-box"></div>
     </div>
     <div class="modal-footer">

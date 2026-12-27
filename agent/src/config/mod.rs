@@ -49,6 +49,10 @@ pub struct FilterConfig {
     #[serde(default)]
     pub mode: Option<Mode>,
     pub whitelisted_domains: Vec<String>,
+    /// Which of these are open for a time only. A version before 0.5.2 does not know this and leaves them open until the server
+    /// takes them out of the list.
+    #[serde(default)]
+    pub site_ends: Vec<SiteEnd>,
     pub blacklisted_domains: Vec<String>,
     pub blocked_apps: Vec<String>,
     pub schedules: Vec<Schedule>,
@@ -73,6 +77,12 @@ pub struct FilterConfig {
     /// Also stop UDP to addresses our DNS server did not hand out. Breaks most calls and many games.
     #[serde(default)]
     pub strict_udp: bool,
+    /// Only programs that an administrator put on this PC reach any network, see `wfp::programs`.
+    #[serde(default)]
+    pub only_installed: bool,
+    /// Programs that may go online although the person can change their files.
+    #[serde(default)]
+    pub online_programs: Vec<OnlineProgram>,
     /// Nothing on this PC reaches the internet but the filter itself. A pause lifts it. Never on together with watch-only.
     #[serde(default)]
     pub full_block: bool,
@@ -97,6 +107,20 @@ pub struct FilterConfig {
     pub device_token: String,
     #[serde(default)]
     pub revision: String,
+}
+
+/// When a site that was opened on request closes again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiteEnd {
+    pub site: String,
+    pub until: chrono::DateTime<chrono::Utc>,
+}
+
+/// A program, known by who signed it and by the name inside what was signed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnlineProgram {
+    pub program: String,
+    pub publisher: String,
 }
 
 /// How it is decided whether a site opens.
@@ -253,6 +277,7 @@ impl FilterConfig {
                 FilterCategory::Violence,
             ],
             whitelisted_domains: Vec::new(),
+            site_ends: Vec::new(),
             blacklisted_domains: Vec::new(),
             blocked_apps: Vec::new(),
             schedules: Vec::new(),
@@ -267,6 +292,8 @@ impl FilterConfig {
             watch_only: false,
             allow_work_tools: false,
             strict_udp: false,
+            only_installed: false,
+            online_programs: Vec::new(),
             full_block: false,
             allowed_programs: Vec::new(),
             update_requested: None,
@@ -281,6 +308,18 @@ impl FilterConfig {
 
     pub fn mode(&self) -> Mode {
         self.mode.unwrap_or(if self.whitelist_only { Mode::Sites } else { Mode::All })
+    }
+
+    /// The manager's list without the sites whose time is over. `now` is `SharedConfig::now`, not the PC's clock.
+    pub fn open_sites(&self, now: chrono::DateTime<chrono::Utc>) -> Vec<&String> {
+        let ended: std::collections::HashSet<&String> = self.site_ends.iter().filter(|end| end.until <= now).map(|end| &end.site).collect();
+        self.whitelisted_domains.iter().filter(|site| !ended.contains(site)).collect()
+    }
+
+    /// Until when this site is open, if that is for a time only.
+    pub fn open_until(&self, site: &str, now: chrono::DateTime<chrono::Utc>) -> Option<chrono::DateTime<chrono::Utc>> {
+        let covers = |end: &&SiteEnd| end.until > now && crate::dns::matcher::matches_any(site, |name| name == end.site);
+        self.site_ends.iter().filter(covers).map(|end| end.until).max()
     }
 
     /// Every category whose list this PC needs.

@@ -1,0 +1,38 @@
+# Category: Ads
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): Online advertising services, Web analytics, Digital marketing companies
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+adcash.com
+advmaker.net
+airpush.com
+api.adtraction.com
+appflood.com
+digilant.com
+doubleclickbygoogle.com
+emplifi.io
+ex.co
+hitdynamics.com
+netapplications.com
+parsely.com
+phorm.com
+quantcast.com
+quinstreet.com
+rakutenmarketing.com
+revive-adserver.com
+rightmedia.com
+rocketfuel.com
+rtbhouse.com
+skimlinks.com
+sojern.com
+sovrn.com
+spotx.tv
+taboola.com
+thetradedesk.com
+tubemogul.com
+undertone.com
+videologygroup.com
+woobi.com
+wwww.smartadserver.fr
+xandr.com
+yesmail.com
+zetaglobal.com

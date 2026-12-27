@@ -76,6 +76,18 @@ async fn browse(s: &Setup, ca: &CaAuthority, host: &str, paths: &[&str]) -> Resu
     Ok(seen)
 }
 
+#[test]
+fn without_a_list_of_banks_there_is_nothing_to_inspect_with() {
+    let dir = std::env::temp_dir().join(format!("filter-banks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(banks_in(&dir), None);
+    std::fs::write(dir.join(BANKS), "# nothing\n").unwrap();
+    assert_eq!(banks_in(&dir), None);
+    std::fs::write(dir.join(BANKS), "bank.example\n").unwrap();
+    assert_eq!(banks_in(&dir), Some(vec!["bank.example".to_string()]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[tokio::test]
 async fn blocks_pages_and_file_types_but_passes_the_rest() {
     let rules = Rules { blocked_pages: vec!["localhost/games".into()], blocked_types: vec!["video/".into()], ..Default::default() };

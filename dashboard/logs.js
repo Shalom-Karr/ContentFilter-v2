@@ -5,7 +5,7 @@ const LIVE_SECONDS = 15;
 
 /** What can be picked under "What happened". */
 const KINDS = {
-  Blocked: ['blocked', 'app_blocked', 'would_block', 'would_block_app'],
+  Blocked: ['blocked', 'app_blocked', 'program_refused', 'would_block', 'would_block_app', 'would_block_net'],
   'Attempts to get around the filter': ['bypass_attempt', 'uninstall_attempt'],
   'Filter on or off': ['pause', 'resume', 'watch_only_on', 'watch_only_off', 'full_block_on', 'full_block_off', 'uninstall_authorized'],
   Updates: ['updating', 'updated', 'update_failed', 'update_rejected', 'update_unconfirmed', 'update_check'],

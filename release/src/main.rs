@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use filter_release::{sha384, Manifest, FILES, LISTS, LISTS_SIGNATURE, MANIFEST, SIGNATURE, VERSION};
+use filter_release::{is_list, sha384, Manifest, FILES, LISTS, LISTS_SIGNATURE, MANIFEST, SIGNATURE, VERSION};
 use ring::rand::SystemRandom;
 use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P384_SHA384_ASN1_SIGNING as ALGORITHM};
 
@@ -47,7 +47,7 @@ fn sign(key_file: &Path, folder: &Path, version: &str) -> Result<()> {
 fn sign_lists(key_file: &Path, folder: &Path, version: &str) -> Result<()> {
     let mut names = Vec::new();
     for file in std::fs::read_dir(folder)? {
-        names.extend(file?.file_name().into_string().ok().filter(|name| name.ends_with(".txt")));
+        names.extend(file?.file_name().into_string().ok().filter(|name| is_list(name)));
     }
     sign_files(key_file, folder, version, names, [LISTS, LISTS_SIGNATURE])
 }

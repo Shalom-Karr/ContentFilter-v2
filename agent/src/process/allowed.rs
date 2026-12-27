@@ -3,7 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use super::identity;
+use windows::Win32::Storage::FileSystem::VOLUME_NAME_DOS;
+
+use super::identity::{self, Image};
 
 /// Programs in the Windows folder that run commands, scripts or code from a file they are given, or start something
 /// else. Not all there are: Windows itself needs rundll32.exe and msiexec.exe.
@@ -61,13 +63,15 @@ pub struct Program<'a> {
 }
 
 impl<'a> Program<'a> {
-    pub fn read(path: &'a Path, signer: &'a dyn Fn() -> Option<String>) -> Self {
+    /// `path` is the full path of the file in `image`.
+    pub fn read(image: &Image, path: &'a Path, signer: &'a dyn Fn() -> Option<String>) -> Self {
         Program {
             path,
-            original_name: identity::original_name(path),
-            from_administrator: identity::is_from_administrator(path),
+            original_name: identity::original_name(&image.file),
+            from_administrator: identity::is_from_administrator(&image.file),
             signer,
-            exists: &|path| path.is_file(),
+            // In the form that Windows takes as it is.
+            exists: &|path| Path::new(&format!(r"\\?\{}", path.display())).is_file(),
         }
     }
 
@@ -122,9 +126,9 @@ fn belongs_to_windows(path: &str) -> bool {
 }
 
 /// The one full spelling of a path, without short names such as `PROGRA~1`.
-pub fn full_path(path: &Path) -> PathBuf {
-    let Ok(full) = std::fs::canonicalize(path) else { return path.into() };
-    full.to_str().and_then(|text| text.strip_prefix(r"\\?\")).map_or(full.clone(), PathBuf::from)
+pub fn full_path(image: &Image) -> Option<PathBuf> {
+    let full = image.real_name(VOLUME_NAME_DOS)?;
+    Some(PathBuf::from(full.strip_prefix(r"\\?\").unwrap_or(&full)))
 }
 
 #[cfg(test)]
@@ -230,9 +234,12 @@ mod tests {
     #[test]
     fn real_files_are_recognised() {
         let never = || None;
-        let explorer = full_path(Path::new(r"C:\Windows\System32\..\explorer.exe"));
-        assert_eq!(explorer.to_string_lossy().to_lowercase(), r"c:\windows\explorer.exe");
-        assert!(Program::read(&explorer, &never).may_run(&["winword.exe".into()]));
-        assert!(!Program::read(Path::new(r"C:\Windows\System32\cmd.exe"), &never).may_run(&["winword.exe".into()]));
+        let open = |path: &str| Image::open(path.into()).unwrap();
+        let explorer = open(r"C:\Windows\System32\..\explorer.exe");
+        let path = full_path(&explorer).unwrap();
+        assert_eq!(path.to_string_lossy().to_lowercase(), r"c:\windows\explorer.exe");
+        assert!(Program::read(&explorer, &path, &never).may_run(&["winword.exe".into()]));
+        let cmd = open(r"C:\Windows\System32\cmd.exe");
+        assert!(!Program::read(&cmd, &full_path(&cmd).unwrap(), &never).may_run(&["winword.exe".into()]));
     }
 }

@@ -82,7 +82,7 @@ A managed administrator account. Must be **manually approved** by a Super Admin 
 | Set PINs | Set/change device PINs for their devices |
 | View logs | Activity logs for their devices only |
 | Handle uninstalls | One-time uninstall codes for their devices only |
-| Approve unblock requests | For their devices only |
+| Approve unblock requests | For their devices only, for 15 minutes, 1 hour, 1 day, 1 week or always |
 
 **Cannot:**
 - See other partners' devices
@@ -110,7 +110,7 @@ The person using the filtered device. No dashboard access.
 | Permission | Details |
 |-----------|---------|
 | Enter PIN to pause | Temporarily pause content filtering (admin sets max duration) |
-| Request unblock | Submit a domain + reason for review |
+| Request unblock | Submit a domain, for how long, and a reason for review. The time is a wish: the manager's choice counts |
 | View block page | See why a site was blocked |
 
 **Cannot:**

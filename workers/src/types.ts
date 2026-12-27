@@ -74,6 +74,10 @@ export interface UnblockRequest {
   reviewed_by: string | null;
   created_at: string;
   reviewed_at: string | null;
+  /** 0 is always. Null from a filter before 0.5.2, which asks for no time. */
+  asked_minutes: number | null;
+  /** When an approved site closes again. Null is never. */
+  open_until: string | null;
 }
 
 export interface ActivityLog {

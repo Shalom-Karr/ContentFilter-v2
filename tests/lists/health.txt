@@ -1,0 +1,48 @@
+# Category: Health
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): Medical websites, American medical websites, Health websites
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+altibbi.com
+alzforum.org
+americanwell.com
+cancertherapyadvisor.com
+crowdmed.com
+derm101.com
+diabeteshandsfoundation.org
+drugs.com
+e-med.org.uk
+ehealthme.com
+emedicine.medscape.com
+epocrates.com
+everydayhealth.com
+gynopedia.org
+healthboards.com
+healthdirect.gov.au
+healthgrades.com
+healthline.com
+healthnewsreview.org
+helsebiblioteket.no
+imedix.com
+immunopaedia.org.za
+inspire.com
+mdcalc.com
+medgadget.com
+medhelp.org
+medicinenet.com
+mediguard.org
+medscape.com
+outbreaknewstoday.com
+patientslikeme.com
+pediatriconcall.com
+psychcentral.com
+pubmed.gov
+radiopaedia.org
+ratemds.com
+rxlist.com
+sciencebasedmedicine.org
+sharecare.com
+uptodate.com
+usa.m3.com
+verywell.com
+verywellhealth.com
+webmd.com

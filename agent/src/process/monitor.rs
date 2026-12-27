@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
@@ -17,10 +17,12 @@ use windows::Win32::System::Threading::{
 };
 
 use super::allowed::{self, Program};
-use super::identity;
+use super::identity::{self, Image};
 use crate::config::FilterConfig;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// How often the file of a program may fail to open, so about 10 seconds.
+const TRIES: u32 = 5;
 /// Some programs start again and again after they are closed.
 const RECORD_AGAIN: Duration = Duration::from_secs(60 * 60);
 
@@ -70,17 +72,48 @@ const NEVER_CLOSE: &[&str] = &[
     "shalomkarrfiltersetup.exe",
 ];
 
-/// When the file was changed, its size, and which way around the filter it is.
-type LookedInto = (SystemTime, u64, Option<&'static str>);
+/// What was found in each file, for as long as the file stays the same.
+pub(crate) struct Found<T>(Mutex<HashMap<PathBuf, (identity::Change, T)>>);
+
+impl<T: Clone> Found<T> {
+    pub(crate) fn new() -> Self {
+        Self(Mutex::new(HashMap::new()))
+    }
+
+    /// Asks `look` only when it has to, because that reads the whole file. An answer of None is not kept.
+    pub(crate) fn get(&self, image: &Image, look: impl FnOnce() -> Option<T>) -> Option<T> {
+        let path = &image.path;
+        let change = identity::last_change(&image.file);
+        if let Some((known, found)) = self.0.lock().unwrap().get(path) {
+            if Some(*known) == change {
+                return Some(found.clone());
+            }
+        }
+        let found = look()?;
+        // Some questions go by the path, where another file can have stood meanwhile unless this one is held. So what lets a
+        // program do something must be asked with a held file.
+        if let Some(change) = change.filter(|change| identity::last_change(&image.file) == Some(*change)) {
+            self.0.lock().unwrap().insert(path.to_path_buf(), (change, found.clone()));
+        }
+        Some(found)
+    }
+}
 
 pub struct ProcessMonitor {
     blocked_exes: RwLock<HashSet<String>>,
     blocked_paths: RwLock<Vec<String>>,
     blocked_signers: Vec<&'static str>,
-    seen_pids: RwLock<HashSet<u32>>,
+    /// With the time each began, because a new process can get the number of an ended one.
+    seen_pids: RwLock<HashSet<(u32, Option<u64>)>>,
+    /// How often the file of a running program could not be looked at.
+    failed: Mutex<HashMap<(u32, Option<u64>), u32>>,
     /// Only record programs that would be closed.
     watch_only: bool,
-    looked_into: RwLock<HashMap<PathBuf, LookedInto>>,
+    allow_work_tools: bool,
+    /// Which way around the filter a file is, if any.
+    looked_into: Found<Option<&'static str>>,
+    /// The company whose signature Windows found valid, if any.
+    verified: Found<Option<String>>,
     /// Full Internet Block: the only programs people may open. Empty means that nothing is closed for it.
     only: Vec<String>,
     /// When a program that is not in `only` was last recorded.
@@ -111,8 +144,11 @@ impl ProcessMonitor {
             blocked_paths: RwLock::new(blocked_paths),
             blocked_signers: BLOCKED_SIGNERS.iter().copied().filter(|company| is_blocked(company)).collect(),
             seen_pids: RwLock::new(HashSet::new()),
+            failed: Mutex::new(HashMap::new()),
             watch_only: config.watch_only,
-            looked_into: RwLock::new(HashMap::new()),
+            allow_work_tools: config.allow_work_tools,
+            looked_into: Found::new(),
+            verified: Found::new(),
             only: if config.full_block { config.allowed_programs.iter().map(|name| name.to_lowercase()).collect() } else { Vec::new() },
             recorded: Mutex::new(HashMap::new()),
         }
@@ -124,7 +160,8 @@ impl ProcessMonitor {
         loop {
             tokio::select! {
                 _ = interval.tick() => {
-                    self.scan_processes();
+                    // Reading a large program takes a while, and names must go on being answered.
+                    tokio::task::block_in_place(|| self.scan_processes());
                 }
                 _ = shutdown_rx.changed() => {
                     info!("Process monitor shutting down");
@@ -155,16 +192,16 @@ impl ProcessMonitor {
             if Process32FirstW(snapshot, &mut entry).is_ok() {
                 loop {
                     let pid = entry.th32ProcessID;
-                    current_pids.insert(pid);
-
+                    let pid = (pid, identity::began(pid));
                     let is_new = if let Ok(seen) = self.seen_pids.read() {
                         !seen.contains(&pid)
                     } else {
                         true
                     };
 
-                    if is_new {
-                        self.check_process(&entry);
+                    // One that could not be looked at is tried again the next time.
+                    if !is_new || self.check_process(&entry) {
+                        current_pids.insert(pid);
                     }
 
                     if Process32NextW(snapshot, &mut entry).is_err() {
@@ -176,27 +213,26 @@ impl ProcessMonitor {
             let _ = CloseHandle(snapshot);
         }
 
+        self.failed.lock().unwrap().retain(|(pid, _), _| !identity::has_ended(*pid));
         // Update seen PIDs
         if let Ok(mut seen) = self.seen_pids.write() {
             *seen = current_pids;
         }
     }
 
-    fn way_around(&self, path: &PathBuf) -> Option<&'static str> {
-        let (modified, size) = std::fs::metadata(path).ok().and_then(|m| Some((m.modified().ok()?, m.len())))?;
-        if let Some(known) = self.looked_into.read().ok().and_then(|known| known.get(path).copied()) {
-            if (known.0, known.1) == (modified, size) {
-                return known.2;
-            }
-        }
-        let found = identity::way_around(path).ok()?;
-        if let Ok(mut known) = self.looked_into.write() {
-            known.insert(path.clone(), (modified, size, found));
-        }
-        found
+    /// None when the file could not be read to its end.
+    fn way_around(&self, image: &Image) -> Option<Option<&'static str>> {
+        let blocked = |name: &str| !self.allow_work_tools || !WORK_VPNS.contains(&name.to_lowercase().as_str());
+        self.looked_into.get(image, || identity::way_around(&image.file, blocked).ok())
     }
 
-    fn check_process(&self, entry: &PROCESSENTRY32W) {
+    /// None when the file could not be held: another one could stand in its place while Windows looks.
+    fn verified_signer(&self, image: &Image) -> Option<String> {
+        image.is_held.then(|| self.verified.get(image, || Some(identity::verified_signer(&image.path)))).flatten().flatten()
+    }
+
+    /// Returns whether it was looked at, so that it need not be again.
+    fn check_process(&self, entry: &PROCESSENTRY32W) -> bool {
         let exe_name = wchar_to_string(&entry.szExeFile);
         let exe_lower = exe_name.to_lowercase();
         let pid = entry.th32ProcessID;
@@ -206,14 +242,14 @@ impl ProcessMonitor {
             if exes.contains(&exe_lower) {
                 info!("Blocked process by name: {exe_name} (PID {pid})");
                 self.kill_process(pid, &exe_name, "blocked exe name");
-                return;
+                return true;
             }
         }
 
         // Get full path for deeper checks
         let full_path = match get_process_path(pid) {
             Some(p) => p,
-            None => return,
+            None => return true,
         };
 
         let path_lower = full_path.to_string_lossy().to_lowercase();
@@ -224,44 +260,80 @@ impl ProcessMonitor {
                 if path_lower.contains(blocked_path) {
                     info!("Blocked process by path: {exe_name} at {} (PID {pid})", full_path.display());
                     self.kill_process(pid, &exe_name, "blocked path pattern");
-                    return;
+                    return true;
                 }
             }
         }
 
-        if let Some(name) = identity::original_name(&full_path) {
+        let Some(image) = Image::of(pid) else { return self.could_not_look(pid, &exe_name, full_path) };
+
+        if let Some(name) = identity::original_name(&image.file) {
             if self.blocked_exes.read().is_ok_and(|exes| exes.contains(&name)) {
                 info!("Blocked renamed process: {exe_name} is {name} (PID {pid})");
                 self.kill_process(pid, &exe_name, &format!("renamed {name}"));
-                return;
+                return true;
             }
         }
 
-        if let Some(company) = identity::signer(&full_path) {
+        if let Some(company) = identity::signer(&image.path) {
             if self.blocked_signers.iter().any(|blocked| company.to_lowercase().contains(blocked)) {
                 info!("Blocked process by maker: {exe_name} from {company} (PID {pid})");
                 self.kill_process(pid, &exe_name, &format!("made by {company}"));
-                return;
+                return true;
             }
         }
 
-        if let Some(name) = self.way_around(&full_path) {
+        // Someone can lock what is in a file and still let everyone open it.
+        let Some(way_around) = self.way_around(&image) else { return self.could_not_look(pid, &exe_name, full_path) };
+        if let Some(name) = way_around {
             info!("Blocked by what is inside: {exe_name} is {name} (PID {pid})");
             self.kill_process(pid, &exe_name, &format!("recognised as {name}"));
-            return;
+            return true;
         }
 
         if !self.only.is_empty() && identity::is_opened_by_a_person(pid) {
-            let path = allowed::full_path(&full_path);
-            if !Program::read(&path, &|| identity::verified_signer(&path)).may_run(&self.only) {
+            // The full spelling, without short names such as `PROGRA~1`.
+            let path = allowed::full_path(&image).unwrap_or(full_path);
+            if !Program::read(&image, &path, &|| self.verified_signer(&image)).may_run(&self.only) {
                 info!("Closed a program that is not on the list: {} (PID {pid})", path.display());
                 let record = self.is_worth_recording(path, Instant::now());
                 self.close(pid, &exe_name, "not on the list of Full Internet Block", record);
-                return;
+                return true;
             }
         }
 
         debug!("Process allowed: {exe_name} (PID {pid})");
+        true
+    }
+
+    /// Someone can keep the file of a running program for themselves, or move its folder. A virus scanner or a backup does so
+    /// for a moment, so the program is closed only when that goes on, and never where only an administrator could have put
+    /// it. Returns whether that is all there is to do.
+    fn could_not_look(&self, pid: u32, exe_name: &str, path: PathBuf) -> bool {
+        let started = identity::started_from(pid).unwrap_or_default();
+        // Programs on another PC cannot be opened by a service at all.
+        if started.is_empty() || started.to_lowercase().starts_with(r"\device\mup\") || identity::has_ended(pid) || !identity::is_opened_by_a_person(pid) {
+            return true;
+        }
+        let tries = {
+            let mut failed = self.failed.lock().unwrap();
+            let tries = failed.entry((pid, identity::began(pid))).or_default();
+            *tries += 1;
+            *tries
+        };
+        if tries < TRIES {
+            return false;
+        }
+        if !identity::can_people_put_it_there(Path::new(&format!(r"\\?\{}", path.display()))) {
+            let program = Program { path: &path, original_name: None, from_administrator: true, signer: &|| None, exists: &|_| false };
+            if self.only.is_empty() || program.may_run(&self.only) {
+                return true;
+            }
+        }
+        info!("Closed a program whose file cannot be looked at: {} (PID {pid})", path.display());
+        let record = self.is_worth_recording(path, Instant::now());
+        self.close(pid, exe_name, "its file cannot be checked", record);
+        true
     }
 
     fn is_worth_recording(&self, path: PathBuf, now: Instant) -> bool {
@@ -327,19 +399,27 @@ pub(crate) fn get_process_path(pid: u32) -> Option<PathBuf> {
     }
 }
 
-/// Each running program once, with how many copies are open.
-pub fn running_programs() -> Vec<String> {
-    let mut counts: BTreeMap<String, (String, u32)> = BTreeMap::new();
-    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return Vec::new() };
+/// Number and file name of everything that runs. None if Windows does not say.
+pub(crate) fn running() -> Option<Vec<(u32, String)>> {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?;
     let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut found = Vec::new();
     unsafe {
         let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
         while more {
-            let name = wchar_to_string(&entry.szExeFile);
-            counts.entry(name.to_lowercase()).or_insert((name, 0)).1 += 1;
+            found.push((entry.th32ProcessID, wchar_to_string(&entry.szExeFile)));
             more = Process32NextW(snapshot, &mut entry).is_ok();
         }
         let _ = CloseHandle(snapshot);
+    }
+    Some(found)
+}
+
+/// Each running program once, with how many copies are open.
+pub fn running_programs() -> Vec<String> {
+    let mut counts: BTreeMap<String, (String, u32)> = BTreeMap::new();
+    for (_, name) in running().unwrap_or_default() {
+        counts.entry(name.to_lowercase()).or_insert((name, 0)).1 += 1;
     }
     counts.into_values().map(|(name, count)| if count > 1 { format!("{name} ({count})") } else { name }).collect()
 }
@@ -432,6 +512,151 @@ mod tests {
         }
         // A virus scanner can hold the copy for a moment.
         let _ = std::fs::remove_file(&copy);
+    }
+
+    /// The ordinary path of the second one leads to the first, which is harmless.
+    #[test]
+    fn a_program_in_a_folder_with_a_dot_at_its_end_is_looked_into() {
+        let folder = format!(r"\\?\{}", std::env::temp_dir().join(format!("dotted-{}", std::process::id())).display());
+        let program = std::fs::read(r"C:\Windows\System32\ping.exe").unwrap();
+        let mark: Vec<u8> = b"/omohim/xebucatem/moc.buhtig".iter().rev().copied().collect();
+        let dotted = format!(r"{folder}.\notes.exe");
+        for (path, inside) in [(format!(r"{folder}\notes.exe"), vec![]), (dotted.clone(), mark)] {
+            std::fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+            std::fs::write(&path, [program.clone(), inside].concat()).unwrap();
+        }
+        let mut child = std::process::Command::new(&dotted).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        check(&ProcessMonitor::new(&FilterConfig::safe_defaults()), child.id(), "notes.exe");
+        let ended = child.try_wait().unwrap().is_some();
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&folder);
+        let _ = std::fs::remove_dir_all(format!("{folder}."));
+        assert!(ended);
+    }
+
+    #[test]
+    fn a_program_whose_file_someone_keeps_for_themselves_is_closed_after_a_while() {
+        let folder = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("locked-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("notes.exe");
+        std::fs::copy(r"C:\Windows\System32\ping.exe", &program).unwrap();
+        let start = |program: &Path| std::process::Command::new(program).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let look = |monitor: &ProcessMonitor, pid| {
+            let mut entry = PROCESSENTRY32W { th32ProcessID: pid, ..Default::default() };
+            "notes.exe".encode_utf16().enumerate().for_each(|(n, c)| entry.szExeFile[n] = c);
+            monitor.check_process(&entry)
+        };
+        let monitor = ProcessMonitor::new(&FilterConfig::safe_defaults());
+        let mut child = start(&program);
+        let locked = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::File::options().read(true).share_mode(0).open(&program).unwrap()
+        };
+        let by_a_person = identity::is_opened_by_a_person(child.id());
+        let first: Vec<bool> = (1..TRIES).map(|_| look(&monitor, child.id())).collect();
+        let runs_until_then = child.try_wait().unwrap().is_none();
+        let last = look(&monitor, child.id());
+        std::thread::sleep(Duration::from_millis(300));
+        let closed = child.try_wait().unwrap().is_some();
+        // It has ended, but this test still holds its handle.
+        let again = look(&monitor, child.id());
+        drop(locked);
+        let _ = child.kill();
+        let _ = child.wait();
+
+        // The same when everyone may open the file, and only what is in it is locked.
+        let mut child = start(&program);
+        let locked = std::fs::File::open(&program).unwrap();
+        locked.lock().unwrap();
+        let contents: Vec<bool> = (0..TRIES).map(|_| look(&monitor, child.id())).collect();
+        std::thread::sleep(Duration::from_millis(300));
+        let contents = (contents, child.try_wait().unwrap().is_some());
+        drop(locked);
+        let _ = child.kill();
+        let _ = child.wait();
+
+        // Only for a moment, as a virus scanner does.
+        let mut child = start(&program);
+        let locked = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::File::options().read(true).share_mode(0).open(&program).unwrap()
+        };
+        look(&monitor, child.id());
+        drop(locked);
+        let then = (look(&monitor, child.id()), child.try_wait().unwrap().is_none());
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(runs_until_then && last && again);
+        assert_eq!(then, (true, true));
+        // Where tests run as a service, as on a build server, no program counts as opened by a person.
+        assert_eq!((first.contains(&true), closed), (!by_a_person, by_a_person));
+        assert_eq!(contents, (if by_a_person { vec![false, false, false, false, true] } else { vec![true; 5] }, by_a_person));
+    }
+
+    #[test]
+    fn only_a_place_that_people_can_change_makes_a_locked_program_suspicious() {
+        let can = |path: &str| identity::can_people_put_it_there(Path::new(&format!(r"\\?\{path}")));
+        let locked = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::File::options().read(true).share_mode(0).open(r"C:\Windows\System32\winver.exe")
+        };
+        assert!(!can(r"C:\Windows\System32\winver.exe"), "also while someone keeps it for themselves");
+        drop(locked);
+        assert!(!can(r"C:\Program Files\an app that was just updated\app.exe") && !can(r"C:\Windows\System32\gone.exe"));
+        let mine = std::env::temp_dir().join("gone.exe");
+        assert!(can(mine.to_str().unwrap()) && can(r"C:\a folder of someone\app.exe") && can(r"C:\Windows\Temp\app.exe"));
+    }
+
+    #[test]
+    fn a_program_with_the_size_and_time_of_a_harmless_one_is_looked_into_again() {
+        let file = std::env::temp_dir().join(format!("swapped-{}.exe", std::process::id()));
+        let mark: Vec<u8> = b"/omohim/xebucatem/moc.buhtig".iter().rev().copied().collect();
+        let monitor = ProcessMonitor::new(&FilterConfig::safe_defaults());
+        std::fs::write(&file, vec![b'x'; mark.len()]).unwrap();
+        let time = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let way_around = |path: &Path| monitor.way_around(&Image::hold(path.into()).unwrap()).unwrap();
+        assert_eq!((way_around(&file), way_around(&file)), (None, None));
+        std::fs::write(&file, &mark).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
+        let found = way_around(&file);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(found, Some("Clash"));
+    }
+
+    #[test]
+    fn a_file_is_read_again_only_after_a_change() {
+        let file = std::env::temp_dir().join(format!("remembered-{}.bin", std::process::id()));
+        let found = Found::new();
+        std::fs::write(&file, "one").unwrap();
+        // A drive without a journal has no number, and then each look is a new one.
+        let open = || Image::hold(file.clone()).unwrap();
+        let journal = identity::last_change(&open().file).is_some();
+        assert_eq!(found.get(&open(), || Some(1)), Some(1));
+        assert_eq!(found.get(&open(), || Some(2)), Some(if journal { 1 } else { 2 }));
+        std::fs::write(&file, "two").unwrap();
+        assert_eq!((found.get(&open(), || None), found.get(&open(), || Some(3))), (None, Some(3)));
+        // Also without holding it, or a large file would be read at every try. Not when it changes meanwhile.
+        std::fs::write(&file, "three").unwrap();
+        let shared = || Image::open(file.clone()).unwrap();
+        let changed = found.get(&shared(), || std::fs::write(&file, "four").ok().map(|()| 4));
+        assert_eq!((changed, found.get(&shared(), || Some(5))), (Some(4), Some(5)));
+        assert_eq!(found.get(&shared(), || Some(6)), Some(if journal { 5 } else { 6 }));
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn a_repacked_wireguard_or_openvpn_is_known_unless_work_tools_allow_it() {
+        let file = std::env::temp_dir().join(format!("repacked-{}.exe", std::process::id()));
+        for (name, reversed) in [("OpenVPN", &b"txetnoc SLT/LSS gnisu-eR"[..]), ("WireGuard", b"reganam/swodniw/draugeriw/moc.4c2xz.gnalog")] {
+            std::fs::write(&file, reversed.iter().rev().copied().collect::<Vec<u8>>()).unwrap();
+            for (allow_work_tools, found) in [(false, Some(name)), (true, None)] {
+                let monitor = ProcessMonitor::new(&FilterConfig { allow_work_tools, ..FilterConfig::safe_defaults() });
+                assert_eq!(monitor.way_around(&Image::hold(file.clone()).unwrap()), Some(found));
+            }
+        }
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]

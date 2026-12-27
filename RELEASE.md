@@ -60,7 +60,7 @@ If you started it on the wrong commit, delete the draft and start again. A trial
 ## 5. Publish
 
 1. Open the draft under **Releases** and write the notes: what is new, what was not tested, how to install.
-2. Check that these are attached: four `.exe` files, `update.json`, `lists.json`, both `.sig` files, and all `.txt` lists. PCs read everything from the latest release, so nothing may be missing.
+2. Check that these are attached: four `.exe` files, `update.json`, `lists.json`, both `.sig` files, all `.txt` lists, `LISTS-LICENSES.txt` and `GPL-3.0.txt`. PCs read everything from the latest release, so nothing may be missing.
 3. Publish it as the latest release:
 
 ```bash
@@ -91,11 +91,13 @@ Whoever has the key, or can change `main`, can install any program on every PC w
 **If someone else may have the key**, act the same day:
 
 1. Remove the secret on GitHub and the copy at Cloudflare. Change both passwords and sign out every session. Look for releases and commits that are not yours; delete such a release and make the last good one the latest.
-2. Make a new key and put its public half in `release/update-key.pub`. Release a higher version with it built in, signed with the **old** key, because installed PCs know only that one.
-3. Leave that version the latest until every PC in the dashboard has it. Sign everything after it, lists too, with the new key. A PC that missed it must be installed again by hand.
-4. A PC that installed something you did not release must be set up again from scratch.
+2. Make a new key (`release-sign new-key <key file>`). Put its public half on a **second line** of `release/update-key.pub`, below the old one. This version, the one between, trusts both keys.
+3. Release it as a higher version, programs and lists signed with the **old** key, because installed PCs know only that one.
+4. Leave it the latest until every PC in the dashboard has it. A PC that missed it must be installed again by hand.
+5. Take the old line out of `release/update-key.pub`, put the new key into the secret, and release the next version signed with the **new** key. From then on the old key is worth nothing.
+6. A PC that installed something you did not release must be set up again from scratch.
 
-This change of keys has never been tried. Try it in a VM before it is needed.
+With only the new key in step 2, setup would refuse its own release and PCs would refuse the lists. A unit test goes through the three versions. In a VM it has not been tried yet.
 
 Without GitHub Actions, sign on a PC that has the key file. `<folder>` holds the four programs and all `.txt` lists ([how to collect them](docs/architecture.md#category-lists)):
 

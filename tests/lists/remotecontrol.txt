@@ -1,0 +1,31 @@
+# Category: RemoteControl
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): Remote desktop, Remote administration software
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+01com.com
+anydesk.com
+anyplace-control.com
+bomgar.com
+crossloop.com
+ericom.com
+gotoassist.com
+gotomypc.com
+goverlan.com
+graphon.com
+imintouch.com
+lanschool.com
+netsupportmanager.com
+nomachine.com
+parsecgaming.com
+rainway.com
+remmina.org
+remotedesktop.google.com
+screenconnect.com
+splashtop.com
+systancia.com
+techinline.com
+tightvnc.com
+uvnc.com
+virtualgl.org
+wiki.x2go.org
+xpra.org

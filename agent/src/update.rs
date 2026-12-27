@@ -51,7 +51,7 @@ impl Outcome {
                 ("update_unconfirmed", format!("Version {version} did not work, and it is not confirmed that this PC is filtered{why}"))
             }
             (None, _) => ("updated", format!("Now on version {version}")),
-            (Some(e), _) => ("update_failed", format!("Version {version} did not work, version {VERSION} is back: {e}")),
+            (Some(e), _) => ("update_failed", format!("Version {version} was not installed, version {VERSION} is running: {e}")),
         }
     }
 }
@@ -231,7 +231,11 @@ async fn follow(shared: &SharedConfig) {
         };
         match check(&client, asked).await {
             // Another check now would delete the files setup is installing. It is about to stop this service.
-            Ok(true) => tokio::time::sleep(INSTALL_TIME).await,
+            Ok(true) => {
+                tokio::time::sleep(INSTALL_TIME).await;
+                // Still here: setup gave up before it changed anything.
+                report_last_outcome();
+            }
             Ok(false) => {}
             Err(Problem::Refused(e)) => report("update_rejected", &e),
             Err(Problem::Failed(e)) if asked => report("update_failed", &e),
@@ -280,12 +284,12 @@ mod tests {
         let told = |json: &str| serde_json::from_str::<Outcome>(json).unwrap().describe();
         let (kind, text) = told(r#"{ "version": "9.0.0", "error": "no internet", "event": "update_unconfirmed" }"#);
         assert_eq!(kind, "update_unconfirmed");
-        assert!(text.contains("no internet") && !text.contains("is back"), "{text}");
+        assert!(text.contains("no internet") && !text.contains("is running"), "{text}");
         assert_eq!(told(r#"{ "version": "9.0.0", "error": null, "event": "update_unconfirmed" }"#).0, "update_unconfirmed");
 
         assert_eq!(told(r#"{ "version": "9.0.0", "error": null }"#), ("updated", "Now on version 9.0.0".into()));
         let (kind, text) = told(r#"{ "version": "9.0.0", "error": "crashed" }"#);
-        assert!(kind == "update_failed" && text.contains("is back"), "{text}");
+        assert!(kind == "update_failed" && text.contains("was not installed") && text.contains("is running"), "{text}");
         assert_eq!(told(r#"{ "version": "9.0.0", "error": "crashed", "event": "update_failed" }"#).0, "update_failed");
     }
 }

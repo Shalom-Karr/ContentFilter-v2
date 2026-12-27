@@ -214,6 +214,19 @@ function formatDate(dateStr) {
   });
 }
 
+const isOlder = (version, than) => !!version && version.localeCompare(than, undefined, { numeric: true }) < 0;
+
+/** For how many minutes a site can be opened. The same as in workers/src/policy.ts. */
+const OPEN_FOR = { 15: '15 minutes', 60: '1 hour', 1440: '1 day', 10080: '1 week', 0: 'Always' };
+/** When a site closes again. The day is left out when it is today. */
+function closingTime(time) {
+  const date = parseDate(time), today = date.toDateString() === new Date().toDateString();
+  return date.toLocaleString([], { ...(!today && { month: 'short', day: 'numeric' }), hour: 'numeric', minute: '2-digit' });
+}
+const CLOSES_ONLINE = 'This PC has an older filter. The site closes when the PC is online.';
+/** Whether this PC cannot close a site by itself when its time is over. */
+const closesOnline = version => isOlder(version, '0.5.2');
+
 function parseSettings(d) {
   try { return typeof d.settings === 'string' ? JSON.parse(d.settings) : (d.settings || {}); } catch { return {}; }
 }
@@ -224,9 +237,10 @@ function isOnline(d) {
 
 const PROBLEMS = {
   settings_not_saved: 'they could not be saved there, so a restart would bring the old ones back',
-  lists: 'some category lists are not loaded yet',
+  lists: 'it has no category lists yet, or not all of them',
   pages: 'page checking is not working',
   firewall: 'the firewall rules are not in place yet',
+  programs: 'the rules that keep other programs offline are not in place yet',
 };
 
 /** What this PC does now, by its own last report: [colour, badge, sentence, paused]. */

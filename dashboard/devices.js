@@ -21,9 +21,9 @@ const isOpen = device => currentDevice?.id === device.id;
 registerActions({
   updateMany, closeDetail, removeDevice, restoreDevice, deleteForever, toggleRemoved, blockAgain, checkForUpdates, pauseFilter, resumeFilter, openPresets, savePreset, savePin, removePin, linkPc, endLink, allowPartner, givePc,
   getUninstallCode, showRecoveryCode, addDevice, copyActivationKey, addPage, addPrivateSite, addSchedule, addApp, runTypedCommand,
-  runCommand, selectDevice: openPc, chooseTab, addDomain, toggleCategory, chooseMode, changeMode, keepMode, listAtHours, chooseOpens, toggleFileKind, removeDomain, removePage, removePrivateSite,
+  runCommand, allowOnline, removeOnline, selectDevice: openPc, chooseTab, addDomain, toggleCategory, chooseMode, changeMode, keepMode, listAtHours, chooseOpens, toggleFileKind, removeDomain, removePage, removePrivateSite,
   removeSchedule, removeApp, pick, pickAll,
-  toggleSetting: (key, { checked: on }) => saveSettings(() => ({ [key]: on })),
+  toggleSetting: async (key, { checked: on }) => { if (await saveSettings(() => ({ [key]: on })) && key === 'only_installed') { renderSummary(); loadRefused(); } },
   toggleInspection: (_, { checked: on }) => changeInspection(() => ({ inspect_https: on })),
   toggleFullBlock: (_, box) => setFullBlock(box), toggleProgram, addProgram, removeProgram,
   toggleWatchOnly: (_, box) => setWatchOnly(box.checked),
@@ -71,6 +71,7 @@ function showTab(name) {
   if (name === 'blocking') chooseMode();
   if (name === 'hours') renderScheduleHint();
   if (name === 'overview' || name === 'activity') loadDeviceLogs(currentDevice.id);
+  if (name === 'blocking') loadRefused();
 }
 
 async function loadDevices() {
@@ -128,7 +129,7 @@ function toggleRemoved(_, button) {
 
 const UPDATE_STATUS = {
   updating: 'Updating…', updated: 'Updated', update_check: 'Already the newest',
-  update_failed: 'Update failed, old version is back', update_rejected: 'Update refused, nothing changed',
+  update_failed: 'Update failed, the old version is running', update_rejected: 'Update refused, nothing changed',
   update_unconfirmed: 'Update failed. Not confirmed that the filter works: check this PC',
 };
 
@@ -219,12 +220,12 @@ function renderDeviceState(d) {
   document.getElementById('watch-only-end').style.display = wanted ? '' : 'none';
   // Older versions do not know this mode and would keep blocking while this page says otherwise.
   const tooOld = (d.agent_version || '').localeCompare('0.5.0', undefined, { numeric: true }) < 0;
-  for (const key of ['allow-work-tools', 'strict-udp']) {
+  for (const [key, version] of [['allow-work-tools', '0.5.0'], ['strict-udp', '0.5.0'], ['only-installed', ONLY_INSTALLED_SINCE]]) {
     const box = document.getElementById(key);
     // Not known yet means not installed yet, and setup brings the newest version.
-    box.disabled = !!d.agent_version && tooOld && !box.checked;
+    box.disabled = isOlder(d.agent_version, version) && !box.checked;
+    box.closest('label').querySelector('.needs-update').hidden = !isOlder(d.agent_version, version);
   }
-  document.querySelectorAll('.needs-update').forEach(note => { note.hidden = !d.agent_version || !tooOld; });
   const box = document.getElementById('watch-only');
   box.checked = wanted;
   box.disabled = (tooOld || isFamily()) && !wanted;
@@ -396,6 +397,7 @@ function clearDetail() {
   }
   document.getElementById('recovery-unconfirmed').hidden = document.getElementById('recovery-ends').hidden = true;
   document.getElementById('full-block-programs').open = false;
+  refusedOnline = [];
   opensPicked = '';
   for (const id of LOG_TABLES) document.getElementById(id).innerHTML = '<tr class="loading-row"><td colspan="3"><span class="spinner"></span></td></tr>';
   const output = document.getElementById('console-output');
@@ -441,6 +443,7 @@ async function selectDevice(id) {
   renderDeviceState(d);
   loadDeviceLogs(id);
   loadConsole();
+  loadRefused();
 }
 
 /** Draws the settings of the open PC. What is being typed stays. */
@@ -458,6 +461,8 @@ function renderSettings() {
   document.getElementById('safe-search').checked = settings.safe_search !== false;
   document.getElementById('allow-work-tools').checked = settings.allow_work_tools === true;
   document.getElementById('strict-udp').checked = settings.strict_udp === true;
+  document.getElementById('only-installed').checked = settings.only_installed === true;
+  renderOnline();
   document.getElementById('time-zone').textContent = (settings.timezone || MY_TIME_ZONE).replace(/_/g, ' ');
   renderHoursChoice();
   renderInspection(settings);
@@ -481,6 +486,7 @@ function renderSummary() {
     ['blocking', MODES[mode].name, mode === 'sites' ? search : `${search}. ${mode === 'kinds' ? `Allowed kinds: ${names('allowed_categories') || 'none'}` : `Blocked kinds: ${names('categories') || 'none'}`}`],
     ['sites', 'Your sites', `${sites} allowed, ${(settings.blacklisted_domains || []).length} blocked`],
     ['hours', hours.length ? 'Set hours' : 'Internet all day', hours.join('. ')],
+    ...(settings.only_installed === true ? [['blocking', 'Only installed programs go online', `${(settings.online_programs || []).length} more allowed by you`]] : []),
     ...(apps.length ? [['blocking', 'Blocked apps', apps.join(', ')]] : []),
   ].map(([tab, title, text]) => `<div class="summary-row"><span><strong>${title}</strong><small>${escapeHtml(text)}</small></span><a class="btn btn-outline btn-sm" href="#${tab}" aria-label="Change: ${title}">Change</a></div>`).join('');
 }
@@ -848,17 +854,22 @@ function renderDomains() {
   const settings = parseSettings(currentDevice);
   const allowed = settings.whitelisted_domains || [], approved = currentDevice.approved_sites || [];
   // The PC opens an allowed site, and everything under it, even when it is also blocked here.
-  const openedBy = site => [...allowed, ...approved.map(a => a.domain)].find(open => site === open || site.endsWith(`.${open}`));
-  const row = (site, note, button) => `<div class="domain-row"><span class="domain">${escapeHtml(site)}${note ? `<small style="display:block;color:var(--danger)">${escapeHtml(note)}</small>` : ''}</span>${button}</div>`;
+  const openedBy = (site, list) => list.find(open => site === open.domain || site.endsWith(`.${open.domain}`));
+  const listed = allowed.map(domain => ({ domain }));
+  // Of several, one that never ends.
+  const opened = [...listed, ...approved].sort((a, b) => !!a.open_until - !!b.open_until);
+  const row = (site, note, button, color = 'danger') => `<div class="domain-row"><span class="domain">${escapeHtml(site)}${note ? `<small style="display:block;color:var(--${color})">${escapeHtml(note)}</small>` : ''}</span>${button}</div>`;
   for (const [type, key] of Object.entries(DOMAIN_LISTS)) {
     document.getElementById(type).innerHTML = (settings[key] || []).map(site => {
-      const by = type === 'blacklist' && openedBy(site);
-      return row(site, by && `Not blocked: ${by} is allowed`,
+      const by = type === 'blacklist' && openedBy(site, opened);
+      return row(site, by && `Not blocked: ${by.domain} is allowed${by.open_until ? ` until ${closingTime(by.open_until)}` : ''}`,
         `<button class="btn btn-outline btn-sm" data-action="removeDomain" data-arg="${type}" data-domain="${escapeHtml(site)}">Remove</button>`);
     }).join('') || '<div class="empty-state">No domains</div>';
   }
-  document.getElementById('approved').innerHTML = approved.map(a => row(a.domain, '',
-    `<button class="btn btn-outline btn-sm" data-action="blockAgain" data-arg="${escapeHtml(a.id)}">Close again</button>`)).join('')
+  const openText = a => openedBy(a.domain, listed) ? 'Also on your list, so it stays open'
+    : !a.open_until ? 'Open always' : `Open until ${closingTime(a.open_until)}.${closesOnline(currentDevice.agent_version) ? ` ${CLOSES_ONLINE}` : ''}`;
+  document.getElementById('approved').innerHTML = approved.map(a => row(a.domain, openText(a),
+    `<button class="btn btn-outline btn-sm" data-action="blockAgain" data-arg="${escapeHtml(a.id)}">Close now</button>`, 'text-muted')).join('')
     || '<div class="empty-state">None. Sites you approve under Unblock Requests are shown here.</div>';
 }
 
@@ -1047,6 +1058,51 @@ async function showRecoveryCode() {
     document.getElementById('recovery-unconfirmed').hidden = confirmed;
     document.getElementById('recovery-ends').hidden = !ends_soon;
   } catch (e) { ToastManager.error(e.message); }
+}
+
+/** The programs that the open PC kept offline, newest first, each once. */
+let refusedOnline = [];
+const isFromStore = p => p.publisher.startsWith('Store: ');
+const sameProgram = (a, b) => a.program === b.program && a.publisher === b.publisher;
+
+async function loadRefused() {
+  const mine = selection, settings = parseSettings(currentDevice || {});
+  if (!currentDevice || settings.only_installed !== true) return renderOnline();
+  try {
+    const event = settings.watch_only === true ? 'would_block_net' : 'program_refused';
+    const logs = await API.get(`/devices/${currentDevice.id}/logs?event_type=${event}&limit=100`);
+    if (mine !== selection) return;
+    const found = logs.flatMap(log => { try { return [{ ...JSON.parse(log.details), at: log.created_at }]; } catch { return []; } }).filter(p => typeof p?.app === 'string'
+      && ['reason', 'program', 'publisher'].every(part => p[part] === undefined || typeof p[part] === 'string'));
+    refusedOnline = found.filter((p, i) => found.findIndex(other => p.program ? sameProgram(p, other) : p.app === other.app && !other.program) === i);
+  } catch { /* what was loaded before stays */ }
+  renderOnline();
+}
+
+function renderOnline() {
+  if (!currentDevice) return;
+  const settings = parseSettings(currentDevice), allowed = settings.online_programs || [];
+  document.getElementById('online-lists').hidden = settings.only_installed !== true;
+  renderRows('online-allowed', allowed.map(p => `${p.program} from ${isFromStore(p) ? 'the Store' : p.publisher}`), 'No programs yet.', 'data-action="removeOnline"');
+  document.getElementById('online-refused-title').textContent = settings.watch_only === true ? 'Would be kept offline' : 'Kept offline lately';
+  document.getElementById('online-refused').innerHTML = refusedOnline.map((p, i) => allowed.some(other => sameProgram(p, other)) ? '' : `<div class="domain-row">
+    <span class="text"><strong>${escapeHtml(p.app)}</strong>${p.program && p.program !== p.app ? ` (${escapeHtml(p.program)})` : ''}${p.publisher && !isFromStore(p) ? ` from ${escapeHtml(p.publisher)}` : ''}<small class="note">${escapeHtml(p.reason)}, ${timeAgo(p.at)}</small></span>${
+    p.program && p.publisher ? `<button class="btn btn-outline btn-sm" data-action="allowOnline" data-arg="${i}" aria-label="Allow ${escapeHtml(p.program)}${isFromStore(p) ? '' : ` from ${escapeHtml(p.publisher)}`}">Allow</button>` : ''}</div>`).join('')
+    || '<div class="empty-state">None so far.</div>';
+}
+
+function allowOnline(index) {
+  const { program, publisher } = refusedOnline[index];
+  return changeOnline(({ online_programs: list = [] }) => ({ online_programs: [...list.filter(p => !sameProgram(p, { program, publisher })), { program, publisher }] }));
+}
+
+function removeOnline(index) { return changeOnline(removed('online_programs', index)); }
+
+async function changeOnline(change) {
+  if (await saveSettings(change)) {
+    renderOnline();
+    renderSummary();
+  }
 }
 
 async function loadDeviceLogs(id) {

@@ -455,7 +455,7 @@ unsafe fn create_controls(hwnd: HWND, state: &mut AppState) {
     .unwrap_or_default();
     set_ctrl_font(state.edit_key, state.font_normal);
 
-    state.btn_next = create_owner_button(hwnd, inst, "Next", 190, 370, 120, 42, ID_BTN_NEXT);
+    state.btn_next = create_owner_button(hwnd, inst, next_label(), 190, 370, 120, 42, ID_BTN_NEXT);
     set_ctrl_font(state.btn_next, state.font_normal);
 
     // ---- Screen 2: Installing ----
@@ -517,6 +517,11 @@ unsafe fn create_controls(hwnd: HWND, state: &mut AppState) {
 // Owner-drawn button painting
 // ---------------------------------------------------------------------------
 
+/// Also the name that a screen reader says.
+fn next_label() -> &'static str {
+    if should_uninstall() { "Uninstall" } else { "Next" }
+}
+
 unsafe fn draw_owner_button(lparam: LPARAM, state: &AppState) {
     let dis = &*(lparam.0 as *const DRAWITEMSTRUCT);
     let pressed = dis.itemState.0 & 0x0001 != 0; // ODS_SELECTED
@@ -531,13 +536,7 @@ unsafe fn draw_owner_button(lparam: LPARAM, state: &AppState) {
     SetBkMode(dis.hDC, TRANSPARENT);
     let old_font = SelectObject(dis.hDC, HGDIOBJ(state.font_normal.0));
 
-    let label = if dis.CtlID == ID_BTN_NEXT as u32 && should_uninstall() {
-        "Uninstall"
-    } else if dis.CtlID == ID_BTN_NEXT as u32 {
-        "Next"
-    } else {
-        "Finish"
-    };
+    let label = if dis.CtlID == ID_BTN_NEXT as u32 { next_label() } else { "Finish" };
     let mut tw: Vec<u16> = label.encode_utf16().collect();
     let mut rc = dis.rcItem;
     DrawTextW(
@@ -1265,6 +1264,17 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
 
+        // Windows gives the keyboard to the window itself when someone comes back to it, for example after copying the
+        // code in the dashboard. What they type or paste must reach the box.
+        WM_SETFOCUS => {
+            match state.screen {
+                1 => { let _ = SetFocus(state.edit_key); }
+                3 => { let _ = SetFocus(state.btn_finish); }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+
         // ---- Paint the blue header band ----
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -1501,11 +1511,63 @@ fn main() {
         return;
     }
 
+    // An uninstall that was cut off is finished in the ordinary way.
+    let unfinished = should_uninstall() && reg_read(UNINSTALL_KEY, "DisplayName").is_some();
+    if offer_repair(unfinished, &health::service("ContentFilterAgent").map(|service| service.is_some()), has_leftovers) {
+        repair();
+        return;
+    }
+
     unsafe {
         run_gui();
     }
     if UNINSTALLED.load(Ordering::SeqCst) {
         remove_install_dir_after_exit();
+    }
+}
+
+/// Firewall rules or browser policies of a filter that is not there any more. A setup program from before 0.5.2 does not
+/// know all that a newer filter made, and leaves programs offline.
+fn has_leftovers() -> bool {
+    content_filter_agent::wfp::manager::has_rules() || content_filter_agent::inspect::has_left_policies()
+}
+
+/// Only where Windows says for certain that there is no filter: with one, nothing goes without a code.
+fn offer_repair<E>(unfinished_uninstall: bool, installed: &Result<bool, E>, has_leftovers: impl FnOnce() -> bool) -> bool {
+    matches!(installed, Ok(false)) && !unfinished_uninstall && has_leftovers()
+}
+
+fn repair() {
+    let say = |text: &str, style| unsafe { MessageBoxW(None, PCWSTR(wide(text).as_ptr()), PCWSTR(wide("ShalomKarr Filter Setup").as_ptr()), style) };
+    let ask = "The filter is not installed on this PC, but some of its firewall rules or browser settings are still there. \
+               They can keep programs offline. Everything of the filter is taken out of the network settings, certificates and \
+               browsers.\n\nRemove them now?";
+    if say(ask, MB_YESNO | MB_ICONQUESTION) != IDYES {
+        return;
+    }
+    let _lock = content_filter_watchdog::files::hold_setup_lock();
+    let clean = || {
+        let done = content_filter_agent::lockdown::cleanup_after_uninstall();
+        content_filter_agent::inspect::remove_left_policies();
+        done && !has_leftovers()
+    };
+    match clean_left(&health::service("ContentFilterAgent").map(|service| service.is_some()), clean) {
+        Ok(text) => say(text, MB_OK | MB_ICONINFORMATION),
+        Err(text) => say(text, MB_OK | MB_ICONERROR),
+    };
+}
+
+/// `installed` is asked again after the click: the filter can have been installed while the question was open, and there is
+/// no lock without its data folder.
+fn clean_left<E>(installed: &Result<bool, E>, clean: impl FnOnce() -> bool) -> Result<&'static str, &'static str> {
+    if !matches!(installed, Ok(false)) {
+        return Err("The filter is installed on this PC now, so nothing was changed.");
+    }
+    if clean() {
+        Ok("Removed. The network connections, certificates and browser settings of this PC no longer have anything of the filter.\n\n\
+            To install it again, start this program once more.")
+    } else {
+        Err("Not everything could be removed. Restart the PC and start this program again.")
     }
 }
 
@@ -1584,6 +1646,11 @@ unsafe fn run_gui() {
     .unwrap();
 
     let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+    // Windows can refuse SetForegroundWindow, and setup then opened behind the browser. On top for a moment always works.
+    for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
+        let _ = SetWindowPos(hwnd, place, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    }
+    let _ = SetForegroundWindow(hwnd);
     let _ = UpdateWindow(hwnd);
 
     // Message loop with dialog-message handling for keyboard navigation
@@ -1660,6 +1727,16 @@ mod tests {
         assert!(may_uninstall(Ok::<_, ()>(Some(())), refused).is_err(), "the filter is there");
         assert!(may_uninstall(Err::<Option<()>, _>(()), refused).is_err(), "Windows does not say");
         assert!(may_uninstall(Ok::<_, ()>(Some(())), || Ok(())).is_ok());
+        // What is left without a filter goes without a code. While there is one, or that is not certain, nobody is asked.
+        assert!(offer_repair(false, &Ok::<_, ()>(false), || true) && !offer_repair(false, &Ok::<_, ()>(false), || false));
+        for installed in [Ok(true), Err(())] {
+            assert!(!offer_repair(false, &installed, || panic!("not even looked for")));
+        }
+        assert!(!offer_repair(true, &Ok::<_, ()>(false), || true), "an uninstall that was cut off goes on");
+        assert!(clean_left(&Ok::<_, ()>(false), || true).is_ok() && clean_left(&Ok::<_, ()>(false), || false).is_err());
+        for installed in [Ok(true), Err(())] {
+            assert!(clean_left(&installed, || panic!("it was installed while the question was open")).is_err());
+        }
     }
 
     #[test]

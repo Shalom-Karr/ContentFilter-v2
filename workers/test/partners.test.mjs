@@ -237,7 +237,8 @@ async function nothingLeft(d, { has, uninstall }) {
 test('ending a link stops everything the partner left, and keeps settings and allowed sites', async () => {
   const mine = await busyPc('family');
   await link('blake', mine.device_id);
-  await call('PUT', `/unblock-requests/${mine.request}`, { status: 'approved' }, 'blake');
+  await call('PUT', `/unblock-requests/${mine.request}`, { status: 'approved', minutes: 1440 }, 'blake');
+  const { site_ends } = (await call('POST', '/devices/sync', {}, mine)).body.policy;
   const { settings_revision } = (await call('GET', `/devices/${mine.id}`, undefined, 'blake')).body;
   await call('PUT', `/devices/${mine.id}`, { settings: { blacklisted_domains: ['bet.example'] }, settings_revision }, 'blake');
   const left = await leave('blake', mine);
@@ -245,6 +246,7 @@ test('ending a link stops everything the partner left, and keeps settings and al
   await nothingLeft(mine, left);
   const { policy } = (await call('POST', '/devices/sync', {}, mine)).body;
   assert.deepEqual([policy.blacklisted_domains, policy.whitelisted_domains], [['bet.example'], ['secret.example']]);
+  assert.deepEqual([policy.site_ends, site_ends.length], [site_ends, 1], 'with the same end');
   assert.equal((await call('GET', `/devices/${mine.id}`, undefined, 'blake')).status, 403);
   assert.equal((await call('GET', `/devices/${mine.id}`, undefined, 'family')).body.partner, null);
   assert.deepEqual((await audit('pc_link_ended')).map(a => [a.account_id, JSON.parse(a.details)]), [['family', { name: 'Study PC', from: 'blake@example.test', to: null }]]);

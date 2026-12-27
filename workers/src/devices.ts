@@ -1,7 +1,7 @@
 import { Env, Account, Device } from './types';
 import { generateId, queryOne, queryAll, execute, randomHex } from './db';
 import { adminAuth, changedMeanwhile, deviceAuth, jsonResponse, ownDevice, ownNow, ownPcs, pageOf, sha256Hex } from './middleware';
-import { allowedCategoriesOf, buildPolicy, categoriesOf, DEFAULT_CATEGORIES, fullBlockProblem, hoursNotKept, hoursProblem, isOneSite, lockedCategories, normalizeDomain } from './policy';
+import { allowedCategoriesOf, buildPolicy, categoriesOf, DEFAULT_CATEGORIES, fullBlockProblem, hoursNotKept, hoursProblem, isOneSite, lockedCategories, normalizeDomain, onlineProblem, openedSites, STILL_OPEN } from './policy';
 import { hashPin, pinPermissions, pinProblem, pinRefusal } from './pin';
 import { takeCommands } from './commands';
 import { UPDATE_EVENTS } from './updates';
@@ -10,7 +10,7 @@ import { recoveryHash } from './uninstall';
 import { bytesOf, roomFor, ROW_SIZE, withinLimit } from './ratelimit';
 
 /** What a PC can say is not working. Must match agent/src/sync.rs. */
-const PROBLEMS = ['settings_not_saved', 'lists', 'pages', 'firewall'];
+const PROBLEMS = ['settings_not_saved', 'lists', 'pages', 'firewall', 'programs'];
 
 export async function dashboardStats(request: Request, env: Env): Promise<Response> {
   const auth = await adminAuth(request, env);
@@ -123,7 +123,7 @@ export async function createDevice(request: Request, env: Env): Promise<Response
   if (problem) return jsonResponse({ error: problem }, 400);
   const refusal = lockedOff(account, DEFAULT_CATEGORIES, body.settings ?? {});
   if (refusal) return refusal;
-  const refused = fullBlockProblem(body.settings ?? {}, body.settings?.watch_only === true) ?? hoursProblem(body.settings ?? {}) ?? sitesProblem({}, body.settings ?? {});
+  const refused = fullBlockProblem(body.settings ?? {}, body.settings?.watch_only === true) ?? hoursProblem(body.settings ?? {}) ?? onlineProblem(body.settings ?? {}) ?? sitesProblem({}, body.settings ?? {});
   if (refused) return jsonResponse({ error: refused }, 400);
 
   const requestId = typeof body.request_id === 'string' ? body.request_id.slice(0, 64) : null;
@@ -205,8 +205,7 @@ export async function getDevice(request: Request, env: Env, deviceId: string): P
 
   const { revision, policy, pause, pauseAskedAt } = await buildPolicy(env, device);
   const wait = await queryOne<{ wait: number }>(env.DB, `SELECT ${EVENTS_WAIT} AS wait FROM devices WHERE id = ?`, [device.id]);
-  const approved = await queryAll(
-    env.DB, "SELECT id, domain FROM unblock_requests WHERE device_id = ? AND status = 'approved' ORDER BY domain", [device.id]);
+  const approved = await openedSites(env, device.id);
   // For the family and the owner: whom they said no to.
   const refused = account.role === 'it_partner' ? [] : await queryAll(env.DB,
     "SELECT a.id, COALESCE(NULLIF(TRIM(a.name), ''), a.email) AS name FROM refused_partners r JOIN accounts a ON a.id = r.account_id WHERE r.device_id = ? ORDER BY r.rowid", [device.id]);
@@ -249,8 +248,8 @@ export async function getDevice(request: Request, env: Env, deviceId: string): P
 }
 
 const SITE_LISTS = ['whitelisted_domains', 'blacklisted_domains'];
-/** Settings the PC only understands from 0.5.0 on. */
-const NEW_SETTINGS = ['allow_work_tools', 'strict_udp'];
+/** Settings the PC only understands from this version on. */
+const NEW_SETTINGS = { allow_work_tools: '0.5.0', strict_udp: '0.5.0', only_installed: '0.5.2' };
 const siteList = (settings: Record<string, unknown>, key: string): string[] =>
   Array.isArray(settings[key]) ? [...new Set((settings[key] as unknown[]).map(site => normalizeDomain(String(site))).filter(Boolean))] : [];
 
@@ -311,14 +310,15 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
 
   const before = JSON.parse(device.settings || '{}') as Record<string, unknown>;
   const watching = body.watch_only ?? before.watch_only === true;
-  const refused = fullBlockProblem(body.settings ?? { full_block: before.full_block === true }, watching) ?? hoursProblem(body.settings ?? {}) ?? sitesProblem(before, body.settings ?? {});
+  const refused = fullBlockProblem(body.settings ?? { full_block: before.full_block === true }, watching) ?? hoursProblem(body.settings ?? {}) ?? onlineProblem(body.settings ?? {}) ?? sitesProblem(before, body.settings ?? {});
   if (refused) return jsonResponse({ error: refused }, 400);
   let nowBlocked: string[] = [];
   let changedKeys: string[] = [];
   if (body.settings !== undefined) {
-    const older = device.agent_version && device.agent_version.localeCompare('0.5.0', undefined, { numeric: true }) < 0;
-    if (older && NEW_SETTINGS.some(key => body.settings![key] === true && before[key] !== true)) {
-      return jsonResponse({ error: 'Needs filter version 0.5.0. Update this PC first.' }, 409);
+    const tooNew = Object.entries(NEW_SETTINGS).filter(([key, version]) => device.agent_version
+      && device.agent_version.localeCompare(version, undefined, { numeric: true }) < 0 && body.settings![key] === true && before[key] !== true);
+    if (tooNew.length) {
+      return jsonResponse({ error: `Needs filter version ${tooNew.map(([, version]) => version).sort().pop()}. Update this PC first.` }, 409);
     }
     const known = hoursNotKept(before, device.agent_version);
     if (hoursNotKept(body.settings, device.agent_version).some(row => !known.includes(row))) {
@@ -380,7 +380,7 @@ export async function updateDevice(request: Request, env: Env, deviceId: string)
   if (nowBlocked.length) {
     await execute(env.DB,
       `UPDATE unblock_requests SET status = 'revoked', reviewed_by = ?, reviewed_at = datetime('now')
-       WHERE device_id = ? AND status = 'approved' AND domain IN (SELECT value FROM json_each(?)) AND device_id IN (${own.sql})`,
+       WHERE device_id = ? AND ${STILL_OPEN} AND domain IN (SELECT value FROM json_each(?)) AND device_id IN (${own.sql})`,
       [account.id, device.id, JSON.stringify(nowBlocked), ...own.params]);
   }
   if (changedKeys.length) await audit(env, request, account, 'settings_changed', device, { changed: changedKeys, revision: settings_revision.slice(0, 12) });
@@ -480,6 +480,8 @@ export async function syncConfig(request: Request, env: Env): Promise<Response> 
   const { revision, policy, pause } = await buildPolicy(env, device);
   return jsonResponse({
     revision, policy, pause,
+    // Ends what is open for a time only, whatever the clock of the PC says. Not in the policy, or its revision would never be the same.
+    time: new Date().toISOString(),
     recovery_hash: await recoveryHash(env, device, body.recovery_hash ?? null, body.recovery_used === true),
     commands: body.take_commands === true ? await takeCommands(env, device) : [],
   });

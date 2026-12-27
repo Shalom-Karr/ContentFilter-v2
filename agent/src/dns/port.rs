@@ -1,4 +1,5 @@
 //! Any user can take our port while the agent restarts. Without it no name opens on this PC, so we take it back.
+//! Also reads which connections are open.
 
 use std::ffi::c_void;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -6,7 +7,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use tracing::{error, info};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::NetworkManagement::IpHelper::{
-    GetExtendedTcpTable, GetExtendedUdpTable, TCP_TABLE_OWNER_PID_LISTENER, UDP_TABLE_OWNER_PID,
+    GetExtendedTcpTable, GetExtendedUdpTable, TCP_TABLE_CLASS, TCP_TABLE_OWNER_PID_CONNECTIONS, TCP_TABLE_OWNER_PID_LISTENER, UDP_TABLE_OWNER_PID,
 };
 use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
 
@@ -18,7 +19,8 @@ const GONE_WITHIN_MS: u32 = 2000;
 
 /// One of Windows' lists of open ports. Numbers are in units of 4 bytes, and the process is last in each row.
 struct Table {
-    tcp: bool,
+    /// Which TCP ports, or None for UDP.
+    tcp: Option<TCP_TABLE_CLASS>,
     family: u32,
     row: usize,
     address: usize,
@@ -26,10 +28,15 @@ struct Table {
 }
 
 const TABLES: [Table; 4] = [
-    Table { tcp: false, family: AF_INET, row: 3, address: 0, port: 1 },
-    Table { tcp: false, family: AF_INET6, row: 7, address: 0, port: 5 },
-    Table { tcp: true, family: AF_INET, row: 6, address: 1, port: 2 },
-    Table { tcp: true, family: AF_INET6, row: 14, address: 0, port: 5 },
+    Table { tcp: None, family: AF_INET, row: 3, address: 0, port: 1 },
+    Table { tcp: None, family: AF_INET6, row: 7, address: 0, port: 5 },
+    Table { tcp: Some(TCP_TABLE_OWNER_PID_LISTENER), family: AF_INET, row: 6, address: 1, port: 2 },
+    Table { tcp: Some(TCP_TABLE_OWNER_PID_LISTENER), family: AF_INET6, row: 14, address: 0, port: 5 },
+];
+/// The other end of each connection.
+const CONNECTIONS: [Table; 2] = [
+    Table { tcp: Some(TCP_TABLE_OWNER_PID_CONNECTIONS), family: AF_INET, row: 6, address: 3, port: 4 },
+    Table { tcp: Some(TCP_TABLE_OWNER_PID_CONNECTIONS), family: AF_INET6, row: 14, address: 6, port: 11 },
 ];
 
 impl Table {
@@ -40,8 +47,8 @@ impl Table {
             let mut data = vec![0u32; (size as usize).div_ceil(4)];
             let to = (!data.is_empty()).then(|| data.as_mut_ptr().cast::<c_void>());
             let result = unsafe {
-                if self.tcp {
-                    GetExtendedTcpTable(to, &mut size, false, self.family, TCP_TABLE_OWNER_PID_LISTENER, 0)
+                if let Some(which) = self.tcp {
+                    GetExtendedTcpTable(to, &mut size, false, self.family, which, 0)
                 } else {
                     GetExtendedUdpTable(to, &mut size, false, self.family, UDP_TABLE_OWNER_PID, 0)
                 }
@@ -53,13 +60,12 @@ impl Table {
         Vec::new()
     }
 
-    /// Address and process of each program on this port.
-    fn users(&self, port: u16) -> Vec<(IpAddr, u32)> {
+    /// Address, port and process of each row.
+    fn rows(&self) -> Vec<(IpAddr, u16, u32)> {
         let data = self.read();
         let Some((count, rows)) = data.split_first() else { return Vec::new() };
         let rows = rows.chunks_exact(self.row).take(*count as usize);
-        let here = rows.filter(|row| u16::from_be(row[self.port] as u16) == port);
-        here.map(|row| {
+        rows.map(|row| {
             let part = |n: usize| row[self.address + n].to_ne_bytes();
             let ip = if self.family == AF_INET {
                 Ipv4Addr::from(part(0)).into()
@@ -67,17 +73,28 @@ impl Table {
                 let bytes: Vec<u8> = (0..4).flat_map(part).collect();
                 Ipv6Addr::from(<[u8; 16]>::try_from(bytes).unwrap()).into()
             };
-            (ip, row[self.row - 1])
+            (ip, u16::from_be(row[self.port] as u16), row[self.row - 1])
         })
         .collect()
     }
 }
 
+/// Processes with an open TCP connection or a port for UDP.
+pub fn online() -> std::collections::BTreeSet<u32> {
+    CONNECTIONS.iter().chain(&TABLES[..2]).flat_map(Table::rows).map(|(.., pid)| pid).collect()
+}
+
+/// The other ends of this PC's open TCP connections.
+pub fn connected_to() -> Vec<SocketAddr> {
+    let rows = CONNECTIONS.iter().flat_map(Table::rows);
+    rows.map(|(ip, port, _)| SocketAddr::new(ip.to_canonical(), port)).collect()
+}
+
 /// Programs that keep others from using this address: those on it, or else those on every address of this PC.
 fn owners(address: SocketAddr) -> Vec<u32> {
-    let users: Vec<_> = TABLES.iter().flat_map(|table| table.users(address.port())).collect();
+    let users: Vec<_> = TABLES.iter().flat_map(Table::rows).filter(|(_, port, _)| *port == address.port()).collect();
     let on = |is_it: &dyn Fn(IpAddr) -> bool| {
-        let mut found: Vec<u32> = users.iter().filter(|(ip, _)| is_it(*ip)).map(|(_, pid)| *pid).collect();
+        let mut found: Vec<u32> = users.iter().filter(|(ip, ..)| is_it(*ip)).map(|(.., pid)| *pid).collect();
         found.sort();
         found.dedup();
         found
@@ -111,4 +128,22 @@ fn end(pid: u32) -> Option<String> {
     }
     info!("Ended {name} (PID {pid}), which used the filter's DNS port");
     Some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn sees_the_other_end_of_an_open_connection() {
+        for ip in ["127.0.0.1", "::1"] {
+            let listener = TcpListener::bind((ip, 0)).unwrap();
+            let there = listener.local_addr().unwrap();
+            assert!(!connected_to().contains(&there), "nobody is connected yet");
+            let _open = TcpStream::connect(there).unwrap();
+            assert!(connected_to().contains(&there), "{there}");
+            assert!(online().contains(&std::process::id()));
+        }
+    }
 }

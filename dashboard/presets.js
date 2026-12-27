@@ -26,11 +26,14 @@ const BLOCKING_NOTES = {
   Videos: 'Also closes YouTube Music, which is part of YouTube.', Music: 'YouTube itself stays open.',
   Money: 'Also closes PayPal.', Education: 'Also closes learning sites and most universities.',
 };
+/** Our lists of these hold few of the sites there are. Measured in PROOF.md. */
+const SMALL_LISTS = ['Drugs', 'Violence', 'Chat', 'Weapons', 'AlcoholTobacco', 'Comics', 'Astrology', 'News', 'Forums', 'Travel', 'Food'];
+const SMALL_LIST = 'Small list: many sites are missing.';
 const ALWAYS = ['Adult', 'Gambling', 'Malware', 'Drugs', 'Proxy', 'Dating', 'Violence'];
 const LOCKED = 'Locked. Only the owner can turn this off.';
 
 function categoryLabel(id, note, locked) {
-  return `<span>${CATEGORIES[id]}${note ? `<small class="note">${note}</small>` : ''}${locked ? `<small class="locked">${Icons.lock} ${LOCKED}</small>` : ''}</span>`;
+  return `<span>${CATEGORIES[id]}${SMALL_LISTS.includes(id) ? `<small class="note">${SMALL_LIST}</small>` : ''}${note ? `<small class="note">${note}</small>` : ''}${locked ? `<small class="locked">${Icons.lock} ${LOCKED}</small>` : ''}</span>`;
 }
 
 /** One category and its switch. The server says which ones are locked, and refuses to turn those off. */
@@ -64,7 +67,7 @@ const MODES = {
 };
 const modeOf = settings => MODES[settings.mode] ? settings.mode : settings.whitelist_only === true ? 'sites' : 'all';
 
-const isOlder = (version, than) => !!version && version.localeCompare(than, undefined, { numeric: true }) < 0;
+const ONLY_INSTALLED_SINCE = '0.5.2';
 const HOURS = { nothing: 'Nothing opens', list: 'Only the sites on your list open' };
 /** What opens in hours that were saved without a choice, and on a PC that does not know the choice. The same as in workers/src/policy.ts. */
 const opensByMode = (mode, version) => mode === 'all' || isOlder(version, '0.5.0') ? 'list' : 'nothing';
@@ -114,11 +117,12 @@ const WORK_SITES = [
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
 const PRESETS = {
   child: {
-    name: 'Child', about: 'Only learning sites, and sites you allowed yourself, open. Shopping, games, videos and everything else are blocked. No internet 8 PM to 7 AM.',
+    name: 'Child', about: 'Only learning sites, and sites you allowed yourself, open. Shopping, games, videos and everything else are blocked. Only installed programs go online. No internet 8 PM to 7 AM.',
     sites: LEARNING_SITES, adds: 'learning sites',
     settings: {
       categories: [...ALWAYS, 'SocialMedia', 'Videos', 'Music', 'Gaming', 'Chat'],
       allowed_categories: [], mode: 'sites', safe_search: true, schedules: [{ days: EVERY_DAY, start: 20 * 60, end: 7 * 60 }],
+      strict_udp: true, only_installed: true,
     },
   },
   teen: {
@@ -141,6 +145,13 @@ const PRESET_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const toTime = minutes => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
 const toMinutes = time => { const [h, m] = time.split(':').map(Number); return h * 60 + m; };
 
+/** A PC with an older filter does not know the switch, so it cannot be turned on there. */
+function programSwitch(id, name, about, since, version) {
+  const tooOld = isOlder(version, since);
+  return `<label class="toggle rule"><input type="checkbox" data-switch="${id}" data-since="${since}"><span class="toggle-track"></span>
+      <span><strong>${name}</strong><small>${about}${tooOld ? ` Needs filter version ${since} on this PC.` : ''}</small></span></label>`;
+}
+
 /** Draws the preset buttons and every setting they fill in. Nothing is saved: read() gives what is on screen. */
 function presetForm(box, current, locked = [], version) {
   box.innerHTML = `
@@ -156,6 +167,9 @@ function presetForm(box, current, locked = [], version) {
       <span><strong>Safe search</strong><small>Hides explicit results on Google, Bing, DuckDuckGo and YouTube.</small></span></label>
     <label class="preset-sites">Your list: sites that open, one on each line<textarea class="form-input" data-allowed rows="6" spellcheck="false" autocapitalize="none"></textarea></label>
     <p class="hint" data-sites-note role="status"></p>
+    <h4>Programs</h4>
+    ${programSwitch('strict_udp', 'Block unknown calls', 'Also blocks apps that connect without looking up a name first. Video calls and some games stop working.', '0.5.0', version)}
+    ${programSwitch('only_installed', 'Only installed programs can go online', 'Programs saved on this PC without an administrator, and script tools, stay offline. Discord, Spotify and some games stop until you allow them on the page of the PC.', ONLY_INSTALLED_SINCE, version)}
     <h4>Set hours</h4>
     <div class="preset-hours"></div>
     <button type="button" class="btn btn-outline btn-sm" data-add-hours>${Icons.plus} Add hours</button>
@@ -190,6 +204,13 @@ function presetForm(box, current, locked = [], version) {
     allowed = (settings.allowed_categories || []).filter(id => !blocked.includes(id));
     box.querySelector('[data-modes]').innerHTML = modeCards(mode, '');
     box.querySelector('[data-safe-search]').checked = settings.safe_search !== false;
+    // Only the preset for a child says something about these. The others leave them as they are.
+    box.querySelectorAll('[data-switch]').forEach(input => {
+      const id = input.dataset.switch, now = current[id] === true;
+      const tooOld = isOlder(version, input.dataset.since);
+      input.checked = now || settings[id] === true && !tooOld;
+      input.disabled = tooOld && !now;
+    });
     box.querySelector('[data-allowed]').value = (settings.whitelisted_domains || []).join('\n');
     hours.replaceChildren();
     (settings.schedules || []).forEach(addHours);
@@ -259,6 +280,7 @@ function presetForm(box, current, locked = [], version) {
         categories: Object.keys(CATEGORIES).filter(id => blocked.includes(id)),
         allowed_categories: Object.keys(CATEGORIES).filter(id => allowed.includes(id)),
         safe_search: box.querySelector('[data-safe-search]').checked,
+        ...Object.fromEntries([...box.querySelectorAll('[data-switch]')].map(input => [input.dataset.switch, input.checked || undefined])),
         whitelisted_domains: sites,
         preset_sites: sites.filter(site => fromPreset.includes(site)),
         schedules,

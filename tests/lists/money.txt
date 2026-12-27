@@ -1,0 +1,54 @@
+# Category: Money
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): Online banks, Payment service providers, Online brokerages, Banks based in New York City
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+2c2p.com
+afriex.com
+amtd.com
+avanza.se
+avatrade.ca
+bancontact.com
+bbh.com
+bpay.com.au
+bunq.fr
+cantorfitzgerald.com
+cardsave.net
+circle.com
+cit.com
+commsec.com.au
+dime.com
+discover.com
+easypaisa.com.pk
+edenred.com
+fidelity.com
+firstinternetbancorp.com
+freedompay.com
+fxpro.com
+gs.com
+heartlandpaymentsystems.com
+hellostake.com
+ing.com.au
+key.com
+manulifebank.ca
+maybank.com
+meeza-eg.com
+merrilledge.com
+mobilepay.dk
+novalnet.com
+pay.google.com
+paydiant.com
+paytmbank.com
+questrade.com
+scalapay.com
+sharesies.nz
+shift4.com
+starlingbank.com
+stripe.com
+tsys.com
+upaybd.com
+usaa.com
+veem.com
+vugapay.com
+westernunion.com
+xsolla.com
+zuno.eu

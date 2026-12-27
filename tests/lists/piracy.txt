@@ -1,0 +1,30 @@
+# Category: Piracy
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): BitTorrent websites, File sharing communities, Shadow libraries
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+1337x.to
+animesuki.com
+demonoid.pw
+fitgirl-repacks.site
+flibusta.net
+flisland.net
+lib.rus.ec
+lib.rusec.net
+libgen.is
+mvgroup.org
+nyaa.si
+oceanofpdf.com
+rutracker.org
+sci-hub.box
+sci-hub.red
+sci-hub.ru
+sci-hub.st
+sci-hub.su
+sharereactor.com
+tamilrockers.page
+thepiratebay.org
+torrent.is
+yourbittorrent.com
+z-lib.fm
+z-lib.sk
+zlib.su

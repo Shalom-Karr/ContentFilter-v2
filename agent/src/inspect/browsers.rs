@@ -58,6 +58,94 @@ fn lock_in(hive: HKEY) -> Result<(), RegError> {
     Ok(())
 }
 
+/// Policy, and the value that keeps a script or a program of the person from steering the browser: remote control
+/// from outside, a browser without a window, extensions from a folder, and helper programs of extensions that no
+/// administrator installed. The names of the second are different in Edge.
+const NO_SCRIPTS: [(&str, u32); 5] = [
+    ("RemoteDebuggingAllowed", 0), ("HeadlessMode", 2), ("HeadlessModeEnabled", 0), ("ExtensionDeveloperModeSettings", 1), ("NativeMessagingUserLevelHosts", 0),
+];
+
+/// For "Only installed programs can go online": an installed browser must not do the work of a program that is not.
+/// A policy that someone else set stays. Firefox has no such policies.
+pub fn keep_scripts_out_of_browsers(on: bool) {
+    if let Err(e) = keep_scripts_out(HKEY_LOCAL_MACHINE, on) {
+        warn!("Could not set the browser policies against scripts: {e}");
+    }
+}
+
+/// A list of sites that may not reach programs on this PC. Another product's list, or its list of sites that may, stays.
+const NOT_THIS_PC: &str = "LoopbackNetworkBlockedForUrls";
+const THIS_PC: &str = "LoopbackNetworkAllowedForUrls";
+
+/// A blocked name has the address of this PC. An open page with blocked parts then looks like one that wants to reach
+/// programs here, and the browser asks the person whether it may. With this it says no by itself.
+pub fn keep_sites_off_this_pc(on: bool) {
+    if let Err(e) = keep_sites_off(HKEY_LOCAL_MACHINE, on) {
+        warn!("Could not set the browser policy about this PC: {e}");
+    }
+}
+
+fn keep_sites_off(hive: HKEY, on: bool) -> Result<(), RegError> {
+    for key in CHROMIUM {
+        let list = format!(r"{key}\{NOT_THIS_PC}");
+        if !on {
+            delete_noted(hive, &list, "1");
+            delete_if_empty(hive, &list);
+        } else if read_string(hive, &list, "1").is_none() && read_string(hive, &format!(r"{key}\{THIS_PC}"), "1").is_none() {
+            create_and_write_dword(hive, OURS, &format!(r"{list}\1"), 1)?;
+            create_and_write_string(hive, &list, "1", "*")?;
+        }
+    }
+    Ok(())
+}
+
+/// For a PC whose filter was removed by a version from before 0.5.2: that knew nothing of these policies, and the notes
+/// went with the service. No one else sets both names of the second policy in one browser. Returns whether some were left.
+pub fn remove_left_policies() -> bool {
+    remove_left(HKEY_LOCAL_MACHINE, true)
+}
+
+pub fn has_left_policies() -> bool {
+    remove_left(HKEY_LOCAL_MACHINE, false)
+}
+
+fn remove_left(hive: HKEY, remove: bool) -> bool {
+    let is_ours = |key: &&str| ["HeadlessMode", "HeadlessModeEnabled"].iter().all(|name| {
+        NO_SCRIPTS.iter().any(|(other, value)| other == name && read_dword(hive, key, name) == Some(*value))
+    });
+    let left: Vec<_> = CHROMIUM.iter().copied().filter(is_ours).collect();
+    if remove {
+        for key in &left {
+            for (name, value) in NO_SCRIPTS {
+                if read_dword(hive, key, name) == Some(value) {
+                    delete(hive, key, name);
+                }
+            }
+            let list = format!(r"{key}\{NOT_THIS_PC}");
+            if read_string(hive, &list, "1").as_deref() == Some("*") {
+                delete(hive, &list, "1");
+                delete_if_empty(hive, &list);
+            }
+            delete_if_empty(hive, key);
+        }
+    }
+    !left.is_empty()
+}
+
+fn keep_scripts_out(hive: HKEY, on: bool) -> Result<(), RegError> {
+    for key in CHROMIUM {
+        for (name, value) in NO_SCRIPTS {
+            if !on {
+                delete_noted(hive, key, name);
+            } else if read_dword(hive, key, name).is_none() {
+                create_and_write_dword(hive, OURS, &format!(r"{key}\{name}"), 1)?;
+                create_and_write_dword(hive, key, name, value)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn use_proxy() {
     if let Err(e) = use_in(HKEY_LOCAL_MACHINE) {
         warn!("Could not set the browser proxy: {e}");
@@ -132,19 +220,24 @@ fn remove_firefox_proxy(hive: HKEY, key: &str) -> bool {
     ok
 }
 
-/// For uninstall. Returns true if none of our proxy settings are left.
-pub fn cleanup() -> bool {
-    cleanup_in(HKEY_LOCAL_MACHINE)
+/// For uninstall. Returns true if none of our proxy settings are left. `after_uninstall`: an older setup program has
+/// removed the filter and put back what others had set. Without our notes some of that looks like ours, so it stays.
+pub fn cleanup(after_uninstall: bool) -> bool {
+    cleanup_in(HKEY_LOCAL_MACHINE, after_uninstall)
 }
 
-fn cleanup_in(hive: HKEY) -> bool {
-    let mut ok = delete(hive, WINDOWS, PER_USER);
+fn cleanup_in(hive: HKEY, after_uninstall: bool) -> bool {
+    let mut ok = after_uninstall || delete(hive, WINDOWS, PER_USER);
     for key in CHROMIUM {
+        ok &= NO_SCRIPTS.iter().all(|(name, _)| delete_noted(hive, key, name));
+        let list = format!(r"{key}\{NOT_THIS_PC}");
+        ok &= delete_noted(hive, &list, "1");
+        delete_if_empty(hive, &list);
         let is_ours = read_string(hive, key, "ProxyServer").as_deref() == Some(PROXY_ADDR);
         if is_ours {
             ok &= delete(hive, key, "ProxyServer") & delete(hive, key, "ProxyBypassList");
         }
-        if is_ours || read_string(hive, key, "ProxyMode").as_deref() == Some("system") {
+        if is_ours || !after_uninstall && read_string(hive, key, "ProxyMode").as_deref() == Some("system") {
             ok &= delete(hive, key, "ProxyMode");
         }
     }
@@ -152,7 +245,7 @@ fn cleanup_in(hive: HKEY) -> bool {
         let proxy = format!(r"{key}\Proxy");
         ok &= remove_firefox_proxy(hive, key);
         // Versions up to 0.5.0 made no notes, but always wrote both values.
-        if read_string(hive, &proxy, "Mode").is_none_or(|mode| mode == "system") {
+        if !after_uninstall && read_string(hive, &proxy, "Mode").is_none_or(|mode| mode == "system") {
             ok &= delete(hive, &proxy, "Mode") & delete(hive, &proxy, "Locked");
         }
         ok &= delete_noted(hive, &proxy, "Locked");
@@ -222,6 +315,39 @@ mod tests {
     }
 
     #[test]
+    fn what_an_older_setup_put_back_for_others_stays() {
+        let test = PrivateHive::new("after-uninstall");
+        let (hive, proxy) = (test.key, format!(r"{}\Proxy", FIREFOX[0]));
+        set(hive, CHROME, &[("ProxyMode", "system")]);
+        set(hive, EDGE, &[("ProxyMode", "fixed_servers"), ("ProxyServer", PROXY_ADDR)]);
+        set(hive, &proxy, &[("Mode", "system")]);
+        create_and_write_dword(hive, &proxy, "Locked", 1).unwrap();
+        assert!(cleanup_in(hive, true));
+        assert_eq!((texts(hive, CHROME, &["ProxyMode"]), texts(hive, &proxy, &["Mode"])), (vec![Some("system".into())], vec![Some("system".into())]));
+        assert_eq!(read_dword(hive, &proxy, "Locked"), Some(1));
+        assert_eq!(texts(hive, EDGE, &["ProxyMode", "ProxyServer"]), [None, None], "that proxy is ours for certain");
+    }
+
+    #[test]
+    fn browsers_do_not_ask_about_this_pc_and_the_lists_of_others_stay() {
+        let test = PrivateHive::new("this-pc");
+        let hive = test.key;
+        let list = |key: &str, name: &str| format!(r"{key}\{name}");
+        let (others_allow, others_block) = (CHROMIUM[2], CHROMIUM[3]);
+        set(hive, &list(others_allow, THIS_PC), &[("1", "https://bank.example")]);
+        set(hive, &list(others_block, NOT_THIS_PC), &[("1", "*")]);
+        let found = || CHROMIUM[..4].iter().map(|key| read_string(hive, &list(key, NOT_THIS_PC), "1").is_some()).collect::<Vec<_>>();
+        for uninstall in [false, true] {
+            keep_sites_off(hive, true).unwrap();
+            keep_sites_off(hive, true).unwrap();
+            assert_eq!(found(), [true, true, false, true]);
+            if uninstall { assert!(cleanup_in(hive, false)) } else { keep_sites_off(hive, false).unwrap() }
+            assert_eq!(found(), [false, false, false, true]);
+        }
+        assert!(read_string(hive, &list(others_allow, THIS_PC), "1").is_some());
+    }
+
+    #[test]
     fn the_proxy_of_another_product_stays_while_page_checking_is_off() {
         let test = PrivateHive::new("proxy-others");
         let hive = test.key;
@@ -243,7 +369,7 @@ mod tests {
         lock_in(hive).unwrap();
         is_untouched();
         assert_eq!(read_dword(hive, &firefox, "Locked"), Some(1), "or users could choose another one in Firefox");
-        assert!(cleanup_in(hive));
+        assert!(cleanup_in(hive, false));
         is_untouched();
         assert_eq!(read_dword(hive, &firefox, "Locked"), None);
 
@@ -252,6 +378,42 @@ mod tests {
         lock_in(hive).unwrap();
         assert_eq!(texts(hive, CHROME, &["ProxyMode", "ProxyServer"]), [Some("system".into()), None]);
         assert_eq!(read_dword(hive, &certificates, "ImportEnterpriseRoots"), Some(1));
+    }
+
+    #[test]
+    fn scripts_are_kept_out_of_browsers_only_while_the_switch_is_on() {
+        let test = PrivateHive::new("no-scripts");
+        let hive = test.key;
+        create_and_write_dword(hive, EDGE, "RemoteDebuggingAllowed", 1).unwrap();
+        let now = |key| NO_SCRIPTS.map(|(name, _)| read_dword(hive, key, name));
+        for ended_by in ["the switch", "the uninstall"] {
+            for _ in 0..2 {
+                keep_scripts_out(hive, true).unwrap();
+                assert_eq!(now(CHROME), [Some(0), Some(2), Some(0), Some(1), Some(0)]);
+                assert_eq!(now(EDGE)[..2], [Some(1), Some(2)], "what someone else set stays");
+            }
+            if ended_by == "the switch" { keep_scripts_out(hive, false).unwrap() } else { assert!(cleanup_in(hive, false)) }
+            assert_eq!((now(CHROME), now(EDGE)), ([None; 5], [Some(1), None, None, None, None]), "{ended_by}");
+        }
+    }
+
+    #[test]
+    fn policies_that_an_older_uninstall_left_are_found_and_removed() {
+        let test = PrivateHive::new("left");
+        let hive = test.key;
+        create_and_write_dword(hive, EDGE, "HeadlessModeEnabled", 0).unwrap();
+        assert!(!remove_left(hive, true), "someone else can have set one of them");
+        keep_scripts_out(hive, true).unwrap();
+        create_and_write_string(hive, CHROME, "HomepageLocation", "https://example.com").unwrap();
+        // The service and its notes are gone.
+        for (name, _) in NO_SCRIPTS {
+            CHROMIUM.iter().for_each(|key| assert!(delete(hive, OURS, &format!(r"{key}\{name}"))));
+        }
+        assert!(remove_left(hive, false) && remove_left(hive, true) && !remove_left(hive, false));
+        for (name, _) in NO_SCRIPTS {
+            assert_eq!(read_dword(hive, CHROME, name), None);
+        }
+        assert!(read_string(hive, CHROME, "HomepageLocation").is_some());
     }
 
     #[test]
@@ -299,7 +461,7 @@ mod tests {
             } else {
                 lock_in(hive).unwrap();
             }
-            assert!(cleanup_in(hive));
+            assert!(cleanup_in(hive, false));
             assert_eq!(texts(hive, CHROME, &["ProxyMode", "ProxyServer", "ProxyBypassList"]), [None, None, None]);
             assert!(!exists(&firefox) && !exists(&certificates));
         }

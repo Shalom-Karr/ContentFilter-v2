@@ -1,0 +1,46 @@
+# Category: Shopping
+# Source: Wikipedia categories, with the official website of each article from Wikidata (CC0): Online retailers of the United States and the United Kingdom, Online marketplaces
+# Date: 2026-12-24
+# Chosen: a sample of 75 by hash of the name; wrong and double ones taken out by hand; names without an address left out
+amazon.com.mx
+amazon.es
+artsy.net
+ashford.com
+backcountry.com
+beautypie.com
+berniesez.com
+boxed.com
+cargurus.com
+cars.com
+citysports.com
+dickssportinggoods.com
+ebay.co.uk
+endless.com
+fancy.com
+frame.work
+gapcanada.ca
+groupon.de
+gs.amazon.cn
+hautelook.com
+hourglassangel.com
+ikman.lk
+mercari.jp
+nakedwines.com
+orderzone.com
+outdoorvoices.com
+overstockart.com
+petco.com
+pinkoi.com
+piperlime.com
+ratandboa.com
+scheels.com
+sierra.com
+sparkfun.com
+thehutgroup.com
+usell.com
+vermontcountrystore.com
+vetdepot.com
+walmart.com.mx
+wish.com
+zazzle.com
+zulily.com
