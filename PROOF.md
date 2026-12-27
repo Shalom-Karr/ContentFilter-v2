@@ -344,6 +344,20 @@ Windows 11 VM, test builds with the test key and a local test server. The progra
 
 Not tested: sleep and wake (the VM cannot sleep), Office, a game with anti-cheat, backup programs, a second antivirus, Teams and Zoom, a hotspot, IKEv2, a real printer, a real network share, IPv6 to the internet, Windows 10, how fast a browser or a call recovers after the agent was ended, and a start by a short 8.3 path.
 
+### Run S: the final files of 0.5.2 (2026-12-27)
+
+The files built on GitHub from `9de8065`, with the live server, in the Windows 11 VM. The PC that runs the VM was very busy, so times are not exact.
+
+- **Setup before the release:** started on a clean PC it installed 0.5.1, because it takes the other programs from the newest published release. So a new install of the final files could only be tried after publishing.
+- **Update from the published 0.5.1:** done after 82 and 94 seconds in two tries. An unknown address was closed in every look. In the first try new names and pages failed in one look, for 20 seconds at most. In the second the filter gave no answer for a blocked site in one look, for 18 seconds at most.
+- **Fault found, fixed on the server (V91):** the new switch, set in the database while 0.5.1 ran, stayed off after the update until another setting was changed.
+- **"Only installed programs can go online":** a standard user's own program was never online in 5 rounds of 14 to 24 tries. A signed program was refused before it was allowed, and online in 28 of 30 tries afterwards.
+- **Pause:** a wrong PIN was refused, the right one opened a blocked site, and it was blocked again after "resume".
+- **A site for 15 minutes:** open 29 seconds after the approval, still open after 13 minutes, closed 14 seconds after its end. Edge then showed our page. The approval was written into the database, not clicked.
+- **Uninstall:** gone 66 seconds after the code. No service, program or data was left, DNS was as before and sites opened. 10 differences to the state before, none of them from the filter as far as we can tell.
+- **An update that fails:** the second service of 0.5.2 was ended 6 times. Setup noticed and brought 0.5.1 back, finished after 162 seconds. Blocking worked, and no rule of 0.5.2 kept a program offline. In 141 looks pages and new names never failed; the answer for a blocked site was missing once, for 26 seconds at most.
+- **Microsoft Defender:** nothing about our files. Four entries "Behavior:Win32/PFAppMultiStepRem.A" named VBoxService.exe, which carries the commands of our tests into the VM. They came around the uninstall. The likely cause are those commands; that is not proven.
+
 ### Category lists, measured (2026-12-24)
 
 Measured on a development PC with `tests/lists/measure.mjs`, which uses the filter's rule: a listed name also covers every name below it. Not measured in a VM or a browser. "Before" is a set of lists built that day with the sources of 0.5.0, "after" one built with the new sources. Neither is published yet.
