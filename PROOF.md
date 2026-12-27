@@ -310,7 +310,7 @@ Windows 11 VM, test builds with the test key and a local test server. The progra
   - Printing: a raw print job reached a listener with the switch on and off. No real printer was used.
 - **The agent was ended by force:** the 6 blocking rules and 206 rules for programs stayed. A new agent ran after 4.5 seconds, and names failed for about 6.5 seconds. An unapproved program got through in 0 of 140 tries. A program that goes on using an address without looking up its name again stays offline until it does.
 - **Tunnel programs:** v2ray was closed after 0.9 to 2.9 seconds, also when moved or shared for reading only.
-- **Fault found and fixed: a tunnel program with locked contents stayed open (V90).** Before: open in three of three runs. Last build: closed after about 10 seconds and reported in three of three, and the same with the whole file locked. A harmless program that was locked for 3 seconds stayed open, and so did a locked one that an administrator had installed.
+- **Fault found and fixed: a tunnel program with locked contents stayed open (V90).** Before: open in three of three runs. Last build: closed after about 10 seconds and reported in three of three, and the same with the whole file locked. A harmless program that was locked for a few seconds stayed open, and so did a locked one that an administrator had installed.
 - **Defender:** no detection.
 - **Seen once, cause unknown:** right after a hard reset of the VM an allowed program was refused 6 of 6 times. It did not happen again.
 - **Windows in the VM froze three times, and once without the filter.** On December 25 with the published 0.5.1, and twice on December 27: with 0.5.2, one minute after the start, and before any filter was installed. Each time the two processors stood at the same two places in the Windows kernel. It looks like the open fault in VirtualBox 7.2.24 that someone else reported ([issue 1068](https://github.com/VirtualBox/virtualbox/issues/1068)). Whether the filter makes it more frequent is not known.
@@ -357,6 +357,15 @@ The files built on GitHub from `9de8065`, with the live server, in the Windows 1
 - **Uninstall:** gone 66 seconds after the code. No service, program or data was left, DNS was as before and sites opened. 10 differences to the state before, none of them from the filter as far as we can tell.
 - **An update that fails:** the second service of 0.5.2 was ended 6 times. Setup noticed and brought 0.5.1 back, finished after 162 seconds. Blocking worked, and no rule of 0.5.2 kept a program offline. In 141 looks pages and new names never failed; the answer for a blocked site was missing once, for 26 seconds at most.
 - **Microsoft Defender:** nothing about our files. Four entries "Behavior:Win32/PFAppMultiStepRem.A" named VBoxService.exe, which carries the commands of our tests into the VM. They came around the uninstall. The likely cause are those commands; that is not proven.
+
+After publishing, with the public files:
+
+- **New install:** setup was downloaded with Edge from the public address. All four programs were those of 0.5.2, blocked sites were blocked before and after a restart, and a standard user's own program was never online in 25 and 19 tries. The switch stayed on.
+- **Uninstall, with no command of our tests running in the VM:** nothing was left but an empty folder in the Start menu (V94), which another uninstall did remove. Microsoft Defender reported nothing. That fits the likely cause named above, but it was one run.
+- **Update by the PC's own download from the published 0.5.1:** 0.5.2 ran about 80 seconds after the PC reported the update. The update was asked for; the look every 6 hours was not waited for.
+- **V91 is fixed:** the switch, set while 0.5.1 ran, was on by itself after the update.
+- **A site for 15 minutes, approved before the update:** open after the update, and closed 11 seconds after its end with the network cable off. It stayed closed when the cable was back.
+- **Not measured:** how fast Edge opens pages, because the PC that runs the VM was too busy.
 
 ### Category lists, measured (2026-12-24)
 

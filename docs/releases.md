@@ -8,7 +8,7 @@ What runs at filter.shalomkarr.com. Newest on top. The commit is the one whose s
 
 | Time (UTC) | Commit | Database | Backup before | Checked afterwards |
 |---|---|---|---|---|
-| 2026-12-27 23:04 | `63a1580` (0.5.2, final) | No migration | Full export, 23:03 | Pages load, no access without signing in. Checks with the public files are running |
+| 2026-12-27 23:04 | `63a1580` (0.5.2, final) | No migration | Full export, 23:03 | Pages load, no access without signing in. A new install and an update with the public files work ([PROOF.md](../PROOF.md), run S) |
 | 2026-12-27 19:06 | `9de8065` (server of 0.5.2, before its programs) | 0013 applied; accounts and PCs are all there | Full export, 19:01 | Pages load, no access without signing in, the dashboard files on the site are those of the commit. A VM with the published 0.5.1 and then the final 0.5.2: run S in [PROOF.md](../PROOF.md) |
 | 2026-12-24 18:43:45 | `22069a9` (server of 0.5.1, final) | No migration. A new random `JWT_SECRET` was set just before | Full export, 18:43 | Pages load, a wrong password is refused, no access without signing in. A VM with 0.5.0 and the 0.5.1 files is being checked |
 | 2026-12-24 09:25:59 | `04822fc` (server of 0.5.1, before its programs) | 0012 applied, tried on a copy first; accounts and PCs are all there | Full export, 09:25 | Pages load, a wrong password is refused, no access without signing in, the new sign-up and privacy pages show. A VM with the published 0.5.0: sync, blocking, watch-only mode, a PIN from before the change, a request, a report, activity, wrong codes of both kinds, and removal with the recovery code and with the uninstall code all worked. Not checked: signing in, making codes in the dashboard, linking a new PC, families, partners, and a PC on 0.4.0 |
@@ -29,7 +29,7 @@ What runs at filter.shalomkarr.com. Newest on top. The commit is the one whose s
 | Windows code signature | None. Updates and lists are signed with our own key |
 | Tests | [PROOF.md](../PROOF.md), runs R and S. All 48 files were downloaded from the public release and are the same as the tested ones |
 | Known faults | After a program outside the filter is in front, the uninstaller can open without being ready for typing; click into it (V93). Microsoft Defender took the setup of earlier versions for malware (V54) |
-| Not tested | Windows 10, sleep and wake, a real printer, a second antivirus, how fast Edge starts while 100 programs try to go online. The rest is at the end of run R |
+| Not tested | Windows 10, sleep and wake, a real printer, a second antivirus, how fast Edge starts while 100 programs try to go online. The rest is at the end of run R. Checked after publishing, with the public files: a new install, and an update of 0.5.1 by its own download (run S) |
 
 ## v0.5.1 (2026-12-25)
 
