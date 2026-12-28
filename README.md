@@ -222,7 +222,8 @@ ContentFilter-v2/
 │   ├── reports.html                    # Problem reports from the PCs
 │   ├── mail.html                       # Mail to and from the support address (admin only)
 │   ├── account.html                    # Name, organization and password, at /account
-│   ├── home.html, download.html, privacy.html, index-block.html # Public pages
+│   ├── home.html, home.js               # Public website, with home-*.png and its two fonts (license in home-fonts.txt)
+│   ├── download.html, privacy.html, index-block.html # Public pages
 │   ├── <page>.js                       # Each page's own script
 │   ├── presets.js                      # Child, Teen, Adult and Work, and the form that shows them
 │   ├── app.js                          # Shared JS (API client, session, button actions)

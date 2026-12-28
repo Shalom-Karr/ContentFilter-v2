@@ -93,6 +93,24 @@ test('every local file a page asks for exists', () => {
   }
 });
 
+test('the house on the front page opens what the presets open', () => {
+  const { HOUSE, PRESETS, kinds } = vm.runInNewContext(`${read('home.js').split('const SKY')[0]}\n${read('presets.js')}\n({ HOUSE, PRESETS, kinds: Object.keys(CATEGORIES) })`, { Icons: {}, API: {}, Intl });
+  const windows = [...read('home.html').matchAll(/<li class="window( shut)?" data-kind="(\w+)"/g)].map(([, shut, kind]) => ({ kind, shut: !!shut }));
+  assert.equal(windows.length, 12);
+  assert.deepEqual(Object.keys(HOUSE), Object.keys(PRESETS));
+  for (const [name, { settings }] of Object.entries(PRESETS)) {
+    // The list of a child holds learning sites only.
+    const opens = kind => settings.mode === 'sites' ? kind === 'Education' : settings.mode === 'kinds' ? settings.allowed_categories.includes(kind) : !settings.categories.includes(kind);
+    for (const { kind, shut } of windows) {
+      assert.ok(kinds.includes(kind), kind);
+      assert.equal(HOUSE[name].opens.includes(kind), opens(kind), `${name}: ${kind}`);
+      if (name === 'teen') assert.equal(shut, !opens(kind), `before the script runs: ${kind}`);
+    }
+    const hours = settings.schedules[0];
+    assert.deepEqual([...HOUSE[name].closed ?? []], hours ? [hours.start / 60, hours.end / 60] : [], name);
+  }
+});
+
 test('the privacy page can be reached from every public page and from the dashboard', () => {
   for (const name of ['home.html', 'download.html', 'login.html', 'register.html', 'index-block.html', 'app.js']) {
     assert.match(read(name), /href="(?:https:\/\/filter\.shalomkarr\.com)?\/privacy"/, name);
