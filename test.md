@@ -570,7 +570,7 @@ The installer sets Chrome/Edge `ExtensionInstallForcelist` registry policy to au
 1. On the filtered VM (before uninstall), open browser → `https://filter.shalomkarr.com`
 2. **Screenshot** → `25a-filter-homepage.png`
 
-**Expected**: Shows a block page or status page, NOT the admin login. The admin dashboard is at `/admin/login.html` — the root URL serves differently for filtered devices.
+**Expected**: Shows the website of the filter, NOT the admin login. The admin dashboard is at `/admin/login.html`.
 
 ---
 

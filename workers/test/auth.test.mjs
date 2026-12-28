@@ -241,17 +241,23 @@ test('strangers cannot use up the day\'s emails, and signing in still works', as
 });
 
 test('every address shows the right page', async () => {
-  const pages = { '/index.html': 'dashboard', '/login.html': 'sign in', '/index-block.html': 'blocked', '/download.html': 'download', '/privacy.html': 'privacy', '/style.css': 'css', '/updates.xml': 'xml' };
+  const pages = { '/index.html': 'dashboard', '/login.html': 'sign in', '/home.html': 'website', '/index-block.html': 'blocked', '/index-block.js': 'block script', '/download.html': 'download', '/privacy.html': 'privacy', '/style.css': 'css', '/updates.xml': 'xml' };
   const site = new Miniflare({
     modules: true, script: worker, compatibilityDate: '2024-09-23', d1Databases: ['DB'],
     serviceBindings: { ASSETS: req => { const body = pages[new URL(req.url).pathname]; return new Response(body ?? '', { status: body ? 200 : 404 }); } },
   });
   try {
-    for (const [path, want] of [['/', 'blocked'], ['/anything/else', 'blocked'], ['/admin', 'dashboard'], ['/admin/', 'dashboard'], ['/admin/index.html', 'dashboard'],
-      ['/admin/login.html', 'sign in'], ['/admin/login', 'sign in'], ['/login', 'sign in'], ['/admin/style.css', 'css'], ['/style.css', 'css'], ['/download', 'download'], ['/download/', 'download'], ['/privacy', 'privacy'], ['/administrator', 'blocked']]) {
+    for (const [path, want] of [['/', 'website'], ['/anything/else', 'website'], ['/admin', 'dashboard'], ['/admin/', 'dashboard'], ['/admin/index.html', 'dashboard'],
+      ['/admin/login.html', 'sign in'], ['/admin/login', 'sign in'], ['/login', 'sign in'], ['/admin/style.css', 'css'], ['/style.css', 'css'], ['/download', 'download'], ['/download/', 'download'], ['/privacy', 'privacy'], ['/administrator', 'website']]) {
       const res = await site.dispatchFetch(`http://filter.test${path}`);
       assert.equal(await res.text(), want, path);
+      assert.equal(res.status, ['/anything/else', '/administrator'].includes(path) ? 404 : 200, path);
       assert.match(res.headers.get('content-security-policy'), /default-src 'self'/);
+    }
+    const moved = await site.dispatchFetch('http://filter.test/?domain=games.example&category=Gaming', { redirect: 'manual' });
+    assert.deepEqual([moved.status, moved.headers.get('location')], [302, 'https://blockpage.shalomkarr.com/?domain=games.example&category=Gaming']);
+    for (const [path, want] of [['/', 'blocked'], ['/?domain=games.example', 'blocked'], ['/admin/index-block.js', 'block script'], ['/admin/', 'blocked'], ['/login', 'blocked'], ['/api/account/profile', 'blocked']]) {
+      assert.equal(await (await site.dispatchFetch(`http://blockpage.shalomkarr.com${path}`)).text(), want, `block page host: ${path}`);
     }
     const missing = await site.dispatchFetch('http://filter.test/admin/nothing.html', { redirect: 'manual' });
     assert.deepEqual([missing.status, missing.headers.get('location')], [302, 'http://filter.test/admin/login.html']);

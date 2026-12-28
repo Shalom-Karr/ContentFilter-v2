@@ -9,7 +9,9 @@
   },
   "triggers": { "crons": ["17 * * * *"] },
   "routes": [
-    { "pattern": "filter.shalomkarr.com/*", "zone_name": "shalomkarr.com" }
+    { "pattern": "filter.shalomkarr.com/*", "zone_name": "shalomkarr.com" },
+    // Only the public copy of the block page. Wrangler makes its DNS record.
+    { "pattern": "blockpage.shalomkarr.com", "custom_domain": true }
   ],
   "assets": {
     "directory": "dashboard",

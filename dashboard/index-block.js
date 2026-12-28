@@ -1,6 +1,6 @@
 (function() {
   var params = new URLSearchParams(location.search);
-  var domain = params.get('domain') || location.hostname;
+  var domain = params.get('domain') || '—';
   var category = params.get('category') || 'Restricted';
   document.getElementById('blocked-domain').textContent = domain;
   document.getElementById('blocked-category').textContent = category;

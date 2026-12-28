@@ -1,5 +1,14 @@
 # Changelog
 
+## Website (2026-12-28)
+
+No new version of the filter. Nothing changes on a PC.
+
+- **filter.shalomkarr.com is now a website** that shows what the filter does, that it is in beta, and how to get it. Before, its front page said "Access Blocked".
+- **The public copy of the block page moved to blockpage.shalomkarr.com.** Old links to it with a site's name are sent there. The new address has no dashboard and no API.
+- The block page that people see on a filtered PC still comes from the PC itself, so it works without internet and tells no server which site was blocked.
+- An address that does not exist now answers 404 with the front page.
+
 ## 0.5.2 (2026-12-27)
 
 Covered by unit tests, server tests and tests of the pages in Chrome. What was seen on a Windows 11 PC, and what was not, is in run R in [PROOF.md](PROOF.md). The numbers for the category lists are in [PROOF.md](PROOF.md).

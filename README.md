@@ -42,7 +42,7 @@ Not tried on a PC yet: "Work tools", "Block unknown calls", "Only installed prog
 - **Browser Policy Enforcement** — Registry policies disable built-in DoH in Chrome, Edge, Firefox, Brave, Vivaldi, Opera, and Zen; put back when they change
 - **Process Monitoring** — Closes VPN, Tor and proxy programs, and the apps blocked in the dashboard, within seconds. Recognises them by file name, the original name inside the file, the company that signed them, install folder, or for some what is inside the file, so renaming is not enough
 - **Proxy Lock & Hosts Guard** — Windows ignores each user's own proxy settings, managed browsers cannot be given another proxy, and changes to the hosts file are reverted within seconds
-- **Block Page + PIN API** — Branded block page at `filter.shalomkarr.com` with PIN verification, temporary pause, and unblock request endpoints on 127.0.0.1:80
+- **Block Page + PIN API** — Branded block page, served by the PC itself, with PIN verification, temporary pause, and unblock request endpoints on 127.0.0.1:80
 - **TLS Block Page** — Self-signed CA with per-domain certificate generation; HTTPS-only blocked sites show a block page on 127.0.0.1:443 instead of "connection refused"
 - **PIN System** — Admin-set device PIN for temporary pause: every site opens, only the firewall's blocked ports and protocols stay blocked; configurable max duration and permissions
 - **Tamper-Resistant Watchdog** — A second service. Each of the two starts the other again when it stops, and replaces it after a minute without a sign of life. The watchdog also puts back a changed agent program
@@ -222,7 +222,7 @@ ContentFilter-v2/
 │   ├── reports.html                    # Problem reports from the PCs
 │   ├── mail.html                       # Mail to and from the support address (admin only)
 │   ├── account.html                    # Name, organization and password, at /account
-│   ├── download.html, privacy.html, index-block.html # Public pages
+│   ├── home.html, download.html, privacy.html, index-block.html # Public pages
 │   ├── <page>.js                       # Each page's own script
 │   ├── presets.js                      # Child, Teen, Adult and Work, and the form that shows them
 │   ├── app.js                          # Shared JS (API client, session, button actions)
@@ -314,14 +314,14 @@ npx wrangler secret delete BOOTSTRAP_SECRET
 
 ## Block Page
 
-When a site is blocked, the user sees a branded page at **filter.shalomkarr.com** showing:
+When a site is blocked, the user sees a branded page from the PC itself, showing:
 
 - The blocked domain name
 - The category it was blocked under
 - A timestamp
 - A **Request Unblock** button that sends the request to the admin dashboard
 
-The page supports both light and dark mode and is embedded directly in the agent binary.
+The page supports both light and dark mode and is embedded directly in the agent binary, so it works without internet. A public copy, without the buttons, is at [blockpage.shalomkarr.com](https://blockpage.shalomkarr.com).
 
 ## Deep Dive
 

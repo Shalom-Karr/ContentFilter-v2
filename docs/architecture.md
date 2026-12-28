@@ -1013,9 +1013,10 @@ For a PC without internet, or where the agent does not run. The manager chooses 
 - **Passwords:** six chained PBKDF2-SHA-256 calls of 100,000 rounds each, 600,000 in all. Each call uses the result of the one before as its salt, because Cloudflare allows 100,000 rounds in one call. The work for an attacker is the same as 600,000 rounds, but it is our own construction, not one standard 600,000-round PBKDF2. Older hashes had one call and are replaced at the next sign-in
 - **Page headers:** every answer carries a content security policy that allows no inline script. No other website may read the API (no CORS headers)
 - **Email:** Resend API (free tier) for codes and notifications. Mail that anyone can ask for without a password stops at 50 a day for the whole server, so sign-in codes still go out. Family accounts are counted apart (see [Rate limiting](#rate-limiting)). The cost: once 50 sign-ups or password resets were asked for in a day, by anyone, nobody can sign up or reset a password until the count falls again
-- **Deployment:** `npx wrangler deploy` from repo root (config in `wrangler.jsonc`) to `filter.shalomkarr.com`
+- **Deployment:** `npx wrangler deploy` from repo root (config in `wrangler.jsonc`) to `filter.shalomkarr.com` and `blockpage.shalomkarr.com`
 - **Dashboard assets:** served from `dashboard/` directory via Cloudflare Assets binding at `/admin/*`
-- **Public pages:** `/download` (installer download), `/` (block page), `/privacy` (what is sent, kept and seen). Change `dashboard/privacy.html` in the same commit as what a PC sends or what the server keeps
+- **Public pages:** `/download` (installer download), `/` (the website, `dashboard/home.html`), `/privacy` (what is sent, kept and seen). Change `dashboard/privacy.html` in the same commit as what a PC sends or what the server keeps
+- **Public copy of the block page:** `blockpage.shalomkarr.com`, with `?domain=` and `&category=`. That host serves only this page, no API and no dashboard. PCs do not use it: they show their own block page. `filter.shalomkarr.com/?domain=…` redirects there
 - **Account page:** `/account` (name, organization, password). People who are not signed in go to the sign-in page
 
 ### Dashboard pages

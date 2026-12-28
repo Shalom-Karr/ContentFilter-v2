@@ -137,8 +137,18 @@ export default {
 /** Three times what a PC sends at most: 400 events with the longest names. */
 const MAX_BODY = 1_000_000;
 
+/** Shows only the public copy of the block page: no API and no dashboard. */
+const BLOCK_PAGE_HOST = 'blockpage.shalomkarr.com';
+
 async function handle(request: Request, env: Env): Promise<Response> {
-  const path = new URL(request.url).pathname;
+  const url = new URL(request.url);
+  const path = url.pathname;
+
+  if (url.hostname === BLOCK_PAGE_HOST) {
+    return asset(path === '/admin/index-block.js' ? '/index-block.js' : '/index-block.html', request, env);
+  }
+  // Where the block page was before.
+  if (path === '/' && url.searchParams.has('domain')) return Response.redirect(`https://${BLOCK_PAGE_HOST}/${url.search}`, 302);
 
   for (const route of routes) {
     if (request.method !== route.method) continue;
@@ -172,15 +182,18 @@ const FILE_TYPES: Record<string, string> = {
   crx: 'application/x-chrome-extension', xpi: 'application/x-xpinstall', xml: 'application/xml',
 };
 
-/** The dashboard is under /admin, `/` is the block page, and `.html` may be left out. */
+const asset = (file: string, request: Request, env: Env) => env.ASSETS!.fetch(new Request(new URL(file, request.url), request));
+
+/** The dashboard is under /admin, `/` is the public website, and `.html` may be left out. */
 async function page(path: string, request: Request, env: Env): Promise<Response> {
   const dashboard = /^\/admin(\/|$)/.test(path);
-  const name = (dashboard ? path.slice('/admin'.length) : path).replace(/\/$/, '') || (dashboard ? '/index' : '/index-block');
-  const get = (file: string) => env.ASSETS!.fetch(new Request(new URL(file, request.url), request));
+  const name = (dashboard ? path.slice('/admin'.length) : path).replace(/\/$/, '') || (dashboard ? '/index' : '/home');
 
-  const found = await get(/\.\w+$/.test(name) ? name : `${name}.html`);
+  const found = await asset(/\.\w+$/.test(name) ? name : `${name}.html`, request, env);
   if (found.status === 404) {
-    return dashboard ? Response.redirect(new URL('/admin/login.html', request.url).toString(), 302) : get('/index-block.html');
+    if (dashboard) return Response.redirect(new URL('/admin/login.html', request.url).toString(), 302);
+    const home = await asset('/home.html', request, env);
+    return new Response(home.body, { status: 404, headers: home.headers });
   }
   const type = FILE_TYPES[name.split('.').pop()!];
   if (!type) return found;

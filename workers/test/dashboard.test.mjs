@@ -83,7 +83,7 @@ test('the pages work under a policy without inline scripts', () => {
 });
 
 test('every local file a page asks for exists', () => {
-  const routes = ['/account', '/download', '/privacy', '/admin/'];
+  const routes = ['/', '/account', '/download', '/privacy', '/admin/'];
   for (const name of [...pages, ...scripts]) {
     for (const [, link] of read(name).matchAll(/(?:href|src)="([^"#]+)"|location\.href = '([^']+)'/g).map(m => [m[0], m[1] ?? m[2]])) {
       if (/^(https:\/\/|mailto:)/.test(link) || routes.includes(link)) continue;
@@ -94,7 +94,7 @@ test('every local file a page asks for exists', () => {
 });
 
 test('the privacy page can be reached from every public page and from the dashboard', () => {
-  for (const name of ['download.html', 'login.html', 'register.html', 'index-block.html', 'app.js']) {
+  for (const name of ['home.html', 'download.html', 'login.html', 'register.html', 'index-block.html', 'app.js']) {
     assert.match(read(name), /href="(?:https:\/\/filter\.shalomkarr\.com)?\/privacy"/, name);
   }
 });
