@@ -8,6 +8,7 @@ What runs at filter.shalomkarr.com. Newest on top. The commit is the one whose s
 
 | Time (UTC) | Commit | Database | Backup before | Checked afterwards |
 |---|---|---|---|---|
+| 2026-12-28 08:34 | `468598c` (website, own address for the public block page) | No migration | Full export, 08:34 | The website, the block page on its new address, the dashboard, download, privacy and account pages load in Chromium at 1366 and 390 px or by their address; the files for the browser extension are served; no access without signing in. No PC was connected for this check |
 | 2026-12-27 23:04 | `63a1580` (0.5.2, final) | No migration | Full export, 23:03 | Pages load, no access without signing in. A new install and an update with the public files work ([PROOF.md](../PROOF.md), run S) |
 | 2026-12-27 19:06 | `9de8065` (server of 0.5.2, before its programs) | 0013 applied; accounts and PCs are all there | Full export, 19:01 | Pages load, no access without signing in, the dashboard files on the site are those of the commit. A VM with the published 0.5.1 and then the final 0.5.2: run S in [PROOF.md](../PROOF.md) |
 | 2026-12-24 18:43:45 | `22069a9` (server of 0.5.1, final) | No migration. A new random `JWT_SECRET` was set just before | Full export, 18:43 | Pages load, a wrong password is refused, no access without signing in. A VM with 0.5.0 and the 0.5.1 files is being checked |
