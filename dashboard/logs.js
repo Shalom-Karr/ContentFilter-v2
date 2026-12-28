@@ -5,13 +5,13 @@ const LIVE_SECONDS = 15;
 
 /** What can be picked under "What happened". */
 const KINDS = {
-  Blocked: ['blocked', 'app_blocked', 'program_refused', 'would_block', 'would_block_app', 'would_block_net'],
+  Blocked: ['page_blocked', 'blocked', 'app_blocked', 'program_refused', 'would_block', 'would_block_app', 'would_block_net'],
   'Attempts to get around the filter': ['bypass_attempt', 'uninstall_attempt'],
   'Filter on or off': ['pause', 'resume', 'watch_only_on', 'watch_only_off', 'full_block_on', 'full_block_off', 'uninstall_authorized'],
   Updates: ['updating', 'updated', 'update_failed', 'update_rejected', 'update_unconfirmed', 'update_check'],
   'Other': ['policy_applied', 'device_activated', 'remote_command', 'events_dropped', 'settings_restored', 'settings_unreadable', 'lists_rejected'],
 };
-const BLOCKING = ['blocked', 'would_block'];
+const BLOCKING = ['page_blocked', 'blocked', 'would_block'];
 
 /** The filters in use. They are also in the address, so a view can be bookmarked or sent to someone. */
 let filters = { q: '', range: '', from: '', to: '', pc: '', kind: [], category: [] };
@@ -140,9 +140,14 @@ async function loadLogs() {
   tbody.setAttribute('aria-busy', 'false');
 }
 
-const BADGES = { blocked: 'red', app_blocked: 'red', bypass_attempt: 'red', uninstall_attempt: 'red', update_failed: 'yellow', update_unconfirmed: 'red', pause: 'yellow', watch_only_on: 'yellow', allowed: 'green' };
+const BADGES = { page_blocked: 'red', blocked: 'red', app_blocked: 'red', bypass_attempt: 'red', uninstall_attempt: 'red', update_failed: 'yellow', update_unconfirmed: 'red', pause: 'yellow', watch_only_on: 'yellow', allowed: 'green' };
 const badge = type => `<span class="badge badge-${BADGES[type] || 'muted'}">${escapeHtml(eventName(type))}</span>`;
-const what = l => (l.category && l.site) || eventDetails(l.details) || 'No details';
+/** The part of a blocked address after the site's name. A PC sends it from 0.5.3 on. */
+function pageOf(l) {
+  if (l.event_type !== 'page_blocked') return '';
+  try { return String(JSON.parse(l.details).page || ''); } catch { return ''; }
+}
+const what = l => (l.category && l.site && l.site + pageOf(l)) || eventDetails(l.details) || 'No details';
 
 function renderLogs(problem) {
   const tbody = document.getElementById('log-list');
@@ -198,6 +203,7 @@ function openEntry(id) {
     ['PC', escapeHtml(pc)],
     ['What happened', badge(event_type)],
     site && [category ? 'Site' : 'Program', escapeHtml(site)],
+    pageOf(entry) && ['Page', escapeHtml(site + pageOf(entry))],
     category && ['Why', escapeHtml(categoryName(category))],
     !category && details && ['Details', escapeHtml(eventDetails(details))],
   ].filter(Boolean);
@@ -258,7 +264,7 @@ async function exportCsv() {
       return Number.isNaN(t.getTime()) ? time : new Date(t - t.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace('T', ' ');
     };
     const rows = [['Time', 'PC', 'What happened', 'Site or program', 'Why', 'Details'],
-      ...logs.map(l => [localTime(l.created_at), l.device_name, eventName(l.event_type), l.site, l.category && categoryName(l.category), l.site ? '' : eventDetails(l.details)])];
+      ...logs.map(l => [localTime(l.created_at), l.device_name, eventName(l.event_type), l.site, l.category && categoryName(l.category), l.site ? pageOf(l) : eventDetails(l.details)])];
     // Excel reads other alphabets only with this mark at the start.
     const file = new Blob(['\uFEFF', rows.map(row => row.map(csvField).join()).join('\r\n')], { type: 'text/csv' });
     const link = document.createElement('a');

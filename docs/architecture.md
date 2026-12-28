@@ -625,6 +625,10 @@ When a domain is blocked, the DNS resolver returns `127.0.0.1`. The browser then
   - A **Report a problem** form
   - Footer branding: `filter.shalomkarr.com`
 
+### What is recorded
+
+When a browser opens a page (`Sec-Fetch-Dest: document`, or `Accept: text/html` where the browser sends no such header) on a site that the DNS server blocked in the last 5 minutes, the agent records `page_blocked` with `domain`, `page` and `reason`. `page` is the path, at most 200 characters, without `?` and `#`. The same page counts once a minute. Pictures, scripts and frames are not recorded, and neither is a site that only pretends to be blocked. Web Page Checking records the pages it refuses in the same way. In watch-only mode nothing is refused, so there is no such entry.
+
 ### Embedding
 
 The HTML template is embedded in the Rust binary at compile time via `include_str!("page.html")`. No external files are needed at runtime.

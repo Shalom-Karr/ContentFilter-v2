@@ -263,6 +263,28 @@ test('the chart, its table and the lists say the same, for the time that was pic
   assert.deepEqual(await rows(page), ['one.example']);
 });
 
+test('a blocked page that someone opened is found with its address, its time and the reason', async () => {
+  const who = await manager(), id = await pc(who, 'Study PC');
+  const opened = (page, at) => ({ event_type: 'page_blocked', details: JSON.stringify({ domain: 'games.example', page, reason: 'Gaming' }), timestamp: at });
+  await upload(id, site('games.example', 'Gaming', ago(3)), opened('/chess/<img src=x>', ago(2)), opened(`/${'x'.repeat(900)}`, ago(1)));
+  const page = await open(who, 'logs.html');
+  await settle(page);
+  const [long, ...others] = await rows(page);
+  assert.match(long, /^games\.example\/x{100,199}\W+$/);
+  assert.deepEqual(others, ['games.example/chess/<img src=x>', 'games.example']);
+  await page.selectOption('#filter-event', 'page_blocked');
+  await settle(page);
+  assert.equal((await rows(page)).length, 2);
+  await page.locator('#log-list button').nth(1).click();
+  const entry = await page.locator('#entry').innerText();
+  for (const part of ['Tried a blocked page', 'games.example/chess/<img src=x>', 'Games', new Date(ago(2)).toLocaleDateString()]) assert.ok(entry.includes(part), `${part}: ${entry}`);
+  assert.equal(await page.inputValue('#allow-site'), 'games.example');
+  if (process.env.SHOTS) for (const width of [1366, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.screenshot({ path: `${process.env.SHOTS}/page-blocked-${width}.png` });
+  }
+});
+
 test('the filters are in the address, and Back takes the last one away', async () => {
   const who = await manager(), id = await pc(who, 'Study PC'), other = await pc(who, 'Office PC');
   await upload(id, site('games.example', 'Gaming', ago(3)), site('adult.example', 'Adult', ago(2)), { event_type: 'app_blocked', details: '{"app":"game.exe"}', timestamp: ago(1) }, { event_type: 'pause', details: 'Paused', timestamp: ago(4) });

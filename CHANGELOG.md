@@ -1,5 +1,12 @@
 # Changelog
 
+## Next version (not released)
+
+- **See exactly what someone was kept out of.** When a person opens a blocked page, the PC records the address of the page, the time and the reason, and Activity shows it as "Tried a blocked page". Someone can say "I was locked out at 4 o'clock" and the manager finds it. Before, only the name of the site was there, mixed with what pages load by themselves.
+- What follows `?` or `#` in an address is not recorded, because searches and sign-in keys are there. The same page within a minute counts once.
+- Pages that Web Page Checking blocks are recorded too. Before, they were not.
+- Tested with unit tests and in the dashboard only, not on a PC yet.
+
 ## Website (2026-12-28)
 
 No new version of the filter. Nothing changes on a PC.

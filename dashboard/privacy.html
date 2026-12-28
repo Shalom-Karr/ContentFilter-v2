@@ -92,7 +92,8 @@ a { color: var(--accent); }
     <p>Our server keeps only the latest state.</p>
     <h3>Within about a minute after it happens</h3>
     <ul>
-      <li>The name of a blocked site, such as <em>games.example</em>, with its category and the time. Not the page, and not what was searched for. When only listed sites may open, every other site that is tried counts as blocked</li>
+      <li>The name of a blocked site, such as <em>games.example</em>, with its category and the time. When only listed sites may open, every other site that is tried counts as blocked</li>
+      <li>From version 0.5.3 on, when someone opens a blocked page: its address too, such as <em>games.example/chess</em>, so the manager can find what a person was kept out of, and when. What follows a <em>?</em> or <em>#</em> in the address is left out, because searches are there</li>
       <li>In watch-only mode: the name of each site or program that would have been blocked</li>
       <li>The file name of a program that was closed or kept offline, who made it, and why. Not the folder it is in</li>
       <li>Pauses, updates, and attempts to end or change the filter</li>
@@ -108,7 +109,7 @@ a { color: var(--accent); }
     <h2>What stays on the PC</h2>
     <ul>
       <li><strong>Sites that open.</strong> The filter keeps no list of them and does not send them to our server. Like on any PC, their names are looked up at a DNS service, see "Other companies" below.</li>
-      <li><strong>Page checking.</strong> It is off unless the manager turns it on. The filter then reads web pages on the PC itself, to block single pages and kinds of files. Pages are not saved, not logged and not sent to us. Banks, health and government sites on its lists, sign-in pages it recognises by their name, and sites the manager adds are not read. The lists cannot name every such site. In watch-only mode the name of the site is recorded, not the page.</li>
+      <li><strong>Page checking.</strong> It is off unless the manager turns it on. The filter then reads web pages on the PC itself, to block single pages and kinds of files. What is on them is not saved and not sent to us. Of a page that is blocked, only the address is recorded, as above. Banks, health and government sites on its lists, sign-in pages it recognises by their name, and sites the manager adds are not read. The lists cannot name every such site. In watch-only mode the name of the site is recorded, not the page.</li>
       <li><strong>The filter's own log.</strong> The PC deletes its entries after 30 days.</li>
     </ul>
   </section>

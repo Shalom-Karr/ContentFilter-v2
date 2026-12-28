@@ -72,7 +72,7 @@ Not tried on a PC yet: "Work tools", "Block unknown calls", "Only installed prog
 - **Uninstall Protection** — One-time codes issued from the dashboard (8 digits, 1-hour expiry); PIN allows temporary pause but cannot uninstall. A recovery code per PC works without internet and when the filter does not start
 - **Proper Uninstaller** — Starts from Windows Settings, the Start Menu or the tray; needs a dashboard code; restores DNS and removes everything it added
 - **Static CRT** — No VC++ runtime dependency; nothing else to install. Tested on Windows 11; Windows 10 has not been tested yet
-- **Activity Logging** — SQLite logs with upload tracking. The PC keeps them 30 days; the server keeps them until the PC is deleted for good. The audit log of what managers did stays. See the [privacy page](https://filter.shalomkarr.com/privacy)
+- **Activity Logging** — SQLite logs with upload tracking. From the next version on, the address of a blocked page someone opened is recorded too, without what follows `?`. The PC keeps them 30 days; the server keeps them until the PC is deleted for good. The audit log of what managers did stays. See the [privacy page](https://filter.shalomkarr.com/privacy)
 
 ## Architecture
 

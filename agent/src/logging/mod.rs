@@ -14,6 +14,7 @@ const DB_PATH: &str = r"C:\ProgramData\ContentFilter\logs.db";
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const RETENTION_DAYS: i64 = 30;
 const MAX_UNSENT_REPORTS: i64 = 20;
+const MAX_PAGE: usize = 200;
 
 pub struct ActivityLogger {
     conn: Mutex<Connection>,
@@ -214,6 +215,21 @@ impl ActivityLogger {
         self.log_service_event(event_type, &serde_json::json!({ key: what, "reason": reason }).to_string());
     }
 
+    /// A page someone wanted to see and could not. The address is kept without what follows `?` or `#`,
+    /// where searches and sign-in keys are. Loading it again within a minute is not a new entry.
+    pub fn log_page_blocked(&self, host: &str, address: &str, reason: &str) {
+        let page: String = address.split(['?', '#']).next().unwrap_or("/").chars().take(MAX_PAGE).collect();
+        let host: String = host.chars().take(253).collect();
+        let details = serde_json::json!({ "domain": host, "page": page, "reason": reason }).to_string();
+        let known = self.conn.lock().is_ok_and(|conn| {
+            let sql = "SELECT EXISTS (SELECT 1 FROM service_events WHERE event_type = 'page_blocked' AND message = ?1 AND timestamp > datetime('now', '-1 minute'))";
+            conn.query_row(sql, [&details], |row| row.get(0)).unwrap_or(false)
+        });
+        if !known {
+            self.log_service_event("page_blocked", &details);
+        }
+    }
+
     /// Keeps a problem report until the server has it. False if there are already too many unsent.
     pub fn save_report(&self, report: &Report) -> bool {
         let Ok(conn) = self.conn.lock() else { return false };
@@ -358,6 +374,12 @@ fn delete_old(conn: &mut Connection) -> Result<(), rusqlite::Error> {
 
 static LOGGER: OnceLock<ActivityLogger> = OnceLock::new();
 
+/// Whether a browser asks for a page to show, not for a picture or script in one. Browsers leave out
+/// `Sec-Fetch-Dest` for sites without HTTPS.
+pub fn wants_page(sec_fetch_dest: Option<&str>, accept: Option<&str>) -> bool {
+    sec_fetch_dest.map_or_else(|| accept.is_some_and(|a| a.contains("text/html")), |dest| dest == "document")
+}
+
 pub fn logger() -> Option<&'static ActivityLogger> {
     LOGGER.get()
 }
@@ -403,6 +425,32 @@ pub async fn flush_loop(_config: Arc<FilterConfig>, shutdown_rx: &mut watch::Rec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blocked_page_is_noted_with_its_address_but_without_searches_and_only_once_a_minute() {
+        let logger = ActivityLogger::in_memory();
+        logger.log_page_blocked("games.example", "/chess/play?q=my+secret", "Gaming");
+        logger.log_page_blocked("games.example", "/chess/play?q=other#part", "Gaming");
+        logger.log_page_blocked("games.example", &"/é".repeat(500), "Gaming");
+        let sent = logger.pending_uploads(10);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].event_type, "page_blocked");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&sent[0].details).unwrap(), serde_json::json!({ "domain": "games.example", "page": "/chess/play", "reason": "Gaming" }));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&sent[1].details).unwrap()["page"].as_str().unwrap().chars().count(), MAX_PAGE);
+
+        logger.conn.lock().unwrap().execute("UPDATE service_events SET timestamp = datetime('now', '-2 minutes')", []).unwrap();
+        logger.log_page_blocked("games.example", "/chess/play", "Gaming");
+        assert_eq!(logger.pending_uploads(10).len(), 3);
+    }
+
+    #[test]
+    fn a_page_is_told_from_what_it_loads() {
+        assert!(wants_page(Some("document"), None));
+        assert!(wants_page(None, Some("text/html,application/xhtml+xml")));
+        for (dest, accept) in [(Some("image"), Some("image/avif")), (Some("iframe"), Some("text/html")), (None, Some("*/*")), (None, None)] {
+            assert!(!wants_page(dest, accept), "{dest:?} {accept:?}");
+        }
+    }
 
     #[test]
     fn uploads_each_record_once_and_keeps_later_ones() {

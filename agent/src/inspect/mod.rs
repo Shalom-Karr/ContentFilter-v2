@@ -427,8 +427,12 @@ impl Inspector {
         handshake(tokio::time::timeout(CONNECT_TIMEOUT, connector.connect(name, tcp)).await??).await
     }
 
-    /// False in watch-only mode, which records the site instead. Never the page: its address is private.
-    fn refuses(&self, rules: &Rules, site: &Site, reason: &'static str) -> bool {
+    /// False in watch-only mode, which records the site instead, without the page. `opened` is the address
+    /// of a page someone opened, and is recorded when it is refused.
+    fn refuses(&self, rules: &Rules, site: &Site, opened: Option<&str>, reason: &'static str) -> bool {
+        if let (false, Some(address), Some(logger)) = (rules.watch_only, opened, crate::logging::logger()) {
+            logger.log_page_blocked(&site.host, address, reason);
+        }
         if rules.watch_only && self.recorded.lock().unwrap().insert((site.host.clone(), reason), ()) {
             if let Some(logger) = crate::logging::logger() {
                 logger.log_would_block("would_block", &site.host, reason);
@@ -451,10 +455,13 @@ impl Inspector {
         }
         let path = req.uri().path_and_query().map_or("/", |p| p.as_str()).to_string();
         let rules = self.rules();
-        if rules.blocks_page(&site.host, &path) && self.refuses(&rules, site, "Blocked page") {
+        let sent = |name: &str| req.headers().get(name).and_then(|value| value.to_str().ok());
+        let opened = crate::logging::wants_page(sent("sec-fetch-dest"), sent("accept")).then(|| path.clone());
+        let opened = opened.as_deref();
+        if rules.blocks_page(&site.host, &path) && self.refuses(&rules, site, opened, "Blocked page") {
             return message(StatusCode::FORBIDDEN, "This page is blocked by ShalomKarr Filter.");
         }
-        if rules.blocks_ending(&path) && self.refuses(&rules, site, "Blocked file") {
+        if rules.blocks_ending(&path) && self.refuses(&rules, site, opened, "Blocked file") {
             return message(StatusCode::FORBIDDEN, "This type of file is blocked by ShalomKarr Filter.");
         }
         let Ok(uri) = path.parse() else { return message(StatusCode::BAD_REQUEST, "Bad address.") };
@@ -485,7 +492,7 @@ impl Inspector {
             .get(CONTENT_TYPE)
             .and_then(|t| t.to_str().ok())
             .is_some_and(|t| rules.blocks_type(t))
-            && self.refuses(&rules, site, "Blocked file")
+            && self.refuses(&rules, site, opened, "Blocked file")
         {
             return message(StatusCode::FORBIDDEN, "This type of file is blocked by ShalomKarr Filter.");
         }

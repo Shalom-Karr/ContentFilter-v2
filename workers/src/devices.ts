@@ -492,7 +492,7 @@ const MAX_LOGS = 1000;
 export const EVENTS_WAIT = "EXISTS (SELECT 1 FROM rate_limits WHERE key = 'day:full:' || devices.id AND first_attempt > datetime('now', '-1 day'))";
 
 /** The longest a PC sends. A site name is ASCII: others arrive as punycode. These four are stored twice more, in columns and an index. */
-const DETAIL_LENGTHS: Record<string, number> = { domain: 253, app: 260, category: 64, reason: 300 };
+const DETAIL_LENGTHS: Record<string, number> = { domain: 253, app: 260, category: 64, reason: 300, page: 200 };
 
 /** The details of an event with nothing longer than it has to be, and the bytes they take. */
 function detailsOf(details: unknown): { text: string | null; size: number } {

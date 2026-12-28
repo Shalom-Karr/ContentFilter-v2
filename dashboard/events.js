@@ -1,6 +1,6 @@
 // Plain words for what a PC reports. Unknown events are shown as they are.
 const EVENT_NAMES = {
-  blocked: 'Site blocked', allowed: 'Site allowed', app_blocked: 'Program closed',
+  blocked: 'Site blocked', page_blocked: 'Tried a blocked page', allowed: 'Site allowed', app_blocked: 'Program closed',
   would_block: 'Would be blocked', would_block_app: 'Program would be closed',
   program_swapped: 'Another program took the place of an allowed one', program_refused: 'Program kept offline', would_block_net: 'Program would be kept offline',
   full_block_on: 'Full Internet Block turned on', full_block_off: 'Full Internet Block turned off',
@@ -41,7 +41,7 @@ function eventDetails(details) {
     if (p === null || typeof p !== 'object') return String(p);
     if (p.type) return [eventName(p.type), p.details].filter(Boolean).join(': ');
     if (p.app) return [p.app, p.reason].filter(Boolean).join(': ');
-    if (p.domain && p.reason) return `${p.domain}: ${REASONS[p.reason] || p.reason}`;
+    if (p.domain && p.reason) return `${p.domain}${p.page || ''}: ${REASONS[p.reason] || p.reason}`;
     return p.domain || p.url || p.hostname || p.message ||
       Object.entries(p).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(', ');
   } catch { return details || ''; }

@@ -136,11 +136,27 @@ async fn respond(
         ("POST", "/api/request-unblock") => handle_request_unblock(request, config).await,
         ("POST", "/api/report") => handle_report(request),
         ("POST", "/api/uninstall") => handle_uninstall(request, config).await,
-        _ => handle_block_page(request, config, blocked_cache),
+        _ => {
+            if let (Some((host, reason)), Some(logger)) = (page_asked_for(method, request, blocked_cache), crate::logging::logger()) {
+                logger.log_page_blocked(&host, raw_path, &reason);
+            }
+            handle_block_page(request, config, blocked_cache)
+        }
     }
 }
 
 // --- Block page ---
+
+/// The site and the reason, when someone opened a blocked page. Not for what a page loads by itself,
+/// and not for a site we did not just block: any site can make its own name lead here.
+fn page_asked_for(method: &str, request: &str, blocked_cache: &BlockedDomainCache) -> Option<(String, String)> {
+    if method != "GET" || !crate::logging::wants_page(header(request, "sec-fetch-dest"), header(request, "accept")) {
+        return None;
+    }
+    let (host, _) = parse_block_params(request);
+    let reason = blocked_cache.lookup(&host)?;
+    Some((host, format!("{reason:?}")))
+}
 
 fn handle_block_page(request: &str, config: &FilterConfig, blocked_cache: &BlockedDomainCache) -> String {
     let (domain, mut category) = parse_block_params(request);
@@ -632,6 +648,17 @@ mod tests {
         assert!(facts["ready"] == true && facts["paused_until"].is_string() && facts["server_answered"].is_string());
 
         assert!(respond(&get("evil.example"), &shared, &pause, &cache).await.contains("Access Blocked"));
+    }
+
+    #[test]
+    fn only_a_page_someone_opened_on_a_site_we_blocked_is_noted() {
+        let cache = BlockedDomainCache::new();
+        cache.record("bet.example", FilterCategory::Gambling);
+        let ask = |method: &str, host: &str, dest: &str| page_asked_for(method, &format!("{method} /slots?x=1 HTTP/1.1\r\nHost: {host}\r\nSec-Fetch-Dest: {dest}\r\n\r\n"), &cache);
+        assert_eq!(ask("GET", "bet.example", "document"), Some(("bet.example".into(), "Gambling".into())));
+        assert_eq!(ask("GET", "bet.example", "image"), None);
+        assert_eq!(ask("POST", "bet.example", "document"), None);
+        assert_eq!(ask("GET", "never-blocked.example", "document"), None);
     }
 
     #[tokio::test]
