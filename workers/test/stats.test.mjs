@@ -276,7 +276,7 @@ test('a blocked page that someone opened is found with its address, its time and
   await settle(page);
   assert.equal((await rows(page)).length, 2);
   await page.locator('#log-list button').nth(1).click();
-  const entry = await page.locator('#entry').innerText();
+  const entry = await page.locator('#entry').textContent(); // innerText is empty until the window has faded in.
   for (const part of ['Tried a blocked page', 'games.example/chess/<img src=x>', 'Games', new Date(ago(2)).toLocaleDateString()]) assert.ok(entry.includes(part), `${part}: ${entry}`);
   assert.equal(await page.inputValue('#allow-site'), 'games.example');
   if (process.env.SHOTS) for (const width of [1366, 390]) {
